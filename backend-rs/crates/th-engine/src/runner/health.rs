@@ -77,12 +77,10 @@ impl Space {
     /// where Go reads the heap and the goroutine count.
     pub fn health(&self) -> HealthReport {
         let frames = self.lock_state().frames.len() as i32;
-        let (mut ents, mut facts) = (0i32, 0i32);
-        {
+        let (ents, facts) = {
             let inner = self.memory().lock();
-            ents = inner.entities.len() as i32;
-            facts = inner.facts.len() as i32;
-        }
+            (inner.entities.len() as i32, inner.facts.len() as i32)
+        };
         HealthReport {
             heap_alloc_mb: proc_status_kb("VmRSS").map(|kb| kb / 1024).unwrap_or(0),
             goroutines: proc_status_kb("Threads").unwrap_or(0) as i32,
@@ -182,5 +180,52 @@ impl Space {
             HEAL_COUNT.fetch_add(1, Ordering::SeqCst);
         }
         healed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::time::Duration;
+
+    struct PanicProber;
+
+    impl Prober for PanicProber {
+        fn id(&self) -> &str {
+            "test.panic"
+        }
+        fn kind(&self) -> &str {
+            "test"
+        }
+        fn desc(&self) -> &str {
+            "panics on purpose"
+        }
+        fn needs(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn probe(&self, _ctx: &Ctx, _obs: &Observation, _px: &Pixels, _scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+            panic!("boom");
+        }
+    }
+
+    #[test]
+    fn safe_probe_recovers_a_panicking_prober() {
+        let obs = Observation::new_shared(0, Some(Arc::new(Frame::filled(10, 10, [0, 0, 0, 255]))), None);
+        let px = Pixels::new(obs.clone(), "test.panic");
+        let before = PROBER_PANIC_COUNT.load(Ordering::SeqCst);
+        let err = safe_probe(&PanicProber, &Ctx::background(), &obs, &px, &Scope::default())
+            .expect_err("the panic is an error, not a crash");
+        assert!(err.to_string().contains("recovered from panic: boom"), "{err}");
+        assert_eq!(PROBER_PANIC_COUNT.load(Ordering::SeqCst), before + 1);
+    }
+
+    #[test]
+    fn health_reports_the_frames_kept() {
+        let s = crate::test_support::new_test_space();
+        let report = s.health();
+        assert_eq!(report.frames_kept, 0);
+        s.new_observation(Some(Arc::new(Frame::filled(8, 8, [0, 0, 0, 255]))), "", Point::new(0, 0), false, Duration::ZERO);
+        assert_eq!(s.health().frames_kept, 1);
     }
 }

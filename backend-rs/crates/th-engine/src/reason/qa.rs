@@ -3172,3 +3172,207 @@ mod r3an_qa_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod r4h_qa_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// The panel clock's two lines read with a misread zero.
+    ///
+    /// Go: `TestR4hClockAndDateMisreadZero` (r4h_fixes_test.go).
+    #[test]
+    fn test_r4h_clock_and_date_misread_zero() {
+        for s in ["2():36", "2()26-12-31 / 2():36", "20:36", "2O:36"] {
+            let got = clock_value(s);
+            assert_eq!(got, "20:36", "clockValue({s:?}) = {got:?}, want 20:36");
+        }
+        for s in ["2()26-12-31", "2026-12-31", "2()26-12-31 / 2():36"] {
+            let got = date_line_value(s);
+            assert!(got.contains("31 Dec 2026"), "dateLineValue({s:?}) = {got:?}, want the date 31 Dec 2026");
+        }
+    }
+
+    /// "what time is it?" reads the panel clock (not the system time): the
+    /// clock's own prober is run for the frame even when the kept concepts
+    /// did not include it.
+    ///
+    /// Go: `TestR4hPanelClockAnsweredFromThePanel` (r4h_fixes_test.go).
+    #[test]
+    fn test_r4h_panel_clock_answered_from_the_panel() {
+        let Some(raw) = crash_page_test_font() else {
+            eprintln!("skipping: no sans font installed to render the clock");
+            return;
+        };
+        let mut img = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+        draw_test_line(&mut img, &raw, 14, "16:09", 1740, 5);
+        let img = Arc::new(img);
+        for req in ["what time is it?", "what does the clock show?"] {
+            let s = new_test_space();
+            let rep = FakeReporter::new();
+            let act = FakeActuator::new();
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "r4h-clock".to_string(),
+                request: req.to_string(),
+                reporter: Some(rep.clone()),
+                actuator: Some(act.clone()),
+                no_sentinel: true,
+                capture: Some(still_capture(img.clone())),
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(5),
+                retry_delay: Duration::from_millis(1),
+                max_time: Duration::from_secs(20),
+                ..Default::default()
+            });
+            let _ = r.run(&Ctx::background());
+            assert!(
+                !rep.detail().contains("could not be read"),
+                "{req:?}: detail = {:?}: the panel clock was not read",
+                rep.detail()
+            );
+            assert!(
+                rep.detail().contains("panel clock shows") && rep.detail().contains("16:09"),
+                "{req:?}: detail = {:?}, want the time read off the panel clock",
+                rep.detail()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod r3ah_qa_tests {
+    use super::*;
+
+    /// Go `TestDateAndWorkspaceQuestions` (r3ah_fixes_test.go).
+    #[test]
+    fn date_and_workspace_questions() {
+        let kinds: &[(&str, &str)] = &[
+            ("what is the date?", "date"),
+            ("what's the date today?", "date"),
+            ("what day is it today?", "date"),
+            ("which day is it?", "date"),
+            ("what time is it?", "time"),
+            ("what does the clock show?", "time"),
+            ("what's the date and time?", "time"),
+            ("which workspace am I on?", "workspace"),
+            ("what workspace is this?", "workspace"),
+            ("which desktop am I on?", "workspace"),
+            ("what is the current workspace?", "workspace"),
+        ];
+        for (text, want) in kinds {
+            let Some(q) = parse_question(text, "", "") else {
+                panic!("parseQuestion({text:?}) = None");
+            };
+            assert_eq!(q.kind, *want, "parseQuestion({text:?}) = {}; want {want}", q.kind);
+        }
+        for text in ["switch to workspace 2", "move the calculator to workspace 2", "open the calculator"] {
+            assert!(parse_question(text, "", "").is_none(), "parseQuestion({text:?}) = some; want no question");
+        }
+    }
+
+    /// Go `TestDateReadingHelpers` (r3ah_fixes_test.go).
+    #[test]
+    fn date_reading_helpers() {
+        let cases: &[(&str, &str)] = &[
+            ("2026-12-31", "Thu, 31 Dec 2026"),
+            ("31 Dec 2026", "Thu, 31 Dec 2026"),
+            ("12/31/2026", "Thu, 31 Dec 2026"),
+            ("date 2026-02-01", "Sun, 1 Feb 2026"),
+            ("18:05", ""),
+            ("hello", ""),
+        ];
+        for (input, want) in cases {
+            assert_eq!(date_line_value(input), *want, "dateLineValue({input:?})");
+        }
+        let words: &[(&str, &str)] = &[
+            ("Thursday 31 December 2026", "Thursday 31 december 2026"),
+            ("Dec 31, 2026", "31 dec 2026"),
+            ("December 2026", ""),
+        ];
+        for (input, want) in words {
+            assert_eq!(date_in_words(input), *want, "dateInWords({input:?})");
+        }
+    }
+
+    /// Go `TestWhatsOpenQuestion` (r5f_workday3_test.go): "what is open?" is
+    /// the same question as "how many windows are open?" — a count question
+    /// about desktop.window.
+    #[test]
+    fn whats_open_question() {
+        for text in [
+            "what is open?",
+            "what's open?",
+            "what windows are open?",
+            "which windows are open?",
+            "list the open windows",
+            "what is running?",
+            "what is open on the desktop?",
+            "what is open right now?",
+        ] {
+            let q = parse_question(text, "", "");
+            let ok = q
+                .as_ref()
+                .map(|q| q.kind == "count" && q.about == C_WINDOW)
+                .unwrap_or(false);
+            assert!(ok, "parseQuestion({text:?}) = {q:?}, want a count question about {C_WINDOW}");
+        }
+        // A question that names its own subject (tabs, files, a page, the
+        // background) is not the open-windows question.
+        for text in [
+            "what files are open?",
+            "which tab is open?",
+            "what page is open?",
+            "what is the desktop background?",
+            "what is on the screen?",
+            "what did you do?",
+        ] {
+            if let Some(q) = parse_question(text, "", "") {
+                assert!(
+                    !(q.kind == "count" && q.about == C_WINDOW),
+                    "parseQuestion({text:?}) = {q:?}, must not be the open-windows question"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod webpage_qa_tests {
+    use super::*;
+
+    /// Go `TestShowQuestionParse` (webpage_test.go).
+    #[test]
+    fn show_question_parse() {
+        let q = parse_question("show me where you see freeBSD text on the screen", "", "");
+        let q = q.unwrap_or_else(|| panic!("question = None, want a show question"));
+        assert_eq!(q.kind, "show", "question = {q:?}, want a show question");
+        assert_eq!(q.query, "freebsd", "query = {:?}, want freebsd", q.query);
+        if let Some(q) = parse_question("show me the terminal", "", "") {
+            panic!("'show me the terminal' became a question: {q:?}");
+        }
+        if let Some(q) = parse_question("show the file manager", "", "") {
+            panic!("'show the file manager' became a question: {q:?}");
+        }
+        match parse_question("show me the contents of /root/a.txt", "", "") {
+            Some(q) if q.kind == "file" => {}
+            other => panic!("reading a file became {other:?}"),
+        }
+    }
+
+    /// Go `TestTextWordMatches` (webpage_test.go): the word read off the
+    /// screen is the one asked for, allowing for the letter reader's misreads.
+    #[test]
+    fn text_word_matches() {
+        let cases: &[(&str, &str, bool)] = &[
+            ("freebsd", "freebsd", true),
+            ("freel3sd", "freebsd", true),
+            ("freeb", "freebsd", true),
+            ("terminal", "freebsd", false),
+            ("fire", "freebsd", false),
+        ];
+        for (w, q, ok) in cases {
+            assert_eq!(super::text_word_matches(w, q), *ok, "textWordMatches({w:?}, {q:?})");
+        }
+    }
+}

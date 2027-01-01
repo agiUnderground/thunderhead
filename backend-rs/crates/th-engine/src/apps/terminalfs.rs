@@ -5235,122 +5235,44 @@ mod tests_entry_names {
 #[cfg(test)]
 pub(crate) mod test_harness {
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use serde_json::{json, Map, Value};
+    use serde_json::{json, Value};
 
-    use crate::probe::glyph_model::{GlyphFace, ParsedFont};
     use crate::*;
 
-    /// The test time scale (Go's `waitScale = 0.5` in tests).
+    /// Applies the tests' wait scale (Go's package init: `waitScale = 0.25`,
+    /// overridden by `TH_TEST_TIME_SCALE`).
     pub(crate) fn test_scale() {
-        set_wait_scale(0.5);
+        crate::test_support::init_test_scale();
     }
 
-    /// A fresh seeded in-memory space (Go's `newTestSpace`).
-    pub(crate) fn new_test_space() -> Arc<Space> {
-        test_scale();
-        Space::new_space(None, "1920x1080", default_config()).expect("open space")
-    }
+    // The shared test helpers live once in `crate::test_support` (the fake
+    // reporter, the text drawer over the test fonts and a fresh seeded
+    // in-memory space): called, not copied, here.
+    pub(crate) use crate::test_support::{new_test_space, FakeReporter, TextDrawer};
 
-    /// A temporary folder with a short name (Go's `shortTempDir`), removed on
-    /// drop.
-    pub(crate) struct TempDir {
-        pub path: PathBuf,
-    }
+    /// A short-named temporary folder removed on drop (Go's `shortTempDir`, an
+    /// `os.MkdirTemp("", "tht")` folder: short so the paths read in the
+    /// synthetic terminal fit). Delegates to `crate::test_support::TempDir`.
+    pub(crate) struct TempDir(crate::test_support::TempDir);
 
     impl TempDir {
+        /// A new short-named temporary folder (Go's `shortTempDir`).
         pub(crate) fn short() -> TempDir {
-            static COUNTER: AtomicU32 = AtomicU32::new(0);
-            let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0);
-            let path = std::env::temp_dir().join(format!("tht{}{:04}", std::process::id() % 10000, n))
-                .with_file_name(format!("tht{}-{}-{}", std::process::id() % 10000, n, nanos));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).expect("temp dir");
-            TempDir { path }
+            TempDir(crate::test_support::TempDir::new("tht"))
         }
 
+        /// The folder's path.
         pub(crate) fn s(&self) -> String {
-            self.path.to_string_lossy().into_owned()
+            self.0.str()
         }
 
+        /// A path inside the folder.
         pub(crate) fn join(&self, name: &str) -> String {
-            self.path.join(name).to_string_lossy().into_owned()
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
-    }
-
-    /// Draws text into synthetic frames with the monospace font the Go tests
-    /// use (`DejaVuSansMono.ttf` / `LiberationMono-Regular.ttf`, 14 px).
-    pub(crate) struct TextDrawer {
-        face: GlyphFace,
-    }
-
-    impl TextDrawer {
-        pub(crate) fn new() -> Option<TextDrawer> {
-            for p in [
-                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-                "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-            ] {
-                if let Ok(raw) = std::fs::read(p) {
-                    if let Ok(font) = ParsedFont::parse(&raw) {
-                        return Some(TextDrawer { face: font.face(14) });
-                    }
-                }
-            }
-            None
-        }
-
-        /// Draws `text` with its baseline at (`x`, `y`) in `color`
-        /// (source-over, like Go's `font.Drawer` with `image.NewUniform(c)`).
-        #[allow(clippy::too_many_arguments)]
-        pub(crate) fn draw(&self, img: &mut Frame, x: i32, y: i32, text: &str, color: [u8; 4]) {
-            if text.is_empty() {
-                return;
-            }
-            let asc = self.face.ascent_ceil();
-            let w = (text.chars().count() as u32 * 16 + 64).max(64);
-            let h = (asc as u32 + 24).max(32);
-            let mut tmp = Frame::filled(w, h, [255, 255, 255, 255]);
-            let base_x = 8.0;
-            let base_y = (8 + asc) as f32;
-            self.face.draw_string(&mut tmp, text, base_x, base_y);
-            for ty in 0..h as i32 {
-                for tx in 0..w as i32 {
-                    let p = tmp.at(tx, ty);
-                    let cov = (255 - p[0]) as f32 / 255.0;
-                    if cov <= 0.0 {
-                        continue;
-                    }
-                    let dx = x + tx - 8;
-                    let dy = y + ty - (8 + asc);
-                    if !img.contains(dx, dy) {
-                        continue;
-                    }
-                    let d = img.at(dx, dy);
-                    let f = 1.0 - cov;
-                    let blend = |a: u8, b: u8| -> u8 {
-                        (b as f32 * cov + a as f32 * f).round().clamp(0.0, 255.0) as u8
-                    };
-                    img.set(
-                        dx,
-                        dy,
-                        [blend(d[0], color[0]), blend(d[1], color[1]), blend(d[2], color[2]), 255],
-                    );
-                }
-            }
+            self.0.join(name)
         }
     }
 
@@ -6518,60 +6440,6 @@ pub(crate) mod test_harness {
         go(&p, &n)
     }
 
-    /// Records the host reporting contract (Go's `fakeReporter`).
-    #[derive(Default)]
-    pub(crate) struct FakeReporter {
-        status: Mutex<String>,
-        message: Mutex<String>,
-        detail: Mutex<String>,
-    }
-
-    impl FakeReporter {
-        pub(crate) fn detail(&self) -> String {
-            self.detail.lock().unwrap_or_else(|e| e.into_inner()).clone()
-        }
-
-        pub(crate) fn status(&self) -> String {
-            self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
-        }
-    }
-
-    impl Reporter for FakeReporter {
-        fn update_task_status(&self, _task_id: &str, status: &str, message: &str) {
-            *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status.to_string();
-            *self.message.lock().unwrap_or_else(|e| e.into_inner()) = message.to_string();
-            if status == STATUS_COMPLETED || status == STATUS_BROKEN || status == STATUS_CANCELED {
-                *self.detail.lock().unwrap_or_else(|e| e.into_inner()) = message.to_string();
-            }
-        }
-
-        fn update_subtask(
-            &self,
-            _task_id: &str,
-            _subtask_id: i32,
-            _description: &str,
-            _is_active: bool,
-            _actions: Option<Vec<Map<String, Value>>>,
-        ) {
-        }
-
-        fn update_action(
-            &self,
-            _task_id: &str,
-            _subtask_id: i32,
-            _action_index: i32,
-            _action: Map<String, Value>,
-        ) {
-        }
-
-        fn emit(&self, _update_type: &str, _data: Value) {}
-        fn add_tokens(&self, _tokens: i64) {}
-        fn get_user_assist(&self, _task_id: &str) -> Option<String> {
-            None
-        }
-        fn cleanup_user_assist(&self, _task_id: &str) {}
-    }
-
     /// The fake desktop's actuator (Go's `fakeFSActuator`).
     pub(crate) struct FakeFsActuator {
         pub d: Arc<Mutex<FakeFsDesktop>>,
@@ -6945,7 +6813,7 @@ pub(crate) mod test_harness {
         prefer_terminal: bool,
     ) -> (Runner, Arc<FakeReporter>) {
         test_scale();
-        let rep = Arc::new(FakeReporter::default());
+        let rep = FakeReporter::new();
         let d_act = Arc::clone(d);
         let d_cap = Arc::clone(d);
         let d_win = Arc::clone(d);
@@ -7924,5 +7792,81 @@ mod workday_terminal_tests {
             at && ok,
             "terminalAtShellPrompt = ({at}, {ok}), want the prompt recognized (lines {lines:?})"
         );
+    }
+}
+
+#[cfg(test)]
+mod r4h_terminal_tests {
+    use super::*;
+
+    /// A terminal prompt whose last character was misread: on the terminal's
+    /// small font the letter reader takes the prompt's "$"/"#" for "*" or "|"
+    /// ("root@host:/app* I"): a prompt shape before it is still a shell
+    /// waiting for a command; a command's output line is not.
+    ///
+    /// Go: `TestR4hShellPromptLineMisreadPromptChar` (r4h_fixes_test.go).
+    #[test]
+    fn test_r4h_shell_prompt_line_misread_prompt_char() {
+        for line in [
+            "root@f7ee75f3897l:/app* I",
+            "root@f7ee75f3897l:/app* I |N",
+            "root@host:/app| I",
+            "root@host:/app|",
+            "user@host:~*",
+            "user@host:~* I",
+            "[user@host ~]*",
+            "root@host:/app# I",
+            "user@host:/tmp$ l",
+        ] {
+            assert!(
+                shell_prompt_line(line),
+                "shellPromptLine({line:?}) = false, want true (a real terminal prompt with a misread prompt character)"
+            );
+        }
+        for line in [
+            "total 4*",
+            "-rw-r--r-- 1 root root 4096 notes*",
+            "drwxr-xr-x 2 root root 4096 Desktop",
+            "user@host:/tmp$ python3",
+            "root@host:/app# ls",
+            "root@host:/app# rm -rf /tmp/x*",
+            "echo hello | grep h",
+            "https://example.com/a*",
+            "Linux 284df7a5dcf0 7.0.0-56-generic",
+            ">>> ",
+        ] {
+            assert!(
+                !shell_prompt_line(line),
+                "shellPromptLine({line:?}) = true, want false (a command's output is not a prompt)"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod r3i_terminalfs_tests {
+    use super::*;
+
+    /// Go `TestShellPromptLineToleratesCursorNoise` (r3i_fixes_test.go).
+    #[test]
+    fn shell_prompt_line_tolerates_cursor_noise() {
+        for line in [
+            "root@284df7a5dcf0:/app#",
+            "root@284df7a5dcf0:/app# Lj B",
+            "root@284df7a5dcf0:/app# I B",
+            "root@host:~$ N",
+            "[user@host ~]$",
+        ] {
+            assert!(shell_prompt_line(line), "shellPromptLine({line:?}) = false, want true");
+        }
+        for line in [
+            "root@284df7a5dcf0:/app# uname -r B",
+            "root@284df7a5dcf0:/app# ls",
+            "root@284df7a5dcf0:/app# pwd",
+            "Linux 284df7a5dcf0 7.0.0-56-generic",
+            ">>> ",
+        ] {
+            assert!(!shell_prompt_line(line), "shellPromptLine({line:?}) = true, want false");
+        }
     }
 }

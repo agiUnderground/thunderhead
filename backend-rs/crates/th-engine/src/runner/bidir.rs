@@ -612,3 +612,52 @@ pub fn plan_path_for(
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn graph_with_wholes() -> Graph {
+        let g = Graph::new();
+        for id in ["part", "whole", "outer", "other"] {
+            g.add_concept(Concept { id: id.to_string(), name: id.to_string(), ..Default::default() });
+        }
+        g.add_edge("whole", "part", REL_HAS_PART, 0.9, std::collections::HashMap::new());
+        g.add_edge("outer", "whole", REL_HAS_PART, 0.9, std::collections::HashMap::new());
+        g.add_edge("other", "part", REL_IS_A, 0.9, std::collections::HashMap::new());
+        g.add_edge("unrelated", "part", REL_HAS_PART, 0.9, std::collections::HashMap::new());
+        // The concept "unrelated" does not exist: its edge carries no whole.
+        g
+    }
+
+    #[test]
+    fn ancestors_has_part_walks_up_three_levels() {
+        let g = graph_with_wholes();
+        let wholes = g.ancestors_has_part("part");
+        assert!(wholes.contains("whole"));
+        assert!(wholes.contains("outer"), "a part of a part is still in the whole");
+        assert!(!wholes.contains("other"), "is-a is not has-part");
+        assert!(!wholes.contains("part"), "the concept is not its own whole");
+        assert!(g.ancestors_has_part("part").contains("unrelated"));
+    }
+
+    #[test]
+    fn name_of_falls_back_to_the_short_name() {
+        let g = Graph::new();
+        g.add_concept(Concept { id: "desktop.terminal".to_string(), name: "Terminal".to_string(), ..Default::default() });
+        assert_eq!(name_of(&g, "desktop.terminal"), "Terminal");
+        assert_eq!(name_of(&g, "x.y.unknown"), "unknown");
+    }
+
+    #[test]
+    fn facts_answer_has_and_has_thing_through_the_graph() {
+        let g = graph_with_wholes();
+        let mut f = PlanFacts::default();
+        f.thing.insert("whole".to_string());
+        // The part is there when its whole is.
+        assert!(f.has_thing(&g, "part"));
+        assert!(f.has(&g, "part"));
+        assert!(!f.has_thing(&g, "other"));
+        assert!(f.has_thing(&g, ""), "an empty concept is always there");
+    }
+}

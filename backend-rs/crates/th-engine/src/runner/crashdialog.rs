@@ -44,13 +44,29 @@ pub fn crash_reporter_title(w: &X11Window) -> bool {
     if tab_crash_page_title(&t) {
         return false;
     }
-    for k in ["debug-tool", "crashreporter", "crash-reporter", "bug report", "bug-report"] {
+    for k in [
+        "debug-tool",
+        "crashreporter",
+        "crash-reporter",
+        "bug report",
+        "bug-report",
+    ] {
         if t.contains(k) {
             return true;
         }
     }
     if t.contains("crash") {
-        for k in ["debug", "report", "reporter", "dialog", "handler", "recovery", "recovered", "crashed", "fatal"] {
+        for k in [
+            "debug",
+            "report",
+            "reporter",
+            "dialog",
+            "handler",
+            "recovery",
+            "recovered",
+            "crashed",
+            "fatal",
+        ] {
             if t.contains(k) {
                 return true;
             }
@@ -64,9 +80,15 @@ pub fn crash_reporter_title(w: &X11Window) -> bool {
 /// Chrome/Chromium: "Aw, Snap!"). Such a window is the browser itself, not a
 /// crash-reporter dialog left behind by a crash.
 pub fn tab_crash_page_title(t: &str) -> bool {
-    ["tab crash", "tab crashed", "tab just crashed", "aw, snap", "aw snap"]
-        .iter()
-        .any(|k| t.contains(k))
+    [
+        "tab crash",
+        "tab crashed",
+        "tab just crashed",
+        "aw, snap",
+        "aw snap",
+    ]
+    .iter()
+    .any(|k| t.contains(k))
 }
 
 /// Whether the words read on a dialog describe a program that crashed (the
@@ -111,12 +133,18 @@ pub fn crash_close_label(t: &str) -> bool {
     if n.is_empty() || n.split_whitespace().count() > 4 {
         return false;
     }
-    for w in ["restart", "report", "send", "copy", "bug", "tracker", "debug", "relaunch", "reopen", "recover"] {
+    for w in [
+        "restart", "report", "send", "copy", "bug", "tracker", "debug", "relaunch", "reopen",
+        "recover",
+    ] {
         if n.contains(w) {
             return false;
         }
     }
-    matches!(n.as_str(), "close" | "close window" | "close it" | "dismiss" | "ok" | "quit" | "cancel") || n.starts_with("close")
+    matches!(
+        n.as_str(),
+        "close" | "close window" | "close it" | "dismiss" | "ok" | "quit" | "cancel"
+    ) || n.starts_with("close")
 }
 
 /// One text line read inside a dialog window (Go's `dialogLabel`).
@@ -130,7 +158,12 @@ impl Runner {
     /// Reads the text captions drawn inside a window's rectangle off its
     /// pixels (the letter reader; the same reading the close-confirmation
     /// dialogs use) (Go's `dialogLabels`).
-    pub fn dialog_labels(&mut self, ctx: &Ctx, obs: &Arc<Observation>, dr: Rect) -> Vec<DialogLabel> {
+    pub fn dialog_labels(
+        &mut self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+        dr: Rect,
+    ) -> Vec<DialogLabel> {
         if dr.is_empty() {
             return Vec::new();
         }
@@ -148,7 +181,10 @@ impl Runner {
             let rd = read_line(&px, l.rect, Some(vocab.as_ref()));
             let t = rd.text.trim().to_string();
             if !t.is_empty() {
-                out.push(DialogLabel { rect: l.rect, text: t });
+                out.push(DialogLabel {
+                    rect: l.rect,
+                    text: t,
+                });
             }
         }
         out
@@ -168,11 +204,20 @@ impl Runner {
                 continue;
             }
             let labels = self.dialog_labels(ctx, obs, w.rect());
-            let text = labels.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+            let text = labels
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
             if !named && !crash_reporter_words(&text) {
                 continue;
             }
-            let mut cd = CrashReporter { win: w, text, close_btn: Rect::default(), has_btn: false };
+            let mut cd = CrashReporter {
+                win: w,
+                text,
+                close_btn: Rect::default(),
+                has_btn: false,
+            };
             if let Some(r) = crash_close_button(obs, &labels) {
                 cd.close_btn = r;
                 cd.has_btn = true;
@@ -241,7 +286,8 @@ impl Runner {
         );
         self.last_action_at = Utc::now();
         let gone = |r: &mut Runner| -> bool {
-            r.observe(ctx, false).is_some_and(|obs| x11_window_in_obs(&obs, cd.win.id).is_none())
+            r.observe(ctx, false)
+                .is_some_and(|obs| x11_window_in_obs(&obs, cd.win.id).is_none())
         };
         let wait_gone = |r: &mut Runner, d: Duration| -> bool {
             let deadline = scaled_deadline(d);
@@ -262,12 +308,21 @@ impl Runner {
                 "act",
                 "crash-dialog",
                 "pixel.letters",
-                &format!("click Close at ({cx},{cy}) on the crash dialog {:?}", cd.win.title),
+                &format!(
+                    "click Close at ({cx},{cy}) on the crash dialog {:?}",
+                    cd.win.title
+                ),
             );
             let _ = act.click(ctx, cx, cy);
             if wait_gone(self, Duration::from_millis(3000)) {
                 self.event("recover", "crash-dialog", "", "the crash dialog is gone");
-                self.s.memory().record_event("recover", "crash-dialog", "crash dialog", "the crash dialog is gone (Close clicked)", 0);
+                self.s.memory().record_event(
+                    "recover",
+                    "crash-dialog",
+                    "crash dialog",
+                    "the crash dialog is gone (Close clicked)",
+                    0,
+                );
                 return true;
             }
         }
@@ -275,19 +330,38 @@ impl Runner {
         // the window manager's own close.
         let _ = act.tap_key(ctx, "esc", None);
         if wait_gone(self, Duration::from_millis(1500)) {
-            self.event("recover", "crash-dialog", "", "the crash dialog is gone (Escape)");
-            self.s.memory().record_event("recover", "crash-dialog", "crash dialog", "the crash dialog is gone (Escape)", 0);
+            self.event(
+                "recover",
+                "crash-dialog",
+                "",
+                "the crash dialog is gone (Escape)",
+            );
+            self.s.memory().record_event(
+                "recover",
+                "crash-dialog",
+                "crash dialog",
+                "the crash dialog is gone (Escape)",
+                0,
+            );
             return true;
         }
         self.event(
             "act",
             "crash-dialog",
             "x11.windows",
-            &format!("close the crash dialog {:?} through the window manager", cd.win.title),
+            &format!(
+                "close the crash dialog {:?} through the window manager",
+                cd.win.title
+            ),
         );
         let _ = close_window_through_wm(ctx, cd.win.id);
         if wait_gone(self, Duration::from_millis(2500)) {
-            self.event("recover", "crash-dialog", "", "the crash dialog is gone (closed through the window manager)");
+            self.event(
+                "recover",
+                "crash-dialog",
+                "",
+                "the crash dialog is gone (closed through the window manager)",
+            );
             self.s.memory().record_event(
                 "recover",
                 "crash-dialog",
@@ -377,7 +451,9 @@ pub fn crash_close_button(obs: &Observation, labels: &[DialogLabel]) -> Option<R
             }
             continue;
         }
-        if l.rect.y0 > b.rect.y0 + 2 || ((l.rect.y0 - b.rect.y0).abs() <= 2 && l.rect.x0 > b.rect.x0) {
+        if l.rect.y0 > b.rect.y0 + 2
+            || ((l.rect.y0 - b.rect.y0).abs() <= 2 && l.rect.x0 > b.rect.x0)
+        {
             best = Some(l);
         }
     }
@@ -386,7 +462,10 @@ pub fn crash_close_button(obs: &Observation, labels: &[DialogLabel]) -> Option<R
     for cid in ["desktop.press-button", "desktop.button"] {
         for b in obs.evidence(cid) {
             if b.rect.contains_rect(&best.rect) || b.rect.iou(&best.rect) >= 0.25 {
-                if b.rect.w() >= best.rect.w() && b.rect.h() >= best.rect.h() && b.rect.h() <= best.rect.h() * 4 + 8 {
+                if b.rect.w() >= best.rect.w()
+                    && b.rect.h() >= best.rect.h()
+                    && b.rect.h() <= best.rect.h() * 4 + 8
+                {
                     rect = b.rect;
                 }
             }
@@ -410,4 +489,352 @@ pub fn crash_reporter_tail(text: &str) -> String {
 pub fn close_window_through_wm(ctx: &Ctx, id: u32) -> anyhow::Result<()> {
     let cmd = format!("wmctrl -i -c 0x{id:x} 2>/dev/null || xdotool windowclose {id}");
     crate::runner::engine::run_shell_command(ctx, &cmd).map(|_| ())
+}
+
+/// Go: crashdialog_test.go — crash-reporter detection and dismissal.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// A crash-reporter window is recognized by what the window manager calls
+    /// it ("GIMP Crash Debug", class "Gimp-debug-tool-3.2") or by the words it
+    /// shows; an ordinary window or dialog is not one
+    /// (Go: TestCrashReporterDetection).
+    #[test]
+    fn crash_reporter_detection() {
+        let crash = X11Window {
+            title: "GIMP Crash Debug".into(),
+            class: "Gimp-debug-tool-3.2".into(),
+            instance: "gimp-debug-tool-3.2".into(),
+            type_: "dialog".into(),
+            width: 782,
+            height: 458,
+            ..Default::default()
+        };
+        assert!(
+            crash_reporter_title(&crash),
+            "GIMP's crash debug dialog must be recognized as a crash reporter"
+        );
+        for w in [
+            X11Window {
+                title: "Mozilla Firefox".into(),
+                class: "firefox".into(),
+                instance: "Navigator".into(),
+                ..Default::default()
+            },
+            X11Window {
+                title: "Terminal - root@host: ~".into(),
+                class: "Xfce4-terminal".into(),
+                instance: "xfce4-terminal".into(),
+                ..Default::default()
+            },
+            X11Window {
+                title: "Save As".into(),
+                class: "Gimp".into(),
+                type_: "dialog".into(),
+                ..Default::default()
+            },
+            X11Window {
+                title: "Warning".into(),
+                class: "Xfce4-terminal".into(),
+                type_: "dialog".into(),
+                ..Default::default()
+            },
+            X11Window {
+                title: "Error".into(),
+                class: "dialog".into(),
+                type_: "dialog".into(),
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                !crash_reporter_title(&w),
+                "{:?} must not be a crash reporter",
+                w.title
+            );
+        }
+        for s in [
+            "GIMP crashed with a fatal error: fatal error: Aborted",
+            "The application crashed unexpectedly",
+            "Firefox has stopped working",
+            "Send a crash report to the developers",
+            "Fatal error: Aborted",
+        ] {
+            assert!(crash_reporter_words(s), "{s:?} must read as a crash report");
+        }
+        for s in [
+            "Save changes to the image before closing?",
+            "Close window? There is still a process running.",
+            "Are you sure you want to delete the file?",
+        ] {
+            assert!(
+                !crash_reporter_words(s),
+                "{s:?} must not read as a crash report"
+            );
+        }
+        // The way out of a crash dialog is Close: never Restart, Send report,
+        // Open Bug Tracker or Copy Bug Information.
+        for s in ["Close", "Close Window", "&Close", "Dismiss", "OK"] {
+            assert!(
+                crash_close_label(s),
+                "{s:?} should be the crash reporter's Close"
+            );
+        }
+        for s in [
+            "Restart GIMP",
+            "Open Bug Tracker",
+            "Copy Bug Information",
+            "Send Report",
+            "Report Crash",
+            "Restart",
+        ] {
+            assert!(!crash_close_label(s), "{s:?} must not be taken for Close");
+        }
+    }
+
+    /// `crashDialogDesk` is a fake desktop with a terminal and the crash
+    /// reporter an earlier task's GIMP left on screen.
+    fn crash_dialog_desk() -> (Arc<WdDesktop>, u32, u32) {
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        let term = d.add(WdWin {
+            id: 63,
+            title: "Terminal - root@host: ~".into(),
+            class: "Xfce4-terminal".into(),
+            instance: "xfce4-terminal".into(),
+            rect: Rect::new(10, 85, 827, 568),
+            no_buttons: true,
+            ..Default::default()
+        });
+        let crash = d.add(WdWin {
+            id: 900,
+            title: "GIMP Crash Debug".into(),
+            class: "Gimp-debug-tool-3.2".into(),
+            instance: "gimp-debug-tool-3.2".into(),
+            kind: "dialog".into(),
+            rect: Rect::new(574, 341, 1356, 799),
+            active: true,
+            crash_dialog: true,
+            texts: vec![
+                WdText {
+                    text: "GIMP crashed with a fatal error: fatal error: Aborted".into(),
+                    x: 600,
+                    y: 380,
+                },
+                WdText {
+                    text:
+                        "To help us improve GIMP, you can report the bug with these simple steps:"
+                            .into(),
+                    x: 600,
+                    y: 420,
+                },
+            ],
+            buttons: vec![
+                WdButton {
+                    label: "Copy Bug Information".into(),
+                    rect: Rect::new(590, 730, 750, 770),
+                    positive: false,
+                },
+                WdButton {
+                    label: "Open Bug Tracker".into(),
+                    rect: Rect::new(770, 730, 920, 770),
+                    positive: false,
+                },
+                WdButton {
+                    label: "Close".into(),
+                    rect: Rect::new(940, 730, 1050, 770),
+                    positive: true,
+                },
+                WdButton {
+                    label: "Restart GIMP".into(),
+                    rect: Rect::new(1070, 730, 1230, 770),
+                    positive: false,
+                },
+            ],
+            ..Default::default()
+        });
+        (d, term, crash)
+    }
+
+    fn runner_on(d: &Arc<WdDesktop>, request: &str) -> Runner {
+        let s = new_test_space();
+        let act = WdActuator::new(d.clone());
+        let rep = FakeReporter::new();
+        let d_cap = d.clone();
+        let d_win = d.clone();
+        Runner::new(RunnerDeps {
+            space: Some(s),
+            task_id: "crash".into(),
+            request: request.into(),
+            reporter: Some(rep),
+            actuator: Some(act),
+            no_sentinel: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| Ok(d_cap.screen()))),
+            windows: Some(Arc::new(move |_ctx: &Ctx| Ok(d_win.windows_json()))),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        })
+    }
+
+    /// A crash-reporter dialog left on screen from an earlier task is closed
+    /// by its Close button (never Restart GIMP, never the report buttons)
+    /// (Go: TestStrayCrashDialogDismissed).
+    #[test]
+    fn stray_crash_dialog_dismissed() {
+        if crash_page_test_font().is_none() {
+            return;
+        }
+        set_wait_scale(0.15);
+        let (d, _term, crash) = crash_dialog_desk();
+        let mut r = runner_on(&d, "open vlc");
+        let obs = r.observe(&Ctx::background(), true).expect("no observation");
+        let reps = r.crash_reporters_on(&Ctx::background(), &obs);
+        assert_eq!(
+            reps.len(),
+            1,
+            "crash reporters on screen = {reps:?}, want the GIMP Crash Debug dialog"
+        );
+        assert_eq!(reps[0].win.id, crash, "crash reporter window id");
+        assert!(
+            reps[0].has_btn,
+            "the crash dialog's Close button was not found"
+        );
+        assert!(
+            r.dismiss_stray_crash_reporters(&Ctx::background(), &obs),
+            "the stray crash dialog was not dismissed"
+        );
+        assert!(
+            d.by_id(crash).is_none(),
+            "the crash dialog is still on screen"
+        );
+        assert_eq!(
+            d.dialog_clicks(),
+            vec!["Close".to_string()],
+            "dialog buttons clicked, want exactly Close (never Restart GIMP / the report buttons)"
+        );
+        let found = r
+            .episode()
+            .timeline
+            .iter()
+            .find(|ev| ev.kind == "guard" && ev.concept == "crash-dialog");
+        let Some(ev) = found else {
+            panic!(
+                "no guard event for the crash dialog: {:?}",
+                r.episode().timeline
+            );
+        };
+        assert!(
+            ev.note.contains("GIMP Crash Debug"),
+            "guard note = {:?}, want it to name the dialog",
+            ev.note
+        );
+    }
+
+    /// The next task ("maximize the window") is not blocked by the stray crash
+    /// dialog: it is closed first, the task completes
+    /// (Go: TestStrayCrashDialogDoesNotBlockTheNextTask).
+    #[test]
+    fn stray_crash_dialog_does_not_block_the_next_task() {
+        if crash_page_test_font().is_none() {
+            return;
+        }
+        set_wait_scale(0.15);
+        let (d, _term, crash) = crash_dialog_desk();
+        let (rep, _act, r) = run_wd(&d, "maximize the window");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?}), want completed despite the stray crash dialog",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            d.by_id(crash).is_none(),
+            "the crash dialog is still on screen after the task"
+        );
+        let clicks = d.dialog_clicks();
+        assert!(
+            clicks.iter().any(|c| c == "Close"),
+            "dialog buttons clicked = {clicks:?}, want Close on the crash dialog"
+        );
+        assert!(
+            !clicks.iter().any(|c| c == "Restart GIMP"),
+            "Restart GIMP must never be clicked on a crash dialog"
+        );
+        assert!(
+            !rep.detail().to_lowercase().contains("did not open"),
+            "the task failed for a dialog it did not open: {:?}",
+            rep.detail()
+        );
+        let _ = r;
+    }
+
+    /// A crash reporter named after its program ("GIMP Crash Debug") is not
+    /// the program open (Go: TestCrashDialogIsNotTheProgramOnScreen).
+    #[test]
+    fn crash_dialog_is_not_the_program_on_screen() {
+        if crash_page_test_font().is_none() {
+            return;
+        }
+        set_wait_scale(0.15);
+        let (d, _term, crash_id) = crash_dialog_desk();
+        let crash = d.by_id(crash_id).expect("crash window");
+        let mut r = runner_on(&d, "open gimp");
+        let cw = X11Window {
+            id: crash.id,
+            title: crash.title.clone(),
+            class: crash.class.clone(),
+            instance: crash.instance.clone(),
+            type_: "dialog".into(),
+            width: 782,
+            height: 458,
+            ..Default::default()
+        };
+        let got = program_named_by(r.s.graph(), &cw);
+        assert_eq!(
+            got, "",
+            "programNamedBy(crash dialog) = {got:?}, want none: the crash reporter is not the program"
+        );
+        assert!(
+            !r.window_names_program(&cw, "app.gimp"),
+            "the crash dialog must not name the program as a window of it"
+        );
+        let res = Resolution {
+            concept_id: "app.gimp".into(),
+            act_on: "app.gimp".into(),
+            action_id: "act.open".into(),
+            concept_name: "GIMP".into(),
+            ..Default::default()
+        };
+        assert!(
+            !r.already_so(&Ctx::background(), &res, "app.gimp"),
+            "a crash-reporter dialog named after the program must not make open say already so"
+        );
+        let n = r.program_window_count_now(&Ctx::background(), "app.gimp");
+        assert_eq!(
+            n, 0,
+            "programWindowCountNow(app.gimp) with only a crash dialog on screen"
+        );
+        // The real thing (a GIMP window) is still counted.
+        let gw = X11Window {
+            id: 77,
+            title: "*[Untitled]-1.0 (RGB color 8-bit non-linear integer, GIMP built-in sRGB, 1 layer) 1920x1080 – GIMP".into(),
+            class: "Gimp".into(),
+            instance: "gimp".into(),
+            type_: "normal".into(),
+            width: 1920,
+            height: 1053,
+            ..Default::default()
+        };
+        assert!(
+            r.window_names_program(&gw, "app.gimp"),
+            "a GIMP window must still name GIMP"
+        );
+    }
 }

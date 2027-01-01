@@ -725,7 +725,7 @@ fn evidence_new(
 /// Whether a concept is salient on `obs`: some identified instance in the
 /// observation's default context (Go's `for _, inst := range
 /// s.NewEvaluator(obs).Evaluate(ctx, id, 1) { if inst.Identified { ... } }`).
-fn salient_on(space: &Space, ctx: &Ctx, obs: &Observation, id: &str) -> f64 {
+fn salient_on(space: &Space, ctx: &Ctx, obs: &Arc<Observation>, id: &str) -> f64 {
     for inst in space.new_evaluator(obs).evaluate(ctx, id, 1) {
         if inst.identified {
             return 1.0;

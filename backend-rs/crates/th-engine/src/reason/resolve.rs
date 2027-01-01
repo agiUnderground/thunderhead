@@ -10,22 +10,51 @@
 use crate::*;
 use regex::Regex;
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
-use serde_json::Value;
 
 /// wordSplit keeps key combinations such as "ctrl+c" in one token.
-pub static WORD_SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new("[a-z0-9]+(?:\\+[a-z0-9]+)*").expect("static regex"));
+pub static WORD_SPLIT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("[a-z0-9]+(?:\\+[a-z0-9]+)*").expect("static regex"));
 
 /// quoted matches a phrase in double or single quotes (group 1 / group 2).
-pub static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new("\"([^\"]*)\"|'([^']*)'").expect("static regex"));
+pub static QUOTED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("\"([^\"]*)\"|'([^']*)'").expect("static regex"));
 
 /// isStopWord reports whether a word carries no object or goal meaning.
 pub fn is_stop_word(w: &str) -> bool {
     matches!(
         w,
-        "the" | "a" | "an" | "please" | "can" | "you" | "could" | "would" | "on" | "of" | "to" | "in" | "and" | "it" | "its" | "that" | "is" | "for" | "with" | "at" | "by"
-            | "this" | "me" | "i" | "want" | "need" | "now" | "then" | "out"
+        "the"
+            | "a"
+            | "an"
+            | "please"
+            | "can"
+            | "you"
+            | "could"
+            | "would"
+            | "on"
+            | "of"
+            | "to"
+            | "in"
+            | "and"
+            | "it"
+            | "its"
+            | "that"
+            | "is"
+            | "for"
+            | "with"
+            | "at"
+            | "by"
+            | "this"
+            | "me"
+            | "i"
+            | "want"
+            | "need"
+            | "now"
+            | "then"
+            | "out"
     )
 }
 
@@ -71,7 +100,9 @@ pub static KEY_NAMES: LazyLock<HashMap<String, &'static str>> = LazyLock::new(||
 });
 
 /// The names of the function keys, as `'static` literals for `KEY_NAMES`.
-static F_KEYS: [&str; 12] = ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"];
+static F_KEYS: [&str; 12] = [
+    "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+];
 
 /// keyName is the host key name a request word names (None when it is no key).
 pub fn key_name(tok: &str) -> Option<&'static str> {
@@ -100,7 +131,8 @@ pub fn normalize_key(tok: &str) -> Option<(String, Vec<String>)> {
             Some(k) => k.to_string(),
             None => {
                 let bytes = p.as_bytes();
-                if bytes.len() == 1 && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+                if bytes.len() == 1 && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+                {
                     (*p).to_string()
                 } else {
                     return None;
@@ -233,7 +265,10 @@ pub fn lemmatize(w: &str, vocab: &HashSet<String>) -> String {
                 return format!("{stem}e");
             }
             let bytes = stem.as_bytes();
-            if bytes.len() >= 2 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2] && actions.contains(&stem[..bytes.len() - 1]) {
+            if bytes.len() >= 2
+                && bytes[bytes.len() - 1] == bytes[bytes.len() - 2]
+                && actions.contains(&stem[..bytes.len() - 1])
+            {
                 return stem[..bytes.len() - 1].to_string();
             }
         }
@@ -255,20 +290,29 @@ pub fn lemmatize(w: &str, vocab: &HashSet<String>) -> String {
     };
     if let Some(stem) = w.strip_suffix("ies") {
         add(format!("{stem}y"));
-    } else if ["ches", "shes", "xes", "ses", "zes"].iter().any(|s| w.ends_with(s)) {
+    } else if ["ches", "shes", "xes", "ses", "zes"]
+        .iter()
+        .any(|s| w.ends_with(s))
+    {
         add(w[..w.len() - 2].to_string());
     } else if let Some(stem) = w.strip_suffix("ing") {
         add(stem.to_string());
         add(format!("{stem}e")); // typing → type, closing → close
         let bytes = stem.as_bytes();
-        if bytes.len() >= 2 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2] && !"aeiou".contains(bytes[bytes.len() - 1] as char) {
+        if bytes.len() >= 2
+            && bytes[bytes.len() - 1] == bytes[bytes.len() - 2]
+            && !"aeiou".contains(bytes[bytes.len() - 1] as char)
+        {
             add(stem[..bytes.len() - 1].to_string()); // running → run, dragging → drag
         }
     } else if let Some(stem) = w.strip_suffix("ed") {
         add(stem.to_string());
         add(format!("{stem}e")); // typed → type
         let bytes = stem.as_bytes();
-        if bytes.len() >= 2 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2] && !"aeiou".contains(bytes[bytes.len() - 1] as char) {
+        if bytes.len() >= 2
+            && bytes[bytes.len() - 1] == bytes[bytes.len() - 2]
+            && !"aeiou".contains(bytes[bytes.len() - 1] as char)
+        {
             add(stem[..bytes.len() - 1].to_string()); // stopped → stop
         }
     } else if let Some(stem) = w.strip_suffix("es") {
@@ -302,7 +346,10 @@ pub static PLACEMENT_AND_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 /// clauseSplit separates a request into the tasks it names, in order:
 /// "open a menu and click settings" is two tasks, the second after the first.
-pub static CLAUSE_SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\s+(?:and\s+then|and|then|afterwards|after\s+that)\s+|\s*[;,]\s*").expect("static regex"));
+pub static CLAUSE_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\s+(?:and\s+then|and|then|afterwards|after\s+that)\s+|\s*[;,]\s*")
+        .expect("static regex")
+});
 
 /// listLayoutRe matches a layout phrase in a listing request ("arrange them in
 /// table", "in a table", "as table", "in columns", "formatted as a table"): the
@@ -339,12 +386,14 @@ pub fn clauses(text: &str) -> Vec<String> {
     clause_segments(text).into_iter().map(|s| s.text).collect()
 }
 
-static SIZE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d{3,4})\s*[x×]\s*(\d{3,4})\b").expect("static regex"));
+static SIZE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(\d{3,4})\s*[x×]\s*(\d{3,4})\b").expect("static regex"));
 
 /// atoi reads a decimal number the way the Go code does (no sign, no check:
 /// the callers only pass digit runs).
 fn atoi(s: &str) -> i64 {
-    s.chars().fold(0i64, |n, c| n * 10 + c.to_digit(10).unwrap_or(0) as i64)
+    s.chars()
+        .fold(0i64, |n, c| n * 10 + c.to_digit(10).unwrap_or(0) as i64)
 }
 
 static KEY_SEQUENCE_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -386,7 +435,11 @@ pub fn key_sequence(clause: &str) -> Option<Vec<String>> {
     for k in keys {
         let kl = k.to_lowercase();
         let named = key_seq_name(&kl);
-        let k = if named != kl { named.to_string() } else { k.to_string() };
+        let k = if named != kl {
+            named.to_string()
+        } else {
+            k.to_string()
+        };
         out.push(format!("{verb} {k}"));
     }
     Some(out)
@@ -409,7 +462,10 @@ fn tokenize_uncached(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;
     while i < words.len() {
-        if i + 1 < words.len() && words[i] == "page" && (words[i + 1] == "up" || words[i + 1] == "down") {
+        if i + 1 < words.len()
+            && words[i] == "page"
+            && (words[i + 1] == "up" || words[i + 1] == "down")
+        {
             out.push(format!("page{}", words[i + 1]));
             i += 1;
         } else if !is_stop_word(&words[i]) {
@@ -460,7 +516,10 @@ pub fn quoted_text(text: &str) -> String {
 /// hoverPreposition reports whether a word is a preposition that says where
 /// the pointer rests ("hover over X", "point at X"), not the thing itself.
 pub fn hover_preposition(w: &str) -> bool {
-    matches!(w, "over" | "on" | "at" | "onto" | "upon" | "into" | "to" | "above" | "under")
+    matches!(
+        w,
+        "over" | "on" | "at" | "onto" | "upon" | "into" | "to" | "above" | "under"
+    )
 }
 
 /// containsPhrase reports at which index the token sequence of `phrase`
@@ -474,7 +533,8 @@ pub fn contains_phrase(tokens: &[String], phrase: &[String]) -> Option<usize> {
 
 /// pathLiteralRe matches a path written out in a request ("/root/a.txt",
 /// "~/notes", "./x", "../y").
-static PATH_LITERAL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[\s(])((?:~/|\.\.?\/|/)[^\s,;)]+)").expect("static regex"));
+static PATH_LITERAL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[\s(])((?:~/|\.\.?\/|/)[^\s,;)]+)").expect("static regex"));
 
 /// aliasSurfaceMatch reports whether an alias's own words are exactly the
 /// words written at `at`: an alias written plural ("files") that only matches
@@ -524,10 +584,28 @@ pub fn mask_paths(g: &Graph, text: &str) -> String {
 /// cornerForms are how a corner of the screen is said (in a fixed order so
 /// the first corner whose form is found is read deterministically).
 pub static CORNER_FORMS: &[(&str, &[&str])] = &[
-    ("top-left", &["top left", "top-left", "upper left", "upper-left", "left top"]),
-    ("top-right", &["top right", "top-right", "upper right", "upper-right"]),
-    ("bottom-left", &["bottom left", "bottom-left", "lower left", "lower-left"]),
-    ("bottom-right", &["bottom right", "bottom-right", "lower right", "lower-right"]),
+    (
+        "top-left",
+        &[
+            "top left",
+            "top-left",
+            "upper left",
+            "upper-left",
+            "left top",
+        ],
+    ),
+    (
+        "top-right",
+        &["top right", "top-right", "upper right", "upper-right"],
+    ),
+    (
+        "bottom-left",
+        &["bottom left", "bottom-left", "lower left", "lower-left"],
+    ),
+    (
+        "bottom-right",
+        &["bottom right", "bottom-right", "lower right", "lower-right"],
+    ),
 ];
 
 /// qualifierSide is the side word that names which window a move/drag acts on
@@ -537,7 +615,10 @@ pub static CORNER_FORMS: &[(&str, &[&str])] = &[
 pub fn qualifier_side(tokens: &[String]) -> String {
     let mut dest = tokens.len();
     for (i, t) in tokens.iter().enumerate() {
-        if matches!(t.as_str(), "to" | "into" | "towards" | "toward" | "onto" | "at") {
+        if matches!(
+            t.as_str(),
+            "to" | "into" | "towards" | "toward" | "onto" | "at"
+        ) {
             dest = i;
             break;
         }
@@ -545,7 +626,22 @@ pub fn qualifier_side(tokens: &[String]) -> String {
     for i in 0..dest {
         if let "left" | "right" | "top" | "bottom" = tokens[i].as_str()
             && i + 1 < dest
-            && matches!(tokens[i + 1].as_str(), "calculator" | "calc" | "window" | "windows" | "terminal" | "browser" | "file" | "manager" | "editor" | "instance" | "app" | "application" | "player")
+            && matches!(
+                tokens[i + 1].as_str(),
+                "calculator"
+                    | "calc"
+                    | "window"
+                    | "windows"
+                    | "terminal"
+                    | "browser"
+                    | "file"
+                    | "manager"
+                    | "editor"
+                    | "instance"
+                    | "app"
+                    | "application"
+                    | "player"
+            )
         {
             return tokens[i].clone();
         }
@@ -567,8 +663,16 @@ pub fn location_of(tokens: &[String]) -> String {
     }
     // A side word, but not as a destination ("to the left", "left by 200").
     for (i, w) in tokens.iter().enumerate() {
-        if matches!(w.as_str(), "left" | "right" | "top" | "bottom" | "middle" | "center") {
-            if i > 0 && matches!(tokens[i - 1].as_str(), "to" | "by" | "towards" | "move" | "drag" | "shift") {
+        if matches!(
+            w.as_str(),
+            "left" | "right" | "top" | "bottom" | "middle" | "center"
+        ) {
+            if i > 0
+                && matches!(
+                    tokens[i - 1].as_str(),
+                    "to" | "by" | "towards" | "move" | "drag" | "shift"
+                )
+            {
                 continue;
             }
             if i + 1 < tokens.len() && matches!(tokens[i + 1].as_str(), "by" | "to") {
@@ -595,7 +699,10 @@ pub fn destination(tokens: &[String]) -> HashMap<String, Value> {
         }
     }
     if let Some(side) = towards_side(&joined) {
-        out.insert("corner".to_string(), Value::String(format!("{side}-center")));
+        out.insert(
+            "corner".to_string(),
+            Value::String(format!("{side}-center")),
+        );
         return out;
     }
     for i in 0..tokens.len() {
@@ -603,20 +710,36 @@ pub fn destination(tokens: &[String]) -> HashMap<String, Value> {
         match w {
             "top" | "bottom" => {
                 if i + 1 < tokens.len() && matches!(tokens[i + 1].as_str(), "left" | "right") {
-                    out.insert("corner".to_string(), Value::String(format!("{w}-{}", tokens[i + 1])));
+                    out.insert(
+                        "corner".to_string(),
+                        Value::String(format!("{w}-{}", tokens[i + 1])),
+                    );
                     return out;
                 }
-                if i + 1 < tokens.len() && matches!(tokens[i + 1].as_str(), "center" | "side" | "edge" | "half" | "screen") {
+                if i + 1 < tokens.len()
+                    && matches!(
+                        tokens[i + 1].as_str(),
+                        "center" | "side" | "edge" | "half" | "screen"
+                    )
+                {
                     out.insert("corner".to_string(), Value::String(format!("{w}-center")));
                     return out;
                 }
             }
             "left" | "right" => {
                 if i + 1 < tokens.len() && matches!(tokens[i + 1].as_str(), "top" | "bottom") {
-                    out.insert("corner".to_string(), Value::String(format!("{}-{w}", tokens[i + 1])));
+                    out.insert(
+                        "corner".to_string(),
+                        Value::String(format!("{}-{w}", tokens[i + 1])),
+                    );
                     return out;
                 }
-                if i + 1 < tokens.len() && matches!(tokens[i + 1].as_str(), "end" | "side" | "edge" | "half" | "screen" | "part") {
+                if i + 1 < tokens.len()
+                    && matches!(
+                        tokens[i + 1].as_str(),
+                        "end" | "side" | "edge" | "half" | "screen" | "part"
+                    )
+                {
                     out.insert("corner".to_string(), Value::String(format!("{w}-center")));
                     return out;
                 }
@@ -625,7 +748,8 @@ pub fn destination(tokens: &[String]) -> HashMap<String, Value> {
                 out.insert("corner".to_string(), Value::String("center".to_string()));
                 return out;
             }
-            "top-left" | "top-right" | "bottom-left" | "bottom-right" | "top-center" | "bottom-center" | "left-center" | "right-center" => {
+            "top-left" | "top-right" | "bottom-left" | "bottom-right" | "top-center"
+            | "bottom-center" | "left-center" | "right-center" => {
                 out.insert("corner".to_string(), Value::String(w.to_string()));
                 return out;
             }
@@ -722,7 +846,10 @@ pub fn destination(tokens: &[String]) -> HashMap<String, Value> {
 }
 
 /// towardsSideRe matches a side said as a place ("to the left").
-static TOWARDS_SIDE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(to|towards|into)\s+(the\s+|a\s+)?(left|right|top|bottom)\b\s*(by|[0-9]+)?").expect("static regex"));
+static TOWARDS_SIDE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(to|towards|into)\s+(the\s+|a\s+)?(left|right|top|bottom)\b\s*(by|[0-9]+)?")
+        .expect("static regex")
+});
 
 /// towardsSide matches "to the left" in the raw request: towards a side of the
 /// screen (a place), unless an amount follows ("to the left by 200").
@@ -736,7 +863,10 @@ pub fn towards_side(raw: &str) -> Option<String> {
 }
 
 pub fn side_word(w: &str) -> bool {
-    matches!(w, "left" | "right" | "top" | "bottom" | "center" | "middle" | "side" | "edge" | "corner")
+    matches!(
+        w,
+        "left" | "right" | "top" | "bottom" | "center" | "middle" | "side" | "edge" | "corner"
+    )
 }
 
 pub fn is_pixel_count(w: &str) -> bool {
@@ -814,7 +944,13 @@ impl ResolveContext {
 
 impl std::fmt::Debug for ResolveContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ResolveContext").field("whole", &self.whole).field("site", &self.site).field("in_terminal", &self.in_terminal).field("on_screen", &self.on_screen.is_some()).field("history", &self.history.is_some()).finish()
+        f.debug_struct("ResolveContext")
+            .field("whole", &self.whole)
+            .field("site", &self.site)
+            .field("in_terminal", &self.in_terminal)
+            .field("on_screen", &self.on_screen.is_some())
+            .field("history", &self.history.is_some())
+            .finish()
     }
 }
 
@@ -890,10 +1026,21 @@ struct Match {
 
 /// inAction reports whether token `i` lies inside the matched action phrase.
 fn in_action(action_at: isize, action_phrase: &[String], i: usize) -> bool {
-    action_at >= 0 && (i as isize) >= action_at && (i as isize) < action_at + action_phrase.len() as isize
+    action_at >= 0
+        && (i as isize) >= action_at
+        && (i as isize) < action_at + action_phrase.len() as isize
 }
 
-fn new_resolution(concept_id: &str, concept_name: &str, action_id: &str, action_name: &str, confidence: f64, tokens: Vec<String>, reason: &str, act_on: &str) -> Resolution {
+fn new_resolution(
+    concept_id: &str,
+    concept_name: &str,
+    action_id: &str,
+    action_name: &str,
+    confidence: f64,
+    tokens: Vec<String>,
+    reason: &str,
+    act_on: &str,
+) -> Resolution {
     Resolution {
         concept_id: concept_id.to_string(),
         concept_name: concept_name.to_string(),
@@ -923,7 +1070,11 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // matched from the request without it.
     let free_place = free_place_requested(&text);
     if free_place {
-        let stripped = FREE_PLACE_RE.replace_all(&text, " ").trim().trim_matches([' ', ',', ';']).to_string();
+        let stripped = FREE_PLACE_RE
+            .replace_all(&text, " ")
+            .trim()
+            .trim_matches([' ', ',', ';'])
+            .to_string();
         if !stripped.is_empty() {
             text = stripped;
         }
@@ -1011,11 +1162,21 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // the target and its path the parameter, whatever the other words would
     // otherwise resolve to (the file manager's listing of a folder).
     if let Some(q) = file_ask_question(&text) {
-        let mut res = new_resolution("file", "file", "act.read", "read", 0.9, tokens.clone(), "read the file's contents", "file");
+        let mut res = new_resolution(
+            "file",
+            "file",
+            "act.read",
+            "read",
+            0.9,
+            tokens.clone(),
+            "read the file's contents",
+            "file",
+        );
         res.question = Some(Box::new(q.clone()));
         let p = q.query.trim();
         if !p.is_empty() {
-            res.params.insert("path".to_string(), Value::String(p.to_string()));
+            res.params
+                .insert("path".to_string(), Value::String(p.to_string()));
         }
         return with_semantics(g, &text, Some(res));
     }
@@ -1062,13 +1223,18 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         if rc.on_screen.is_some() {
             let vocab = vocabulary(g);
             for p in programs_in_text(g, &tokens, &vocab) {
-                if !g.is_a(&p.id, "desktop.web-browser") && !not_a_program_word(&tokens, &p) && rc.on_screen(&p.id) {
+                if !g.is_a(&p.id, "desktop.web-browser")
+                    && !not_a_program_word(&tokens, &p)
+                    && rc.on_screen(&p.id)
+                {
                     on_screen_program = true;
                     break;
                 }
             }
         }
-        if !on_screen_program && let Some(mut res) = page_element_resolution(g, &text, &rc.site, &tokens) {
+        if !on_screen_program
+            && let Some(mut res) = page_element_resolution(g, &text, &rc.site, &tokens)
+        {
             // "click the first result", "open the second link" are the
             // page's links by reading order (nth), not a link whose label
             // reads "first result".
@@ -1110,7 +1276,10 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             // "click" inside "double click" is the same words: keep the longest
             // alias; of equally long ones the earlier word is the verb ("unpack
             // the downloaded archive" is unpacking, not archiving).
-            if phrase.len() > action_phrase.len() || (phrase.len() == action_phrase.len() && (action_at < 0 || (at as isize) < action_at)) {
+            if phrase.len() > action_phrase.len()
+                || (phrase.len() == action_phrase.len()
+                    && (action_at < 0 || (at as isize) < action_at))
+            {
                 action_id = a.id.clone();
                 action_name = a.name.clone();
                 action_phrase = phrase.clone();
@@ -1125,7 +1294,8 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // of the word "changes".
     if action_id != "act.close"
         && contains_any_token(&tokens, &["close", "closing", "quit", "exit"])
-        && (contains_any_token(&tokens, &["discard", "saving", "save"]) || contains_any_token(&tokens, &["discard"]))
+        && (contains_any_token(&tokens, &["discard", "saving", "save"])
+            || contains_any_token(&tokens, &["discard"]))
         && let Some(c) = g.get("act.close")
     {
         action_id = "act.close".to_string();
@@ -1135,7 +1305,11 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // all other windows": a singular noun after "the other" names an instance.
     if action_id == "act.close-others" {
         let low = text.to_lowercase();
-        if RE_REF_OTHER_SINGULAR.is_match(&low) && !low.contains("all the other") && !low.contains("all other") && let Some(c) = g.get("act.close") {
+        if RE_REF_OTHER_SINGULAR.is_match(&low)
+            && !low.contains("all the other")
+            && !low.contains("all other")
+            && let Some(c) = g.get("act.close")
+        {
             action_id = c.id.clone();
             action_name = c.name.clone();
             // The alias matched "close other window" as one phrase; with
@@ -1155,7 +1329,11 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     }
     // Directional scroll aliases ("scroll down", "scroll up") map to the
     // primitive act.scroll with a direction parameter so they execute directly.
-    if matches!(action_id.as_str(), "act.scroll-up" | "act.scroll-down" | "act.scroll-left" | "act.scroll-right") && let Some(c) = g.get("act.scroll") {
+    if matches!(
+        action_id.as_str(),
+        "act.scroll-up" | "act.scroll-down" | "act.scroll-left" | "act.scroll-right"
+    ) && let Some(c) = g.get("act.scroll")
+    {
         action_id = c.id.clone();
         action_name = c.name.clone();
     }
@@ -1181,27 +1359,45 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             // the verb, not the object — except the "tab" of "close tab":
             // the tab closed is the object, routed by context (the browser's
             // tab when a browser is on screen).
-            if phrase.len() == 1 && in_action(action_at, &action_phrase, at) && !(action_id == "act.close-tab" && phrase[0] == "tab") {
+            if phrase.len() == 1
+                && in_action(action_at, &action_phrase, at)
+                && !(action_id == "act.close-tab" && phrase[0] == "tab")
+            {
                 continue;
             }
             // "create a new folder": the words of the creation verb ("new
             // folder", "new file") are the verb, not the button sharing the
             // same name.
-            if action_id == "act.create" && action_at >= 0 && at as isize >= action_at && (at + phrase.len()) as isize <= action_at + action_phrase.len() as isize {
+            if action_id == "act.create"
+                && action_at >= 0
+                && at as isize >= action_at
+                && (at + phrase.len()) as isize <= action_at + action_phrase.len() as isize
+            {
                 continue;
             }
             // A side word of a destination ("to the right") is where the
             // thing goes, not the thing: "rights" is not the object of "move it
             // to the right".
-            if matches!(action_id.as_str(), "act.move" | "act.drag" | "act.resize") && phrase.len() == 1 && side_word(&phrase[0]) {
+            if matches!(action_id.as_str(), "act.move" | "act.drag" | "act.resize")
+                && phrase.len() == 1
+                && side_word(&phrase[0])
+            {
                 continue;
             }
             // Words of the text itself ("type hello world": "word" is not the
             // object typed into, it is part of what is typed).
-            if matches!(action_id.as_str(), "act.type" | "act.print") && (c.id == "text" || c.id == "desktop.label" || c.id.starts_with("text.")) {
+            if matches!(action_id.as_str(), "act.type" | "act.print")
+                && (c.id == "text" || c.id == "desktop.label" || c.id.starts_with("text."))
+            {
                 continue;
             }
-            matches.push(Match { c: c.clone(), phrase, at, route: 0.0, exact: alias_surface_match(&raw_tokens, at, &tokenize(alias)) });
+            matches.push(Match {
+                c: c.clone(),
+                phrase,
+                at,
+                route: 0.0,
+                exact: alias_surface_match(&raw_tokens, at, &tokenize(alias)),
+            });
         }
     }
     // "hover over X", "point at X": the preposition right after the hover
@@ -1210,7 +1406,14 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // the divide key of a calculator somewhere else.
     if contains_any_token(&tokens, &["hover", "hovering", "point"]) {
         matches.retain(|m| {
-            if m.phrase.len() == 1 && m.at > 0 && hover_preposition(&m.phrase[0]) && matches!(tokens[m.at - 1].as_str(), "hover" | "hovering" | "point" | "rest" | "move") {
+            if m.phrase.len() == 1
+                && m.at > 0
+                && hover_preposition(&m.phrase[0])
+                && matches!(
+                    tokens[m.at - 1].as_str(),
+                    "hover" | "hovering" | "point" | "rest" | "move"
+                )
+            {
                 false
             } else {
                 true
@@ -1224,7 +1427,13 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     if action_id == "act.list" && matches.len() > 1 && LIST_LAYOUT_RE.is_match(&text) {
         let kept: Vec<Match> = matches
             .iter()
-            .filter(|m| !(m.phrase.len() == 1 && matches!(m.phrase[0].as_str(), "table" | "grid" | "tabular" | "column" | "columns" | "rows")))
+            .filter(|m| {
+                !(m.phrase.len() == 1
+                    && matches!(
+                        m.phrase[0].as_str(),
+                        "table" | "grid" | "tabular" | "column" | "columns" | "rows"
+                    ))
+            })
             .cloned()
             .collect();
         if !kept.is_empty() {
@@ -1237,8 +1446,14 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     let mut object_at: isize = -1;
     // A key combination names its keys, not objects: in "press Control plus c"
     // the "c" is a key (it is also the alias of a concept — source code).
-    let with_modifier = contains_any_token(&tokens, &["ctrl", "control", "alt", "shift", "super", "win", "cmd", "meta"]);
-    let press_verb = !action_phrase.is_empty() && matches!(action_phrase[0].as_str(), "press" | "hit" | "push");
+    let with_modifier = contains_any_token(
+        &tokens,
+        &[
+            "ctrl", "control", "alt", "shift", "super", "win", "cmd", "meta",
+        ],
+    );
+    let press_verb =
+        !action_phrase.is_empty() && matches!(action_phrase[0].as_str(), "press" | "hit" | "push");
     // "press enter", "press escape": a named key after a press verb is a key,
     // even where some button of the screen shares the word (a calculator's
     // key marked "enter", a dialog's "enter" button).
@@ -1249,18 +1464,31 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // minutes of waiting, not the calculator's 5 key. A number spoken with a
     // time unit is read as the wait time and not offered as an object.
     let (mut wait_ms, mut has_wait) = (0i64, false);
-    if action_id == "act.wait" || action_id == "act.sleep" || (action_id.is_empty() && !tokens.is_empty() && matches!(tokens[0].as_str(), "wait" | "sleep" | "pause")) {
+    if action_id == "act.wait"
+        || action_id == "act.sleep"
+        || (action_id.is_empty()
+            && !tokens.is_empty()
+            && matches!(tokens[0].as_str(), "wait" | "sleep" | "pause"))
+    {
         if let Some(ms) = wait_duration_ms(&tokens) {
             wait_ms = ms;
             has_wait = true;
-            matches.retain(|m| !(m.phrase.len() == 1 && (is_number_token(&m.phrase[0]) || is_time_unit_token(&m.phrase[0]))));
-            if action_id.is_empty() && let Some(c) = g.get("act.wait") {
+            matches.retain(|m| {
+                !(m.phrase.len() == 1
+                    && (is_number_token(&m.phrase[0]) || is_time_unit_token(&m.phrase[0])))
+            });
+            if action_id.is_empty()
+                && let Some(c) = g.get("act.wait")
+            {
                 action_id = c.id.clone();
                 action_name = c.name.clone();
             }
         }
     }
-    if action_id == "act.key" || (press_verb && with_modifier) || (action_id.is_empty() && with_modifier) {
+    if action_id == "act.key"
+        || (press_verb && with_modifier)
+        || (action_id.is_empty() && with_modifier)
+    {
         let keyish = |m: &Match| -> bool {
             if m.phrase.len() != 1 {
                 return false;
@@ -1269,12 +1497,20 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             // a lone digit after "press" is a button (a calculator's 5) unless
             // a modifier is spoken too.
             let first = m.phrase[0].as_bytes()[0];
-            if normalize_key(&m.phrase[0]).is_some() && (!(first >= b'0' && first <= b'9') || with_modifier) {
+            if normalize_key(&m.phrase[0]).is_some()
+                && (!(first >= b'0' && first <= b'9') || with_modifier)
+            {
                 return true;
             }
             // "plus" joins a spoken combination ("control plus c"): the plus
             // button is not what is meant.
-            m.phrase[0] == "plus" && contains_any_token(&tokens, &["ctrl", "control", "alt", "shift", "super", "win", "cmd", "meta"])
+            m.phrase[0] == "plus"
+                && contains_any_token(
+                    &tokens,
+                    &[
+                        "ctrl", "control", "alt", "shift", "super", "win", "cmd", "meta",
+                    ],
+                )
         };
         let kept: Vec<Match> = matches.iter().filter(|m| !keyish(m)).cloned().collect();
         matches = kept;
@@ -1295,7 +1531,10 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         for m in matches.iter_mut() {
             m.route = route_score(g, &m.c, &ctx_tokens, rc);
         }
-        let press_like = matches!(action_id.as_str(), "act.press" | "act.click" | "act.key" | "act.double-click");
+        let press_like = matches!(
+            action_id.as_str(),
+            "act.press" | "act.click" | "act.key" | "act.double-click"
+        );
         let less = |mi: &Match, mj: &Match| -> std::cmp::Ordering {
             if mi.phrase.len() != mj.phrase.len() {
                 return mi.phrase.len().cmp(&mj.phrase.len()).reverse();
@@ -1304,10 +1543,18 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             // beats one only folded onto the word by lemmatizing: "file" names
             // the file, not the file manager (whose alias is "files").
             if mi.at == mj.at && mi.c.id != mj.c.id && mi.exact != mj.exact {
-                return if mi.exact { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+                return if mi.exact {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                };
             }
             if mi.at == mj.at && mi.c.id != mj.c.id && mi.route != mj.route {
-                return mi.route.partial_cmp(&mj.route).unwrap_or(std::cmp::Ordering::Equal).reverse();
+                return mi
+                    .route
+                    .partial_cmp(&mj.route)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .reverse();
             }
             // Of equally long names, the one that can be acted on wins
             // ("the window ... of the screen"); concrete UI objects always
@@ -1319,19 +1566,37 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             // ("workspace 1", "tab 2") is that thing's own number, not a key:
             // "click workspace 1 on the panel" clicks the workspace.
             if press_like && is_press_key(g, &mi.c) != is_press_key(g, &mj.c) {
-                let (key_m, other_m) = if is_press_key(g, &mi.c) { (mi, mj) } else { (mj, mi) };
-                let owns_number = key_m.phrase.len() == 1 && all_digits(&key_m.phrase[0]) && other_m.at + other_m.phrase.len() == key_m.at;
+                let (key_m, other_m) = if is_press_key(g, &mi.c) {
+                    (mi, mj)
+                } else {
+                    (mj, mi)
+                };
+                let owns_number = key_m.phrase.len() == 1
+                    && all_digits(&key_m.phrase[0])
+                    && other_m.at + other_m.phrase.len() == key_m.at;
                 if !owns_number {
                     // Go: return keyM == &matches[i] — i (the first argument)
                     // sorts first when it is the key.
-                    return if std::ptr::eq(key_m, mi) { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+                    return if std::ptr::eq(key_m, mi) {
+                        std::cmp::Ordering::Less
+                    } else {
+                        std::cmp::Ordering::Greater
+                    };
                 }
             }
             if mi.c.taskable != mj.c.taskable {
-                return if mi.c.taskable { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+                return if mi.c.taskable {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                };
             }
             if is_backdrop(&mi.c.id) != is_backdrop(&mj.c.id) {
-                return if !is_backdrop(&mi.c.id) { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+                return if !is_backdrop(&mi.c.id) {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                };
             }
             mi.at.cmp(&mj.at).reverse()
         };
@@ -1340,7 +1605,10 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         object_phrase = matches[0].phrase.clone();
         object_at = matches[0].at as isize;
         for m in &matches {
-            if m.phrase.len() == object_phrase.len() && m.c.id != target_c.id && g.is_a(&m.c.id, &target_c.id) {
+            if m.phrase.len() == object_phrase.len()
+                && m.c.id != target_c.id
+                && g.is_a(&m.c.id, &target_c.id)
+            {
                 target_c = m.c.clone();
                 object_phrase = m.phrase.clone();
                 object_at = m.at as isize;
@@ -1348,7 +1616,10 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         }
         // "select an icon of the folder": when an icon is explicitly named alongside
         // what it represents (folder/file/program), a click/select acts on the icon.
-        if matches!(action_id.as_str(), "act.select" | "act.click" | "act.right-click" | "act.double-click") {
+        if matches!(
+            action_id.as_str(),
+            "act.select" | "act.click" | "act.right-click" | "act.double-click"
+        ) {
             for m in &matches {
                 if m.c.id == C_ICON && target_c.id != C_ICON && (m.at as isize) < object_at {
                     target_c = m.c.clone();
@@ -1368,7 +1639,9 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
                 if m.c.id == target_c.id || !g.is_a(&m.c.id, "program") {
                     continue;
                 }
-                if (m.at + m.phrase.len()) as isize == object_at || (object_at + object_phrase.len() as isize) == m.at as isize {
+                if (m.at + m.phrase.len()) as isize == object_at
+                    || (object_at + object_phrase.len() as isize) == m.at as isize
+                {
                     named_part = target_c.id.clone();
                     named_at = object_at;
                     target_c = m.c.clone();
@@ -1403,7 +1676,9 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
                     let Some(at) = contains_phrase(&tokens, &phrase) else {
                         continue;
                     };
-                    if (at as isize) < object_at + object_phrase.len() as isize && object_at < (at + phrase.len()) as isize {
+                    if (at as isize) < object_at + object_phrase.len() as isize
+                        && object_at < (at + phrase.len()) as isize
+                    {
                         continue; // it would take words of the object's name
                     }
                     if phrase.len() > re_phrase.len() {
@@ -1441,7 +1716,9 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             qual.push(w.clone());
         }
         if action_id.is_empty() || action_id == "act.open" || action_id == "act.click" {
-            if action_id.is_empty() && let Some(c) = g.get("act.open") {
+            if action_id.is_empty()
+                && let Some(c) = g.get("act.open")
+            {
                 action_id = c.id.clone();
                 action_name = c.name.clone();
             }
@@ -1467,7 +1744,9 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     }
     if action_id == "act.close"
         && let Some(t) = &target
-        && (t.id == "browser.tab" || g.is_a(&t.id, "browser.tab") || (t.id == "desktop.tab" && tab_ctx))
+        && (t.id == "browser.tab"
+            || g.is_a(&t.id, "browser.tab")
+            || (t.id == "desktop.tab" && tab_ctx))
         && let Some(c) = g.get("act.close-tab")
     {
         action_id = c.id.clone();
@@ -1494,7 +1773,17 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         if n > 0 {
             tab_count = n;
         }
-        if contains_any_token(&tokens, &["previous", "preceding", "earlier", "first", "left", "before"]) {
+        if contains_any_token(
+            &tokens,
+            &[
+                "previous",
+                "preceding",
+                "earlier",
+                "first",
+                "left",
+                "before",
+            ],
+        ) {
             tab_previous = true;
         }
     }
@@ -1504,8 +1793,14 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // same word "switch".
     if let Some(t) = &target
         && contains_any_token(&tokens, &["switch", "focus", "activate", "bring"])
-        && matches!(action_id.as_str(), "act.enable" | "act.select" | "act.click" | "")
-        && (g.is_a(&t.id, "program") || t.id == C_WINDOW || t.id == "desktop.window" || named_part == C_WINDOW)
+        && matches!(
+            action_id.as_str(),
+            "act.enable" | "act.select" | "act.click" | ""
+        )
+        && (g.is_a(&t.id, "program")
+            || t.id == C_WINDOW
+            || t.id == "desktop.window"
+            || named_part == C_WINDOW)
         && let Some(c) = g.get("act.switch-window")
     {
         action_id = c.id.clone();
@@ -1518,7 +1813,11 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     let (mut key, mut mods) = (String::new(), Vec::<String>::new());
     let mut key_at: isize = -1;
     let mut key_wanted = action_id == "act.key" || action_id.is_empty() || with_modifier;
-    if !key_wanted && target.is_none() && !action_phrase.is_empty() && matches!(action_phrase[0].as_str(), "press" | "hit" | "push") {
+    if !key_wanted
+        && target.is_none()
+        && !action_phrase.is_empty()
+        && matches!(action_phrase[0].as_str(), "press" | "hit" | "push")
+    {
         key_wanted = true;
     }
     if key_wanted {
@@ -1563,14 +1862,23 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         }
         mods = uniq(&mods);
     }
-    if !key.is_empty() && (action_id.is_empty() || (action_id == "act.move" && !action_phrase.is_empty() && action_phrase[0] == "shift")) {
+    if !key.is_empty()
+        && (action_id.is_empty()
+            || (action_id == "act.move"
+                && !action_phrase.is_empty()
+                && action_phrase[0] == "shift"))
+    {
         // A combination is a key action even where a joiner word doubles as
         // an action word ("ctrl and shift and n": "shift" moves nothing here).
         if let Some(c) = g.get("act.key") {
             action_id = c.id.clone();
             action_name = c.name.clone();
         }
-    } else if !key.is_empty() && action_id == "act.click" && target.is_none() && let Some(c) = g.get("act.key") {
+    } else if !key.is_empty()
+        && action_id == "act.click"
+        && target.is_none()
+        && let Some(c) = g.get("act.key")
+    {
         action_id = c.id.clone();
         action_name = c.name.clone();
     }
@@ -1592,11 +1900,15 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         if t.id == "desktop.button" || t.id == "desktop.press-button" {
             generic_at = object_at;
         }
-        let is_key_word = |i: usize| i < tokens.len() && matches!(tokens[i].as_str(), "button" | "key" | "keys");
+        let is_key_word =
+            |i: usize| i < tokens.len() && matches!(tokens[i].as_str(), "button" | "key" | "keys");
         let mut key_m: Option<&Match> = None;
         let mut prog_m: Option<&Match> = None;
         for m in matches.iter() {
-            if m.c.id == "desktop.button" || m.c.id == "desktop.press-button" || m.at as isize == generic_at {
+            if m.c.id == "desktop.button"
+                || m.c.id == "desktop.press-button"
+                || m.at as isize == generic_at
+            {
                 continue;
             }
             if is_press_key(g, &m.c) {
@@ -1621,7 +1933,11 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             if let Some(p) = &prog {
                 params.insert("in".to_string(), Value::String(p.id.clone()));
             }
-            reason_override = format!("the {} of the {} (named on it)", km.c.name, prog_name(prog.as_deref()));
+            reason_override = format!(
+                "the {} of the {} (named on it)",
+                km.c.name,
+                prog_name(prog.as_deref())
+            );
             target = Some(km.c.clone());
             object_phrase = km.phrase.clone();
             object_at = km.at as isize;
@@ -1663,12 +1979,20 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     if !key.is_empty() {
         params.insert("key".to_string(), Value::String(key.clone()));
         if !mods.is_empty() {
-            params.insert("mods".to_string(), Value::Array(mods.iter().map(|m| Value::String(m.clone())).collect()));
+            params.insert(
+                "mods".to_string(),
+                Value::Array(mods.iter().map(|m| Value::String(m.clone())).collect()),
+            );
         }
     }
     // "make the background black" is setting, not creating: when the thing
     // cannot be made but can be set, the goal is set.
-    if action_id == "act.create" && let Some(t) = &target && !affords(g, &t.id, "act.create") && affords(g, &t.id, "act.set") && let Some(c) = g.get("act.set") {
+    if action_id == "act.create"
+        && let Some(t) = &target
+        && !affords(g, &t.id, "act.create")
+        && affords(g, &t.id, "act.set")
+        && let Some(c) = g.get("act.set")
+    {
         action_id = c.id.clone();
         action_name = c.name.clone();
     }
@@ -1742,8 +2066,14 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
                 amount = true;
             }
         }
-        if !named && !amount && let Some(side) = towards_side(&text) {
-            params.insert("corner".to_string(), Value::String(format!("{side}-center")));
+        if !named
+            && !amount
+            && let Some(side) = towards_side(&text)
+        {
+            params.insert(
+                "corner".to_string(),
+                Value::String(format!("{side}-center")),
+            );
             params.remove("dx");
             params.remove("dy");
         }
@@ -1765,8 +2095,14 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             params.remove("toY");
         }
         if let Some(m) = SIZE_RE.captures(&text) {
-            params.insert("width".to_string(), Value::from(atoi(m.get(1).map_or("", |g| g.as_str()))));
-            params.insert("height".to_string(), Value::from(atoi(m.get(2).map_or("", |g| g.as_str()))));
+            params.insert(
+                "width".to_string(),
+                Value::from(atoi(m.get(1).map_or("", |g| g.as_str()))),
+            );
+            params.insert(
+                "height".to_string(),
+                Value::from(atoi(m.get(2).map_or("", |g| g.as_str()))),
+            );
             params.remove("toX");
             params.remove("toY");
         }
@@ -1791,7 +2127,11 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             continue;
         }
         // What is typed is kept as written ("world" is not folded to "word").
-        let tok = if raw_tokens.len() == tokens.len() { raw_tokens[i].clone() } else { tok.clone() };
+        let tok = if raw_tokens.len() == tokens.len() {
+            raw_tokens[i].clone()
+        } else {
+            tok.clone()
+        };
         leftovers.push(tok);
     }
     if action_id == "act.type" {
@@ -1800,7 +2140,10 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             params.insert("text".to_string(), Value::String(q));
         } else if let Some(m) = RE_TYPE_COLON.captures(&text) {
             // "type: buy milk and eggs": what follows the colon is the text.
-            params.insert("text".to_string(), Value::String(m.get(1).map_or("", |g| g.as_str()).trim().to_string()));
+            params.insert(
+                "text".to_string(),
+                Value::String(m.get(1).map_or("", |g| g.as_str()).trim().to_string()),
+            );
             params.insert("typed".to_string(), Value::Bool(true));
         } else if !leftovers.is_empty() {
             params.insert("text".to_string(), Value::String(leftovers.join(" ")));
@@ -1818,7 +2161,8 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             params.insert("path".to_string(), Value::String(path));
         }
         // "create a new folder" should not treat "new" as an unknown leftover.
-        if target.is_none() && contains_any_token(&tokens, &["folder", "dir", "directory", "mkdir"]) {
+        if target.is_none() && contains_any_token(&tokens, &["folder", "dir", "directory", "mkdir"])
+        {
             target = g.get("folder");
         }
         if target.is_none() && contains_any_token(&tokens, &["file", "mkfile", "touch"]) {
@@ -1844,7 +2188,9 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // path was written.
     if !params.contains_key("name") && !action_id.is_empty() && action_id != "act.type" {
         let p = str_param(&params, "path");
-        if (p.is_empty() || path_looks_like_dir(&p)) && contains_any_token(&tokens, &["file", "files", "document", "documents"]) {
+        if (p.is_empty() || path_looks_like_dir(&p))
+            && contains_any_token(&tokens, &["file", "files", "document", "documents"])
+        {
             let name = file_name_in(&text);
             if !name.is_empty() {
                 params.insert("name".to_string(), Value::String(name));
@@ -1853,8 +2199,20 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     }
     // Where a file is put ("rename /root/a.txt to /root/b.txt", "copy
     // /root/a.txt to /root/backup/"): the path after to/into/as.
-    if matches!(action_id.as_str(), "act.rename" | "act.move" | "act.copy" | "act.save" | "act.save-as") && let Some(m) = RE_TO_PATH.captures(&text) {
-        params.insert("to".to_string(), Value::String(m.get(1).map_or("", |g| g.as_str()).trim_end_matches(['.', ',', ';', ':']).to_string()));
+    if matches!(
+        action_id.as_str(),
+        "act.rename" | "act.move" | "act.copy" | "act.save" | "act.save-as"
+    ) && let Some(m) = RE_TO_PATH.captures(&text)
+    {
+        params.insert(
+            "to".to_string(),
+            Value::String(
+                m.get(1)
+                    .map_or("", |g| g.as_str())
+                    .trim_end_matches(['.', ',', ';', ':'])
+                    .to_string(),
+            ),
+        );
     }
     // A path literal with a file action names the thing when no other object
     // was named ("copy /root/keep.txt to /root/backup/", "go to /tmp/tht123"):
@@ -1862,13 +2220,20 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     if target.is_none() && !action_id.is_empty() && action_id != "act.type" {
         let p = str_param(&params, "path");
         if !p.is_empty() {
-            let target_id = if path_looks_like_dir(&p) { "folder" } else { "file" };
+            let target_id = if path_looks_like_dir(&p) {
+                "folder"
+            } else {
+                "file"
+            };
             target = g.get(target_id);
         }
     }
     // Count for actions that can apply to N instances ("close 3 windows",
     // "close two tabs", "minimize 2 windows", "open 3 calculators").
-    if matches!(action_id.as_str(), "act.close" | "act.minimize" | "act.open") {
+    if matches!(
+        action_id.as_str(),
+        "act.close" | "act.minimize" | "act.open"
+    ) {
         let n = extract_count(&tokens);
         if n > 0 {
             params.insert("count".to_string(), Value::from(n));
@@ -1881,7 +2246,9 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         if !q.is_empty() {
             leftovers = vec![q];
         }
-        if !leftovers.is_empty() && let Some(c) = g.get("act.type") {
+        if !leftovers.is_empty()
+            && let Some(c) = g.get("act.type")
+        {
             action_id = c.id.clone();
             action_name = c.name.clone();
             params.insert("text".to_string(), Value::String(leftovers.join(" ")));
@@ -1908,13 +2275,29 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             // after the verb are the query — never the "web for" that the
             // generic query extraction keeps ("web for vlc").
             let mut rest = text.trim().to_string();
-            for lead in ["google", "search the web for", "search the web", "search online for", "search online", "look up", "search for", "search", "look for"] {
+            for lead in [
+                "google",
+                "search the web for",
+                "search the web",
+                "search online for",
+                "search online",
+                "look up",
+                "search for",
+                "search",
+                "look for",
+            ] {
                 if rest.len() >= lead.len() && rest[..lead.len()].eq_ignore_ascii_case(lead) {
-                    rest = rest[lead.len()..].trim().trim_start_matches([' ', ':', ',', '.', '-']).trim().to_string();
+                    rest = rest[lead.len()..]
+                        .trim()
+                        .trim_start_matches([' ', ':', ',', '.', '-'])
+                        .trim()
+                        .to_string();
                     break;
                 }
             }
-            if !rest.is_empty() && (q.is_empty() || web_search_wanted(&text, &rest, params.get("path"))) {
+            if !rest.is_empty()
+                && (q.is_empty() || web_search_wanted(&text, &rest, params.get("path")))
+            {
                 q = rest;
                 params.insert("query".to_string(), Value::String(q.clone()));
             }
@@ -1922,19 +2305,26 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         // A request whose other clause names a website ("search for linux
         // kernel and open the official website") is a web search: the
         // results are where that website is found.
-        let web_whole = !rc.whole.is_empty() && rc.whole != text && mentions_website(&rc.whole) && params.get("path").is_none();
+        let web_whole = !rc.whole.is_empty()
+            && rc.whole != text
+            && mentions_website(&rc.whole)
+            && params.get("path").is_none();
         if !q.is_empty() && (web_search_wanted(&text, &q, params.get("path")) || web_whole) {
             params.insert("web".to_string(), Value::Bool(true));
             if let Some(c) = g.get("desktop.web-browser") {
                 target = Some(c);
-                reason_override = format!("a web search for {q:?} in the browser (not a search of this computer's disk)");
+                reason_override = format!(
+                    "a web search for {q:?} in the browser (not a search of this computer's disk)"
+                );
             }
         }
     }
     // Launching/opening a program that is not in the concept graph yet
     // ("launch spotify", "open nonexistentapp", "start app foobar"): keep the
     // raw program name so the thinking loop can check if it is installed.
-    if matches!(action_id.as_str(), "act.open" | "act.run") && target.as_ref().is_none_or(|t| t.id == "program") {
+    if matches!(action_id.as_str(), "act.open" | "act.run")
+        && target.as_ref().is_none_or(|t| t.id == "program")
+    {
         let prog = extract_unknown_program(&text, &action_phrase);
         if !prog.is_empty() {
             params.insert("name".to_string(), Value::String(prog));
@@ -1950,14 +2340,18 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // A program the request names ("click on vlc media player") that is not
     // on screen while a browser shows a page is words on the page, not the
     // program: the page is what the person is looking at.
-    let program_off_screen = target.as_ref().is_some_and(|t| g.is_a(&t.id, "program") && !rc.on_screen(&t.id));
+    let program_off_screen = target
+        .as_ref()
+        .is_some_and(|t| g.is_a(&t.id, "program") && !rc.on_screen(&t.id));
     // A request that says "tab" means the browser's tab strip, not the page:
     // "click on the tab with wikipedia" is the strip's tab (browserTabRequest
     // keeps the selector), never a "Wikipedia" link of the page.
     if matches!(action_id.as_str(), "act.click" | "act.double-click")
         && browser_context_on_screen(g, rc)
         && !contains_any_token(&tokens, &["tab", "tabs"])
-        && target.as_ref().is_none_or(|t| page_chrome_target(g, &t.id) || page_content_target(g, &t.id) || program_off_screen)
+        && target.as_ref().is_none_or(|t| {
+            page_chrome_target(g, &t.id) || page_content_target(g, &t.id) || program_off_screen
+        })
         && let Some(link_c) = g.get("web.page.link")
     {
         let mut sel: Vec<String> = Vec::new();
@@ -1975,7 +2369,9 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
                 params.insert("site".to_string(), Value::String(rc.site.clone()));
             }
             target = Some(link_c);
-            reason_override = format!("the text {joined:?} on the page the browser shows (page content, not the browser's tabs)");
+            reason_override = format!(
+                "the text {joined:?} on the page the browser shows (page content, not the browser's tabs)"
+            );
         }
     }
 
@@ -1988,7 +2384,10 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         if action_id.is_empty() && key.is_empty() {
             return None;
         }
-        if action_id == "act.type" && !params.contains_key("typed") && (!params.contains_key("text") || quoted_text(&text).is_empty()) {
+        if action_id == "act.type"
+            && !params.contains_key("typed")
+            && (!params.contains_key("text") || quoted_text(&text).is_empty())
+        {
             return None;
         }
         target = g.get("display");
@@ -2011,7 +2410,9 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     }
     if action_id == "act.type" && !params.contains_key("text") && !action_phrase.is_empty() {
         // Nothing to type: "enter" alone means pressing the Enter key.
-        if action_phrase[0] == "enter" && let Some(k) = key_name("enter") {
+        if action_phrase[0] == "enter"
+            && let Some(k) = key_name("enter")
+        {
             action_id = "act.key".to_string();
             action_name = "key".to_string();
             params.insert("key".to_string(), Value::String(k.to_string()));
@@ -2030,8 +2431,16 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // A filesystem search ("find config.json in file system") or selecting an
     // icon/folder on screen stays on that target rather than opening a provider.
     let mut target = target;
-    let is_find_query = (action_id == "act.find" || action_id == "act.search") && params.get("query").is_some();
-    if !is_find_query && action_id != "act.select" && (!target.taskable || (!action_id.is_empty() && action_id != "act.set" && !affords(g, &target.id, &action_id) && provider_of(g, &target, &action_id).is_some())) {
+    let is_find_query =
+        (action_id == "act.find" || action_id == "act.search") && params.get("query").is_some();
+    if !is_find_query
+        && action_id != "act.select"
+        && (!target.taskable
+            || (!action_id.is_empty()
+                && action_id != "act.set"
+                && !affords(g, &target.id, &action_id)
+                && provider_of(g, &target, &action_id).is_some()))
+    {
         if let Some(provider) = provider_of(g, &target, &action_id) {
             reason = format!("{} is provided by {}", target.name, provider.name);
             target = provider;
@@ -2062,7 +2471,9 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // The named concept may be what the action should produce rather than
     // what it is done to ("right click context menu"): the concept it is
     // expected from becomes what is acted on.
-    if !action_id.is_empty() && (!is_primitive(&action_id) || !g.in_(&target.id, REL_EXPECT).is_empty()) {
+    if !action_id.is_empty()
+        && (!is_primitive(&action_id) || !g.in_(&target.id, REL_EXPECT).is_empty())
+    {
         let mut sources: Vec<String> = Vec::new();
         for m in &matches {
             if m.c.id == target.id {
@@ -2082,7 +2493,10 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             if m.c.id == target.id || g.is_a(&m.c.id, &target.id) || g.is_a(&target.id, &m.c.id) {
                 continue;
             }
-            if object_at >= 0 && (m.at as isize) >= object_at && (m.at as isize) < object_at + object_phrase.len() as isize {
+            if object_at >= 0
+                && (m.at as isize) >= object_at
+                && (m.at as isize) < object_at + object_phrase.len() as isize
+            {
                 continue;
             }
             // Only something a request can be about counts as another
@@ -2096,7 +2510,10 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             // Anything that expects a menu after an open produces "a menu":
             // the applications button expects the applications menu.
             for e in g.edges() {
-                if e.relation != REL_EXPECT || e.from == target.id || (e.to != target.id && !g.is_a(&e.to, &target.id)) {
+                if e.relation != REL_EXPECT
+                    || e.from == target.id
+                    || (e.to != target.id && !g.is_a(&e.to, &target.id))
+                {
                     continue;
                 }
                 for a in e.meta_strings("after") {
@@ -2107,8 +2524,14 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             }
         }
         if DEBUG_RESOLVE {
-            let ids: Vec<String> = matches.iter().map(|m| format!("{}@{}[{}]", m.c.id, m.at, m.c.kind)).collect();
-            logf(&format!("inversion: target={} action={} distinct={} sources={:?} matches={:?} objectAt={} objectPhrase={:?}", target.id, action_id, distinct, sources, ids, object_at, object_phrase));
+            let ids: Vec<String> = matches
+                .iter()
+                .map(|m| format!("{}@{}[{}]", m.c.id, m.at, m.c.kind))
+                .collect();
+            logf(&format!(
+                "inversion: target={} action={} distinct={} sources={:?} matches={:?} objectAt={} objectPhrase={:?}",
+                target.id, action_id, distinct, sources, ids, object_at, object_phrase
+            ));
         }
         if !sources.is_empty() {
             act_on = sources[0].clone();
@@ -2118,12 +2541,23 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
                 act_on = c.id.clone(); // nothing else was named: the desktop itself is where it is done
             }
             if g.get(&act_on).is_some() {
-                reason += &format!("; {} is what the {} should produce", target.name, action_name);
+                reason += &format!(
+                    "; {} is what the {} should produce",
+                    target.name, action_name
+                );
             }
         }
     }
-    if !object_phrase.is_empty() && reason_override.is_empty() && !reason.contains("provided by") && !reason.contains("kind of") {
-        reason = format!("object {:?} via alias {:?}", target.name, object_phrase.join(" "));
+    if !object_phrase.is_empty()
+        && reason_override.is_empty()
+        && !reason.contains("provided by")
+        && !reason.contains("kind of")
+    {
+        reason = format!(
+            "object {:?} via alias {:?}",
+            target.name,
+            object_phrase.join(" ")
+        );
     }
     let mut res = Resolution {
         concept_id: target.id.clone(),
@@ -2157,7 +2591,8 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         res.reason = "read the file's contents".to_string();
         let p = q.query.trim();
         if !p.is_empty() {
-            res.params.insert("path".to_string(), Value::String(p.to_string()));
+            res.params
+                .insert("path".to_string(), Value::String(p.to_string()));
         }
     }
     if active_window_action(g, &mut res, &text) {
@@ -2208,7 +2643,10 @@ fn prog_name(c: Option<&Concept>) -> String {
 /// screen (a calculator's key, a dialog's button) — the thing "press" or
 /// "click" acts on when a notion shares its name.
 pub fn is_press_key(g: &Graph, c: &Concept) -> bool {
-    c.id == "desktop.button" || c.id == "desktop.press-button" || g.is_a(&c.id, "desktop.press-button") || g.is_a(&c.id, "desktop.button")
+    c.id == "desktop.button"
+        || c.id == "desktop.press-button"
+        || g.is_a(&c.id, "desktop.press-button")
+        || g.is_a(&c.id, "desktop.button")
 }
 
 /// pageOrdinalAction routes "open the first result", "click the second
@@ -2217,23 +2655,53 @@ pub fn is_press_key(g: &Graph, c: &Concept) -> bool {
 /// terminal's output concept — with a page open, the results of a search are
 /// the links on that page. It rewrites `res` in place and reports whether it
 /// did.
-pub fn page_ordinal_action(g: &Graph, res: &mut Resolution, text: &str, rc: &ResolveContext) -> bool {
+pub fn page_ordinal_action(
+    g: &Graph,
+    res: &mut Resolution,
+    text: &str,
+    rc: &ResolveContext,
+) -> bool {
     if res.question.is_some() || !browser_context_on_screen(g, rc) {
         return false;
     }
-    if !matches!(res.action_id.as_str(), "act.open" | "act.click" | "act.follow" | "") {
+    if !matches!(
+        res.action_id.as_str(),
+        "act.open" | "act.click" | "act.follow" | ""
+    ) {
         return false;
     }
     // The words as written: the tokenizer folds some ordinals into measure
     // words ("third" -> "f333"), so the ordinal is read from the plain words.
-    let words: Vec<String> = text.to_lowercase().split_whitespace().map(|w| w.trim_matches(['.', ',', ';', ':', '!', '?', '(', ')']).to_string()).collect();
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(['.', ',', ';', ':', '!', '?', '(', ')'])
+                .to_string()
+        })
+        .collect();
     let has = |want: &[&str]| words.iter().any(|t| want.contains(&t.as_str()));
     // A tab, a window or a workspace has its own place: those ordinals are
     // not page rows.
-    if has(&["tab", "tabs", "window", "windows", "workspace", "desktop", "menu", "icon", "icons", "button", "field"]) {
+    if has(&[
+        "tab",
+        "tabs",
+        "window",
+        "windows",
+        "workspace",
+        "desktop",
+        "menu",
+        "icon",
+        "icons",
+        "button",
+        "field",
+    ]) {
         return false;
     }
-    let names = has(&["result", "results", "hit", "hits", "entry", "entries", "link", "links", "match", "matches", "one"]);
+    let names = has(&[
+        "result", "results", "hit", "hits", "entry", "entries", "link", "links", "match",
+        "matches", "one",
+    ]);
     if !names {
         return false;
     }
@@ -2261,7 +2729,11 @@ pub fn page_ordinal_action(g: &Graph, res: &mut Resolution, text: &str, rc: &Res
     if nth == 0 {
         // "result 2", "link 3": a number right after the word.
         for (i, t) in words.iter().enumerate() {
-            if matches!(t.as_str(), "result" | "results" | "link" | "links" | "hit" | "entry") && i + 1 < words.len() {
+            if matches!(
+                t.as_str(),
+                "result" | "results" | "link" | "links" | "hit" | "entry"
+            ) && i + 1 < words.len()
+            {
                 if let Ok(n) = words[i + 1].parse::<i64>()
                     && (1..=12).contains(&n)
                 {
@@ -2282,9 +2754,14 @@ pub fn page_ordinal_action(g: &Graph, res: &mut Resolution, text: &str, rc: &Res
     res.concept_name = c.name.clone();
     res.act_on = c.id.clone();
     res.params.insert("nth".to_string(), Value::from(nth));
-    res.params.insert("select".to_string(), Value::String(String::new()));
-    res.params.insert("query".to_string(), Value::String(String::new()));
-    res.reason = format!("the {} result link of the page the browser shows (its links in reading order)", ordinal_name(nth));
+    res.params
+        .insert("select".to_string(), Value::String(String::new()));
+    res.params
+        .insert("query".to_string(), Value::String(String::new()));
+    res.reason = format!(
+        "the {} result link of the page the browser shows (its links in reading order)",
+        ordinal_name(nth)
+    );
     true
 }
 
@@ -2293,7 +2770,9 @@ pub fn ordinal_name(n: i64) -> String {
     if n < 0 {
         return "last".to_string();
     }
-    let names = ["", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
+    let names = [
+        "", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
+    ];
     if (n as usize) < names.len() {
         return names[n as usize].to_string();
     }
@@ -2306,7 +2785,12 @@ pub fn ordinal_name(n: i64) -> String {
 /// vocabulary's "open in new tab" and the word "back" on a menu have no way of
 /// their own; what a person means with a browser on screen is that browser's
 /// tab and history. It rewrites `res` in place and reports whether it did.
-pub fn browser_tab_action(g: &Graph, res: &mut Resolution, text: &str, rc: &ResolveContext) -> bool {
+pub fn browser_tab_action(
+    g: &Graph,
+    res: &mut Resolution,
+    text: &str,
+    rc: &ResolveContext,
+) -> bool {
     if res.question.is_some() {
         return false;
     }
@@ -2333,8 +2817,13 @@ pub fn browser_tab_action(g: &Graph, res: &mut Resolution, text: &str, rc: &Reso
         && has(&["tab", "tabs"])
         && res.params.get("domain").is_none()
         && res.params.get("url").is_none()
-        && !has(&["close", "closing", "closed", "shut", "kill", "delete", "move", "drag"])
-        && matches!(res.action_id.as_str(), "act.open-in-new-tab" | "act.new-tab" | "act.open" | "");
+        && !has(&[
+            "close", "closing", "closed", "shut", "kill", "delete", "move", "drag",
+        ])
+        && matches!(
+            res.action_id.as_str(),
+            "act.open-in-new-tab" | "act.new-tab" | "act.open" | ""
+        );
     if wants_new_tab {
         if !browser {
             // No browser on screen: a new tab is a browser's, so the browser is
@@ -2345,12 +2834,17 @@ pub fn browser_tab_action(g: &Graph, res: &mut Resolution, text: &str, rc: &Reso
                 res.concept_id = "desktop.web-browser".to_string();
                 res.concept_name = "web browser".to_string();
                 res.act_on = "desktop.web-browser".to_string();
-                res.reason = "a new tab is a browser's: the browser is opened on a new tab".to_string();
+                res.reason =
+                    "a new tab is a browser's: the browser is opened on a new tab".to_string();
                 return true;
             }
             return false;
         }
-        if as_browser(res, "act.new-tab", "a new tab of the browser open now (Ctrl+T)") {
+        if as_browser(
+            res,
+            "act.new-tab",
+            "a new tab of the browser open now (Ctrl+T)",
+        ) {
             // "open 2 new tabs", "open three new tabs": how many new tabs to
             // add to the strip (the count that opens several windows is not
             // read for a browser's tab, so it is read here).
@@ -2365,23 +2859,88 @@ pub fn browser_tab_action(g: &Graph, res: &mut Resolution, text: &str, rc: &Reso
     }
     // Navigation the browser's history knows: back, forward, reload.
     if browser {
-        let nav_elsewhere = has(&["folder", "directory", "directorys", "file", "window", "terminal", "desktop", "workspace", "home", "downloads"]);
-        if !nav_elsewhere && has(&["back"]) && matches!(res.action_id.as_str(), "act.back" | "act.open" | "act.click" | "") {
-            return as_browser(res, "act.back", "back to the previous page in the browser open now (Alt+Left)");
+        let nav_elsewhere = has(&[
+            "folder",
+            "directory",
+            "directorys",
+            "file",
+            "window",
+            "terminal",
+            "desktop",
+            "workspace",
+            "home",
+            "downloads",
+        ]);
+        if !nav_elsewhere
+            && has(&["back"])
+            && matches!(
+                res.action_id.as_str(),
+                "act.back" | "act.open" | "act.click" | ""
+            )
+        {
+            return as_browser(
+                res,
+                "act.back",
+                "back to the previous page in the browser open now (Alt+Left)",
+            );
         }
-        if !nav_elsewhere && has(&["forward"]) && matches!(res.action_id.as_str(), "act.forward" | "act.open" | "act.click" | "") {
-            return as_browser(res, "act.forward", "forward to the next page in the browser open now (Alt+Right)");
+        if !nav_elsewhere
+            && has(&["forward"])
+            && matches!(
+                res.action_id.as_str(),
+                "act.forward" | "act.open" | "act.click" | ""
+            )
+        {
+            return as_browser(
+                res,
+                "act.forward",
+                "forward to the next page in the browser open now (Alt+Right)",
+            );
         }
-        if has(&["reload", "refresh"]) && (has(&["page", "site", "website", "tab", "browser", "web"]) || res.action_id == "act.refresh" || res.action_id == "act.reload") {
-            return as_browser(res, "act.refresh", "reload the page the browser shows now (F5)");
+        if has(&["reload", "refresh"])
+            && (has(&["page", "site", "website", "tab", "browser", "web"])
+                || res.action_id == "act.refresh"
+                || res.action_id == "act.reload")
+        {
+            return as_browser(
+                res,
+                "act.refresh",
+                "reload the page the browser shows now (F5)",
+            );
         }
         // Bookmarking the page shown ("add to favorite", "bookmark this
         // page"): the browser's own star (Ctrl+D).
-        if has(&["bookmark", "bookmarks", "favorite", "favorites", "favourite", "favourites", "star"])
-            && (has(&["add", "save", "bookmark", "bookmarks", "favorite", "favorites", "favourite", "favourites", "star", "this", "page", "current"]) || res.concept_id == "web.bookmark")
-            && !has(&["bar", "show", "list", "open", "manage", "delete", "remove", "folder"])
+        if has(&[
+            "bookmark",
+            "bookmarks",
+            "favorite",
+            "favorites",
+            "favourite",
+            "favourites",
+            "star",
+        ]) && (has(&[
+            "add",
+            "save",
+            "bookmark",
+            "bookmarks",
+            "favorite",
+            "favorites",
+            "favourite",
+            "favourites",
+            "star",
+            "this",
+            "page",
+            "current",
+        ]) || res.concept_id == "web.bookmark")
+            && !has(&[
+                "bar", "show", "list", "open", "manage", "delete", "remove", "folder",
+            ])
         {
-            return as_browser(res, "act.bookmark", "bookmark the page the browser shows now (Ctrl+D)");
+            return as_browser(
+                res,
+                "act.bookmark",
+                "bookmark the page the browser shows now (Ctrl+D)",
+            );
         }
         // The browser's developer tools ("open devtools", "open developer
         // tools", "inspect element"): Ctrl+Shift+I (F12 toggles the same).
@@ -2390,7 +2949,11 @@ pub fn browser_tab_action(g: &Graph, res: &mut Resolution, text: &str, rc: &Reso
             || (has(&["dev"]) && has(&["tools"]))
             || (has(&["inspect"]) && has(&["element", "page"]))
         {
-            return as_browser(res, "act.devtools", "open the developer tools of the browser open now (Ctrl+Shift+I / F12)");
+            return as_browser(
+                res,
+                "act.devtools",
+                "open the developer tools of the browser open now (Ctrl+Shift+I / F12)",
+            );
         }
     }
     false
@@ -2401,7 +2964,12 @@ pub fn browser_tab_action(g: &Graph, res: &mut Resolution, text: &str, rc: &Reso
 /// thing being changed ("background" in "change background to ...") are that
 /// thing, not a value: a state whose alias is "in background" tokenizes to
 /// just "background" and must not be taken as the value of the request.
-pub fn named_property(g: &Graph, tokens: &[String], vocab: &HashSet<String>, target: Option<&Concept>) -> Option<Arc<Concept>> {
+pub fn named_property(
+    g: &Graph,
+    tokens: &[String],
+    vocab: &HashSet<String>,
+    target: Option<&Concept>,
+) -> Option<Arc<Concept>> {
     let mut obj_words: HashSet<String> = HashSet::new();
     if let Some(target) = target {
         for w in tokenize(&target.name) {
@@ -2465,7 +3033,12 @@ pub fn random_color_requested(tokens: &[String], g: &Graph, target: Option<&Conc
     };
     let mut lineage = vec![target.id.clone()];
     lineage.extend(g.lineage(&target.id));
-    lineage.iter().any(|cid| matches!(cid.as_str(), "background" | "desktop.wallpaper" | "desktop" | "image"))
+    lineage.iter().any(|cid| {
+        matches!(
+            cid.as_str(),
+            "background" | "desktop.wallpaper" | "desktop" | "image"
+        )
+    })
 }
 
 /// reWorkspaceDest names a virtual desktop as a destination: "to workspace
@@ -2489,18 +3062,32 @@ pub fn workspace_destination_action(g: &Graph, res: &mut Resolution, text: &str)
     if !RE_WORKSPACE_DEST.is_match(&t) || (!t.contains("workspace") && !t.contains("desktop")) {
         return false;
     }
-    let moving = ["move", "send", "put", "take", "bring", "shift"].iter().any(|w| format!(" {t} ").contains(&format!(" {w} ")));
+    let moving = ["move", "send", "put", "take", "bring", "shift"]
+        .iter()
+        .any(|w| format!(" {t} ").contains(&format!(" {w} ")));
     if !moving {
         return false;
     }
-    if !matches!(res.action_id.as_str(), "" | "act.move" | "act.send" | "act.drag" | "act.move-to-workspace" | "act.switch-workspace") {
+    if !matches!(
+        res.action_id.as_str(),
+        "" | "act.move"
+            | "act.send"
+            | "act.drag"
+            | "act.move-to-workspace"
+            | "act.switch-workspace"
+    ) {
         return false;
     }
     let mut id = res.act_on.clone();
     if id.is_empty() {
         id = res.concept_id.clone();
     }
-    if id.is_empty() || matches!(id.as_str(), "workspace" | "desktop" | "display" | "background") {
+    if id.is_empty()
+        || matches!(
+            id.as_str(),
+            "workspace" | "desktop" | "display" | "background"
+        )
+    {
         return false;
     }
     // Only a window moves to a workspace: a program (its window) or the
@@ -2529,7 +3116,22 @@ pub fn workspace_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
         return false;
     }
     let t = text.to_lowercase();
-    let verb = ["switch", "change", "go", "select", "next", "previous", "another", "first", "second", "third", "fourth", "workspace"].iter().any(|w| t.contains(w));
+    let verb = [
+        "switch",
+        "change",
+        "go",
+        "select",
+        "next",
+        "previous",
+        "another",
+        "first",
+        "second",
+        "third",
+        "fourth",
+        "workspace",
+    ]
+    .iter()
+    .any(|w| t.contains(w));
     if !verb || (!t.contains("workspace") && !t.contains("desktop")) {
         return false;
     }
@@ -2553,9 +3155,17 @@ pub fn provider_of(g: &Graph, c: &Concept, action_id: &str) -> Option<Arc<Concep
         if !p.taskable {
             continue;
         }
-        let click_family = matches!(action_id, "act.click" | "act.double-click" | "act.right-click");
+        let click_family = matches!(
+            action_id,
+            "act.click" | "act.double-click" | "act.right-click"
+        );
         let own = affords(g, &p.id, action_id);
-        if !action_id.is_empty() && !g.is_a(&p.id, &c.id) && !own && !has_means(g, action_id, &p.id) && !(click_family && (affords(g, &p.id, "act.click") || affords(g, &p.id, "act.open"))) {
+        if !action_id.is_empty()
+            && !g.is_a(&p.id, &c.id)
+            && !own
+            && !has_means(g, action_id, &p.id)
+            && !(click_family && (affords(g, &p.id, "act.click") || affords(g, &p.id, "act.open")))
+        {
             continue;
         }
         // A program that affords the action itself is the provider over one
@@ -2620,12 +3230,24 @@ pub fn contains_string(list: &[String], v: &str) -> bool {
 pub trait LlmAccess: Send + Sync {
     /// Client returns the client for a provider and model, and the model
     /// name it resolved to.
-    fn client(&self, provider: &str, model: &str) -> anyhow::Result<(Arc<dyn th_llm::Client>, String)>;
+    fn client(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> anyhow::Result<(Arc<dyn th_llm::Client>, String)>;
 }
 
 /// ResolveWithLLM asks a model to pick the concept and action when the local
 /// tokenizer finds none. It is the engine's single, minimal LLM request.
-pub fn resolve_with_llm(ctx: &Ctx, llm_access: Option<&dyn LlmAccess>, provider: &str, model: &str, thinking: &str, g: &Graph, text: &str) -> Option<Resolution> {
+pub fn resolve_with_llm(
+    ctx: &Ctx,
+    llm_access: Option<&dyn LlmAccess>,
+    provider: &str,
+    model: &str,
+    thinking: &str,
+    g: &Graph,
+    text: &str,
+) -> Option<Resolution> {
     resolve_with_llm_context(ctx, llm_access, provider, model, thinking, g, text, "")
 }
 
@@ -2647,7 +3269,16 @@ struct LlmPick {
 /// keep (goals, preferences, constraints) included in the prompt, so a
 /// request that needs outside knowledge is read in the light of what the
 /// user wants.
-pub fn resolve_with_llm_context(ctx: &Ctx, llm_access: Option<&dyn LlmAccess>, provider: &str, model: &str, thinking: &str, g: &Graph, text: &str, memory_context: &str) -> Option<Resolution> {
+pub fn resolve_with_llm_context(
+    ctx: &Ctx,
+    llm_access: Option<&dyn LlmAccess>,
+    provider: &str,
+    model: &str,
+    thinking: &str,
+    g: &Graph,
+    text: &str,
+    memory_context: &str,
+) -> Option<Resolution> {
     let llm_access = llm_access?;
     let (client, resolved_model) = match llm_access.client(provider, model) {
         Ok(x) => x,
@@ -2659,10 +3290,20 @@ pub fn resolve_with_llm_context(ctx: &Ctx, llm_access: Option<&dyn LlmAccess>, p
     let mut options: Vec<String> = Vec::new();
     for c in g.concepts() {
         if c.taskable {
-            options.push(format!("{:?}: {} (aliases: {})", c.id, c.description, c.aliases.join(", ")));
+            options.push(format!(
+                "{:?}: {} (aliases: {})",
+                c.id,
+                c.description,
+                c.aliases.join(", ")
+            ));
         }
     }
-    let actions: Vec<String> = g.concepts().into_iter().filter(|a| a.kind == KIND_ACTION).map(|a| a.id.clone()).collect();
+    let actions: Vec<String> = g
+        .concepts()
+        .into_iter()
+        .filter(|a| a.kind == KIND_ACTION)
+        .map(|a| a.id.clone())
+        .collect();
     let mut prompt = format!(
         "You map a desktop task to one target concept and one action (goal).\nConcepts:\n{}\nActions: {}\nTask: {:?}\nReply with JSON only: {{\"concept\":\"<concept id>\",\"action\":\"<action id>\",\"key\":\"<optional key>\",\"text\":\"<optional text to type>\"}}. Use concept \"none\" when nothing fits.",
         options.join("\n"),
@@ -2670,11 +3311,16 @@ pub fn resolve_with_llm_context(ctx: &Ctx, llm_access: Option<&dyn LlmAccess>, p
         text
     );
     if !memory_context.is_empty() {
-        prompt = format!("What the user wants remembered (goals, preferences, constraints):\n{memory_context}\n{prompt}");
+        prompt = format!(
+            "What the user wants remembered (goals, preferences, constraints):\n{memory_context}\n{prompt}"
+        );
     }
     let mut req = th_llm::ChatCompletionRequest {
         model: resolved_model,
-        messages: vec![th_llm::Message::system("You answer with JSON only."), th_llm::Message::new(th_llm::ROLE_USER, prompt)],
+        messages: vec![
+            th_llm::Message::system("You answer with JSON only."),
+            th_llm::Message::new(th_llm::ROLE_USER, prompt),
+        ],
         json_mode: true,
         max_tokens: 200,
         thinking_level: thinking.to_string(),
@@ -2739,19 +3385,29 @@ pub fn resolve_with_llm_context(ctx: &Ctx, llm_access: Option<&dyn LlmAccess>, p
 
 // ---- names, paths, counts ------------------------------------------------------
 
-static RE_NAMED_PHRASE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:with\s+(?:the\s+)?name|named|called|name)\s+(.+)").expect("static regex"));
+static RE_NAMED_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:with\s+(?:the\s+)?name|named|called|name)\s+(.+)").expect("static regex")
+});
 static RE_TRAILING_PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\s+\b(?:in|inside|into|under|at|on)\s+(?:(?:the|my|your|our|a|an)\s+)?(?:file\s*system|filesystem|root|home|desktop|downloads|documents|pictures|music|videos|[~/\.][^\s]*|(?:[a-z0-9_-]+\s+){0,2}(?:folder|directory|dir))\b.*$")
         .expect("static regex")
 });
-static RE_DIRECT_CREATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:folder|directory|dir|mkdir|file|mkfile|touch)\s+(?:(?:called|named)\s+)?([A-Za-z0-9_.\-\/]+)").expect("static regex"));
+static RE_DIRECT_CREATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:folder|directory|dir|mkdir|file|mkfile|touch)\s+(?:(?:called|named)\s+)?([A-Za-z0-9_.\-\/]+)").expect("static regex")
+});
 pub static RE_EXPLICIT_PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:in|inside|into|under|at|on|from|off)\s+(?:(?:the|my|your|our|a|an)\s+)?((?:~/|\/|\.\.?\/)[^\s,;]+|file\s*system|filesystem|root|home(?:\s+folder|\s+dir(?:ectory)?)?|desktop|downloads|documents|pictures|music|videos)\b")
         .expect("static regex")
 });
-static RE_FIND_PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^.*?\b(?:find|search\s+for|search|locate|look\s+for|where\s+is)\s+").expect("static regex"));
-static RE_TO_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:to|into|onto|as)\s+((?:~/|\.\.?\/|/)[^\s,;]+)").expect("static regex"));
-static RE_TYPE_COLON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\s*type\s*:\s*(.+)$").expect("static regex"));
+static RE_FIND_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^.*?\b(?:find|search\s+for|search|locate|look\s+for|where\s+is)\s+")
+        .expect("static regex")
+});
+static RE_TO_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:to|into|onto|as)\s+((?:~/|\.\.?\/|/)[^\s,;]+)").expect("static regex")
+});
+static RE_TYPE_COLON: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*type\s*:\s*(.+)$").expect("static regex"));
 
 /// numberWords are the cardinal numbers a request may spell out.
 fn number_word(w: &str) -> Option<i64> {
@@ -2803,16 +3459,31 @@ pub fn extract_create_name(text: &str) -> String {
         return q.trim().to_string();
     }
     if let Some(m) = RE_NAMED_PHRASE.captures(text) {
-        let raw = RE_TRAILING_PATH.replace_all(m.get(1).map_or("", |g| g.as_str()), "").into_owned();
-        let raw = raw.trim().trim_matches(|c| "\"'.,;:".contains(c)).trim().to_string();
+        let raw = RE_TRAILING_PATH
+            .replace_all(m.get(1).map_or("", |g| g.as_str()), "")
+            .into_owned();
+        let raw = raw
+            .trim()
+            .trim_matches(|c| "\"'.,;:".contains(c))
+            .trim()
+            .to_string();
         if !raw.is_empty() {
             return raw;
         }
     }
     if let Some(m) = RE_DIRECT_CREATE.captures(text) {
-        let cand = m.get(1).map_or("", |g| g.as_str()).trim().trim_matches(|c| "\"'.,;:".contains(c)).trim().to_string();
+        let cand = m
+            .get(1)
+            .map_or("", |g| g.as_str())
+            .trim()
+            .trim_matches(|c| "\"'.,;:".contains(c))
+            .trim()
+            .to_string();
         let low = cand.to_lowercase();
-        let skip = ["in", "inside", "on", "at", "under", "with", "named", "called", "name", "the", "a", "an", "new", "here", "please", "for", "to", "of", "and", "then"];
+        let skip = [
+            "in", "inside", "on", "at", "under", "with", "named", "called", "name", "the", "a",
+            "an", "new", "here", "please", "for", "to", "of", "and", "then",
+        ];
         if !cand.is_empty() && !skip.contains(&low.as_str()) {
             return cand;
         }
@@ -2840,12 +3511,27 @@ pub fn path_looks_like_dir(p: &str) -> bool {
 pub fn file_object_action(action_id: &str) -> bool {
     matches!(
         action_id,
-        "act.open" | "act.create" | "act.delete" | "act.rename" | "act.copy" | "act.move" | "act.save" | "act.save-as" | "act.find" | "act.search" | "act.list" | "act.cd" | "act.extract" | "act.compress"
+        "act.open"
+            | "act.create"
+            | "act.delete"
+            | "act.rename"
+            | "act.copy"
+            | "act.move"
+            | "act.save"
+            | "act.save-as"
+            | "act.find"
+            | "act.search"
+            | "act.list"
+            | "act.cd"
+            | "act.extract"
+            | "act.compress"
     )
 }
 
 /// reFileName matches a file name written out ("junk.txt", "notes_v2.md").
-static RE_FILE_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b([A-Za-z0-9_-]+\.[A-Za-z0-9]{1,6})\b").expect("static regex"));
+static RE_FILE_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b([A-Za-z0-9_-]+\.[A-Za-z0-9]{1,6})\b").expect("static regex")
+});
 
 /// fileNameIn returns the file name written in the request ("junk.txt"),
 /// ignoring website addresses ("example.com").
@@ -2857,7 +3543,10 @@ pub fn file_name_in(text: &str) -> String {
         return String::new();
     };
     let name = m.get(1).map_or("", |g| g.as_str());
-    if matches!(filepath_ext(name).to_lowercase().as_str(), "com" | "org" | "net" | "io" | "dev" | "edu" | "gov" | "co") {
+    if matches!(
+        filepath_ext(name).to_lowercase().as_str(),
+        "com" | "org" | "net" | "io" | "dev" | "edu" | "gov" | "co"
+    ) {
         return String::new();
     }
     name.to_string()
@@ -2878,7 +3567,12 @@ pub fn extract_path(text: &str) -> String {
     let Some(m) = RE_EXPLICIT_PATH.captures(text) else {
         return String::new();
     };
-    let raw = m.get(1).map_or("", |g| g.as_str()).trim().trim_end_matches(['.', ',', ';', ':']).to_string();
+    let raw = m
+        .get(1)
+        .map_or("", |g| g.as_str())
+        .trim()
+        .trim_end_matches(['.', ',', ';', ':'])
+        .to_string();
     let low = raw.to_lowercase();
     match low.as_str() {
         "file system" | "filesystem" | "root" => "/".to_string(),
@@ -2908,17 +3602,49 @@ pub fn extract_search_query(text: &str) -> String {
     let rest = rest.trim().to_string();
     // Strip leading filler words ("a file named", "the folder called", "something called").
     let fillers = [
-        "a", "an", "the", "for", "file", "files", "folder", "folders", "dir", "directory", "directories", "something", "anything", "named", "called", "with", "name", "my", "all", "every", "any",
+        "a",
+        "an",
+        "the",
+        "for",
+        "file",
+        "files",
+        "folder",
+        "folders",
+        "dir",
+        "directory",
+        "directories",
+        "something",
+        "anything",
+        "named",
+        "called",
+        "with",
+        "name",
+        "my",
+        "all",
+        "every",
+        "any",
     ];
     let fields: Vec<&str> = rest.split_whitespace().collect();
     let mut start = 0usize;
-    while start < fields.len() && fillers.contains(&fields[start].trim_matches(|c| "\"'.,;:".contains(c)).to_lowercase().as_str()) {
+    while start < fields.len()
+        && fillers.contains(
+            &fields[start]
+                .trim_matches(|c| "\"'.,;:".contains(c))
+                .to_lowercase()
+                .as_str(),
+        )
+    {
         start += 1;
     }
     if start >= fields.len() {
         return String::new();
     }
-    let mut query = fields[start..].join(" ").trim().trim_matches(|c| "\"'.,;:".contains(c)).trim().to_string();
+    let mut query = fields[start..]
+        .join(" ")
+        .trim()
+        .trim_matches(|c| "\"'.,;:".contains(c))
+        .trim()
+        .to_string();
     // "all .txt files", "*.txt files", "plain text files": what is searched
     // for is the pattern, not the phrase around it.
     let mut low = query.to_lowercase();
@@ -2946,8 +3672,31 @@ pub fn extract_unknown_program(text: &str, action_phrase: &[String]) -> String {
         return q.trim().to_string();
     }
     let skip: HashSet<&str> = [
-        "the", "a", "an", "please", "can", "you", "app", "application", "program", "software", "tool", "named", "called", "me", "my", "up", "open", "launch", "start", "run", "show",
-        "opening", "launching", "starting", "running",
+        "the",
+        "a",
+        "an",
+        "please",
+        "can",
+        "you",
+        "app",
+        "application",
+        "program",
+        "software",
+        "tool",
+        "named",
+        "called",
+        "me",
+        "my",
+        "up",
+        "open",
+        "launch",
+        "start",
+        "run",
+        "show",
+        "opening",
+        "launching",
+        "starting",
+        "running",
     ]
     .into_iter()
     .collect();
@@ -2966,10 +3715,16 @@ pub fn extract_unknown_program(text: &str, action_phrase: &[String]) -> String {
 
 // ---- measures -----------------------------------------------------------------
 
-static RE_MEASURE_PX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\s*(?:px|pixels?|points?)\b").expect("static regex"));
-static RE_MEASURE_FRAC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\d+)\s*/\s*(\d+)\b").expect("static regex"));
-static RE_MEASURE_PCT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*(?:%|percent\b)").expect("static regex"));
-static RE_MEASURE_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:(one|two|three|an?|1|2|3)\s+)?(halves|half|thirds?|quarters?|fourths?)\b").expect("static regex"));
+static RE_MEASURE_PX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d+)\s*(?:px|pixels?|points?)\b").expect("static regex"));
+static RE_MEASURE_FRAC: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(\d+)\s*/\s*(\d+)\b").expect("static regex"));
+static RE_MEASURE_PCT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*(?:%|percent\b)").expect("static regex"));
+static RE_MEASURE_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:(one|two|three|an?|1|2|3)\s+)?(halves|half|thirds?|quarters?|fourths?)\b")
+        .expect("static regex")
+});
 
 /// hyphenCorners are the hyphenated corner and side names, folded to their two
 /// words before hyphens become negation words.
@@ -3026,7 +3781,11 @@ pub fn normalize_measures(text: &str) -> String {
         .into_owned();
     let text = RE_MEASURE_PCT
         .replace_all(&text, |caps: &regex::Captures| {
-            let v: f64 = caps.get(1).map_or("", |g| g.as_str()).parse().unwrap_or(0.0);
+            let v: f64 = caps
+                .get(1)
+                .map_or("", |g| g.as_str())
+                .parse()
+                .unwrap_or(0.0);
             frac_token(v / 100.0)
         })
         .into_owned();
@@ -3056,7 +3815,9 @@ pub fn normalize_measures(text: &str) -> String {
                 _ => 0.0,
             };
             if base == 0.0 {
-                return caps.get(0).map_or(String::new(), |g| g.as_str().to_string());
+                return caps
+                    .get(0)
+                    .map_or(String::new(), |g| g.as_str().to_string());
             }
             frac_token(mult * base)
         })
@@ -3074,7 +3835,10 @@ pub fn resize_adjective(g: &Graph, res: &mut Resolution, text: &str) -> bool {
     // "close the bigger terminal window", "minimize the larger one": the
     // size word picks WHICH window is meant, it does not ask to resize one —
     // the action is still closing (minimizing) the window of that size.
-    if matches!(res.action_id.as_str(), "act.close" | "act.minimize" | "act.close-all") {
+    if matches!(
+        res.action_id.as_str(),
+        "act.close" | "act.minimize" | "act.close-all"
+    ) {
         let size = window_size_word(text);
         if !size.is_empty() {
             res.params.insert("size".to_string(), Value::String(size));
@@ -3082,7 +3846,12 @@ pub fn resize_adjective(g: &Graph, res: &mut Resolution, text: &str) -> bool {
         }
     }
     let spaced = format!(" {text} ");
-    let sizing = ["wider", "broader", "narrower", "thinner", "taller", "shorter", "bigger", "larger", "smaller", "resize"].iter().any(|w| spaced.contains(&format!(" {w} ")));
+    let sizing = [
+        "wider", "broader", "narrower", "thinner", "taller", "shorter", "bigger", "larger",
+        "smaller", "resize",
+    ]
+    .iter()
+    .any(|w| spaced.contains(&format!(" {w} ")));
     if !sizing {
         return false;
     }
@@ -3105,11 +3874,21 @@ pub fn resize_adjective(g: &Graph, res: &mut Resolution, text: &str) -> bool {
     }
     let lower = text.to_lowercase();
     let spaced_lower = format!(" {lower} ");
-    if ["smaller", "shrink", "narrower", "shorter", "lower"].iter().any(|w| spaced_lower.contains(&format!(" {w} "))) {
-        res.params.insert("direction".to_string(), Value::String("smaller".to_string()));
+    if ["smaller", "shrink", "narrower", "shorter", "lower"]
+        .iter()
+        .any(|w| spaced_lower.contains(&format!(" {w} ")))
+    {
+        res.params.insert(
+            "direction".to_string(),
+            Value::String("smaller".to_string()),
+        );
     }
-    if ["bigger", "larger", "wider", "taller", "grow"].iter().any(|w| spaced_lower.contains(&format!(" {w} "))) {
-        res.params.insert("direction".to_string(), Value::String("larger".to_string()));
+    if ["bigger", "larger", "wider", "taller", "grow"]
+        .iter()
+        .any(|w| spaced_lower.contains(&format!(" {w} ")))
+    {
+        res.params
+            .insert("direction".to_string(), Value::String("larger".to_string()));
     }
     res.reason = format!("sized by a resize: {}", res.reason);
     true
@@ -3121,8 +3900,10 @@ pub fn resize_adjective(g: &Graph, res: &mut Resolution, text: &str) -> bool {
 pub fn window_size_word(text: &str) -> String {
     for w in tokenize(&text.to_lowercase()) {
         match w.as_str() {
-            "small" | "smaller" | "smallest" | "narrow" | "thinner" | "shorter" | "tiny" | "minimized" => return "smaller".to_string(),
-            "big" | "bigger" | "biggest" | "large" | "larger" | "largest" | "maximized" | "wide" | "widest" | "tall" | "tallest" => return "bigger".to_string(),
+            "small" | "smaller" | "smallest" | "narrow" | "thinner" | "shorter" | "tiny"
+            | "minimized" => return "smaller".to_string(),
+            "big" | "bigger" | "biggest" | "large" | "larger" | "largest" | "maximized"
+            | "wide" | "widest" | "tall" | "tallest" => return "bigger".to_string(),
             _ => {}
         }
     }
@@ -3191,7 +3972,19 @@ pub fn route_score(g: &Graph, c: &Concept, ctx: &HashSet<String>, rc: &ResolveCo
             // its own relations belong to every program alike — not context.
             return;
         }
-        for rel in [REL_HAS_PART, REL_AFFORDS, REL_SHOWS, REL_REQUIRES, REL_EXPECT, REL_LOCATED, REL_MEANS, REL_DONE_BY, REL_VALIDATED_BY, REL_PROBED_BY, REL_IS_A] {
+        for rel in [
+            REL_HAS_PART,
+            REL_AFFORDS,
+            REL_SHOWS,
+            REL_REQUIRES,
+            REL_EXPECT,
+            REL_LOCATED,
+            REL_MEANS,
+            REL_DONE_BY,
+            REL_VALIDATED_BY,
+            REL_PROBED_BY,
+            REL_IS_A,
+        ] {
             for e in g.out(id, rel) {
                 add_tokens(g, neigh, &e.to);
             }
@@ -3205,7 +3998,18 @@ pub fn route_score(g: &Graph, c: &Concept, ctx: &HashSet<String>, rc: &ResolveCo
             }
         }
     }
-    for rel in [REL_HAS_PART, REL_AFFORDS, REL_SHOWS, REL_REQUIRES, REL_EXPECT, REL_LOCATED, REL_MEANS, REL_DONE_BY, REL_VALIDATED_BY, REL_PROBED_BY] {
+    for rel in [
+        REL_HAS_PART,
+        REL_AFFORDS,
+        REL_SHOWS,
+        REL_REQUIRES,
+        REL_EXPECT,
+        REL_LOCATED,
+        REL_MEANS,
+        REL_DONE_BY,
+        REL_VALIDATED_BY,
+        REL_PROBED_BY,
+    ] {
         for e in g.out(&c.id, rel) {
             neigh_tokens(g, &mut neigh, &e.to, rel == REL_HAS_PART);
             if g.in_(&e.to, REL_IS_A).len() <= 8 {
@@ -3228,7 +4032,11 @@ pub fn route_score(g: &Graph, c: &Concept, ctx: &HashSet<String>, rc: &ResolveCo
     // for a kind that everything is ("program" is on screen whenever any
     // window is; a request that once resolved to it must not make every
     // later request resolve to it too).
-    let generic = g.in_(&c.id, REL_IS_A).len() > 8 || matches!(c.id.as_str(), "program" | "window" | "desktop.window" | "icon");
+    let generic = g.in_(&c.id, REL_IS_A).len() > 8
+        || matches!(
+            c.id.as_str(),
+            "program" | "window" | "desktop.window" | "icon"
+        );
     if !generic && rc.on_screen(&c.id) {
         score += 3.0;
     }
@@ -3237,7 +4045,14 @@ pub fn route_score(g: &Graph, c: &Concept, ctx: &HashSet<String>, rc: &ResolveCo
     // even when this particular tab's label did not read.
     if !generic && (c.id == "browser.tab" || g.is_a(&c.id, "browser.tab")) {
         let own_on_screen = rc.on_screen(&c.id);
-        if !own_on_screen && (!rc.site.is_empty() || rc.on_screen("browser.tab-bar") || rc.on_screen("desktop.web-browser") || rc.on_screen("browser.window") || rc.on_screen("web.page") || rc.on_screen("web.site")) {
+        if !own_on_screen
+            && (!rc.site.is_empty()
+                || rc.on_screen("browser.tab-bar")
+                || rc.on_screen("desktop.web-browser")
+                || rc.on_screen("browser.window")
+                || rc.on_screen("web.page")
+                || rc.on_screen("web.site"))
+        {
             score += 2.5;
         }
     }
@@ -3253,16 +4068,31 @@ pub fn route_score(g: &Graph, c: &Concept, ctx: &HashSet<String>, rc: &ResolveCo
 /// then looked up on the web, not on this computer's disk.
 pub fn mentions_website(text: &str) -> bool {
     let low = text.to_lowercase();
-    ["official website", "official site", "official web site", "website", "web site", "homepage", "home page", "online", "the web", "on the internet", "google "]
-        .iter()
-        .any(|w| low.contains(w))
+    [
+        "official website",
+        "official site",
+        "official web site",
+        "website",
+        "web site",
+        "homepage",
+        "home page",
+        "online",
+        "the web",
+        "on the internet",
+        "google ",
+    ]
+    .iter()
+    .any(|w| low.contains(w))
 }
 
 /// carriesWebWords reports whether a search query still carries the words
 /// that said WHERE to search ("web for vlc" from "search the web for vlc"):
 /// they are not what is searched for.
 pub fn carries_web_words(query: &str) -> bool {
-    query.to_lowercase().split_whitespace().any(|w| matches!(w, "web" | "online" | "internet"))
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .any(|w| matches!(w, "web" | "online" | "internet"))
 }
 
 /// webSearchWanted reports whether a search is looked up on the web: the
@@ -3276,12 +4106,36 @@ pub fn web_search_wanted(text: &str, query: &str, path: Option<&Value>) -> bool 
         return false;
     }
     let low = text.to_lowercase();
-    if ["web", "online", "internet", "google", "duckduckgo", "wikipedia"].iter().any(|w| low.contains(w)) {
+    if [
+        "web",
+        "online",
+        "internet",
+        "google",
+        "duckduckgo",
+        "wikipedia",
+    ]
+    .iter()
+    .any(|w| low.contains(w))
+    {
         return true;
     }
     let q = query.trim().to_lowercase();
     [
-        "what is", "what are", "what's", "who is", "who was", "how to", "how do", "how does", "why ", "where can", "when was", "when is", "meaning of", "definition of", "which ",
+        "what is",
+        "what are",
+        "what's",
+        "who is",
+        "who was",
+        "how to",
+        "how do",
+        "how does",
+        "why ",
+        "where can",
+        "when was",
+        "when is",
+        "meaning of",
+        "definition of",
+        "which ",
     ]
     .iter()
     .any(|pre| q.starts_with(pre))
@@ -3290,7 +4144,10 @@ pub fn web_search_wanted(text: &str, query: &str, path: Option<&Value>) -> bool 
 /// indexToken returns the first position of a token in a token list (-1 when
 /// absent).
 pub fn index_token(tokens: &[String], want: &str) -> isize {
-    tokens.iter().position(|w| w == want).map_or(-1, |i| i as isize)
+    tokens
+        .iter()
+        .position(|w| w == want)
+        .map_or(-1, |i| i as isize)
 }
 
 /// pageChromeTarget reports whether a concept is part of the browser's own
@@ -3301,7 +4158,9 @@ pub fn page_chrome_target(g: &Graph, id: &str) -> bool {
     if id == "browser.chrome" || g.has_part_to(id, "browser.chrome") {
         return true;
     }
-    ["browser.tab", "browser.entry", "browser.menu", "net.scheme"].iter().any(|p| id == *p || id.starts_with(&format!("{p}.")) || g.is_a(id, p))
+    ["browser.tab", "browser.entry", "browser.menu", "net.scheme"]
+        .iter()
+        .any(|p| id == *p || id.starts_with(&format!("{p}.")) || g.is_a(id, p))
 }
 
 /// pageContentTarget reports whether a concept is the page content itself (the
@@ -3310,13 +4169,25 @@ pub fn page_chrome_target(g: &Graph, id: &str) -> bool {
 /// website", after the previous request "go to freebsd.org") picks the words
 /// in the page, never a tab.
 pub fn page_content_target(_g: &Graph, id: &str) -> bool {
-    matches!(id, "web.page" | "web-page" | "web.site" | "web.page.content" | "web.page.text" | "web.page.nav" | "web.page.header")
+    matches!(
+        id,
+        "web.page"
+            | "web-page"
+            | "web.site"
+            | "web.page.content"
+            | "web.page.text"
+            | "web.page.nav"
+            | "web.page.header"
+    )
 }
 
 /// pageWord reports whether a word names a page or a site in general ("about
 /// website" — the website is where the words are, not the words themselves).
 pub fn page_word(w: &str) -> bool {
-    matches!(w, "website" | "webpage" | "site" | "page" | "web" | "internet" | "html" | "content")
+    matches!(
+        w,
+        "website" | "webpage" | "site" | "page" | "web" | "internet" | "html" | "content"
+    )
 }
 
 /// chromeWord reports whether a word names part of the browser's own
@@ -3324,8 +4195,33 @@ pub fn page_word(w: &str) -> bool {
 pub fn chrome_word(w: &str) -> bool {
     matches!(
         w,
-        "tab" | "tabs" | "address" | "url" | "reload" | "refresh" | "back" | "forward" | "stop" | "home" | "bookmark" | "bookmarks" | "star" | "menu" | "downloads" | "history" | "extension"
-            | "profile" | "close" | "minimize" | "maximize" | "window" | "title" | "bar" | "toolbar" | "button" | "browser"
+        "tab"
+            | "tabs"
+            | "address"
+            | "url"
+            | "reload"
+            | "refresh"
+            | "back"
+            | "forward"
+            | "stop"
+            | "home"
+            | "bookmark"
+            | "bookmarks"
+            | "star"
+            | "menu"
+            | "downloads"
+            | "history"
+            | "extension"
+            | "profile"
+            | "close"
+            | "minimize"
+            | "maximize"
+            | "window"
+            | "title"
+            | "bar"
+            | "toolbar"
+            | "button"
+            | "browser"
     )
 }
 
@@ -3339,17 +4235,36 @@ pub fn browser_context_on_screen(_g: &Graph, rc: &ResolveContext) -> bool {
     if rc.on_screen.is_none() {
         return false;
     }
-    ["browser.tab", "browser.tab-bar", "desktop.web-browser", "browser.window", "web.site", "web.page", "browser.viewport"].iter().any(|id| rc.on_screen(id))
+    [
+        "browser.tab",
+        "browser.tab-bar",
+        "desktop.web-browser",
+        "browser.window",
+        "web.site",
+        "web.page",
+        "browser.viewport",
+    ]
+    .iter()
+    .any(|id| rc.on_screen(id))
 }
 
 /// entryNamed finds the concept a menu entry name refers to ("settings" in
 /// "settings submenu"): the best alias phrase met in the qualifier words,
 /// routed by the context of the whole request.
-pub fn entry_named(g: &Graph, qual: &[String], rc: &ResolveContext, vocab: &HashSet<String>) -> Option<Arc<Concept>> {
+pub fn entry_named(
+    g: &Graph,
+    qual: &[String],
+    rc: &ResolveContext,
+    vocab: &HashSet<String>,
+) -> Option<Arc<Concept>> {
     if qual.is_empty() {
         return None;
     }
-    let ctx = if rc.whole.is_empty() { HashSet::new() } else { context_tokens(g, &rc.whole, &[qual.to_vec()]) };
+    let ctx = if rc.whole.is_empty() {
+        HashSet::new()
+    } else {
+        context_tokens(g, &rc.whole, &[qual.to_vec()])
+    };
     struct Cand {
         c: Arc<Concept>,
         phrase: Vec<String>,
@@ -3365,7 +4280,11 @@ pub fn entry_named(g: &Graph, qual: &[String], rc: &ResolveContext, vocab: &Hash
             if ph.is_empty() || contains_phrase(qual, &ph).is_none() {
                 continue;
             }
-            cands.push(Cand { route: route_score(g, &c, &ctx, rc), c: c.clone(), phrase: ph });
+            cands.push(Cand {
+                route: route_score(g, &c, &ctx, rc),
+                c: c.clone(),
+                phrase: ph,
+            });
             break;
         }
     }
@@ -3373,13 +4292,31 @@ pub fn entry_named(g: &Graph, qual: &[String], rc: &ResolveContext, vocab: &Hash
         return None;
     }
     cands.sort_by(|i, j| {
-        i.phrase.len().cmp(&j.phrase.len()).reverse().then_with(|| i.route.partial_cmp(&j.route).unwrap_or(std::cmp::Ordering::Equal).reverse()).then_with(|| {
-            if i.c.taskable != j.c.taskable {
-                if i.c.taskable { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }
-            } else {
-                i.c.prior.partial_cmp(&j.c.prior).unwrap_or(std::cmp::Ordering::Equal).reverse().then_with(|| i.c.id.cmp(&j.c.id))
-            }
-        })
+        i.phrase
+            .len()
+            .cmp(&j.phrase.len())
+            .reverse()
+            .then_with(|| {
+                i.route
+                    .partial_cmp(&j.route)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .reverse()
+            })
+            .then_with(|| {
+                if i.c.taskable != j.c.taskable {
+                    if i.c.taskable {
+                        std::cmp::Ordering::Less
+                    } else {
+                        std::cmp::Ordering::Greater
+                    }
+                } else {
+                    i.c.prior
+                        .partial_cmp(&j.c.prior)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .reverse()
+                        .then_with(|| i.c.id.cmp(&j.c.id))
+                }
+            })
     });
     Some(cands.remove(0).c)
 }
@@ -3402,7 +4339,21 @@ pub fn is_number_token(w: &str) -> bool {
 }
 
 pub fn is_time_unit_token(w: &str) -> bool {
-    matches!(w, "second" | "seconds" | "sec" | "minute" | "minutes" | "min" | "hour" | "hours" | "hr" | "millisecond" | "milliseconds" | "ms")
+    matches!(
+        w,
+        "second"
+            | "seconds"
+            | "sec"
+            | "minute"
+            | "minutes"
+            | "min"
+            | "hour"
+            | "hours"
+            | "hr"
+            | "millisecond"
+            | "milliseconds"
+            | "ms"
+    )
 }
 
 /// wordNumbers are the numbers a request may spell out (for durations).
@@ -3568,14 +4519,20 @@ pub fn is_alpha_word(w: &str) -> bool {
 /// with a top-level domain ("kernel.org", "www.example.com/path",
 /// "https://example.com").
 pub static RE_SITE_DOMAIN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:https?://)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?:/[^\s,;]*)?").expect("static regex")
+    Regex::new(
+        r"(?i)(?:https?://)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?:/[^\s,;]*)?",
+    )
+    .expect("static regex")
 });
 /// reSiteIP matches a website address whose host is an IP address: a local
 /// test page or a device on the network ("http://127.0.0.1:8001/",
 /// "192.168.1.10:8080/x", "10.0.0.5"). Four dotted numbers are no domain name
 /// (the domain pattern needs a letter top-level domain), so an address of an
 /// IP host is read on its own.
-pub static RE_SITE_IP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:https?://)?\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?(?:/[^\s,;]*)?").expect("static regex"));
+pub static RE_SITE_IP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:https?://)?\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?(?:/[^\s,;]*)?")
+        .expect("static regex")
+});
 /// reSiteHostPort matches a website address with an explicit port: a host
 /// name or "localhost" followed by ":port" ("localhost:8000",
 /// "r4a.test:8001/", "http://example.com:8080/x"). The bare host and port are
@@ -3630,10 +4587,79 @@ pub fn is_ipv4_host(s: &str) -> bool {
 fn is_domain_file_ext(tld: &str) -> bool {
     matches!(
         tld,
-        "txt" | "md" | "json" | "xml" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "log" | "html" | "htm" | "css" | "js" | "ts" | "jsx" | "tsx" | "go" | "py" | "rb" | "rs"
-            | "c" | "h" | "cpp" | "hpp" | "java" | "php" | "sh" | "bash" | "zsh" | "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp" | "ico" | "pdf" | "doc"
-            | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp" | "csv" | "zip" | "tar" | "gz" | "bz2" | "xz" | "7z" | "rar" | "iso" | "deb" | "rpm" | "apk"
-            | "dmg" | "exe" | "msi" | "mp3" | "wav" | "ogg" | "flac" | "mp4" | "mkv" | "avi" | "mov" | "webm"
+        "txt"
+            | "md"
+            | "json"
+            | "xml"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "log"
+            | "html"
+            | "htm"
+            | "css"
+            | "js"
+            | "ts"
+            | "jsx"
+            | "tsx"
+            | "go"
+            | "py"
+            | "rb"
+            | "rs"
+            | "c"
+            | "h"
+            | "cpp"
+            | "hpp"
+            | "java"
+            | "php"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "svg"
+            | "webp"
+            | "bmp"
+            | "ico"
+            | "pdf"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "csv"
+            | "zip"
+            | "tar"
+            | "gz"
+            | "bz2"
+            | "xz"
+            | "7z"
+            | "rar"
+            | "iso"
+            | "deb"
+            | "rpm"
+            | "apk"
+            | "dmg"
+            | "exe"
+            | "msi"
+            | "mp3"
+            | "wav"
+            | "ogg"
+            | "flac"
+            | "mp4"
+            | "mkv"
+            | "avi"
+            | "mov"
+            | "webm"
     )
 }
 
@@ -3694,7 +4720,12 @@ pub fn site_domain_in(text: &str) -> Option<(String, String)> {
 /// page is the page's element ("click on the downloads button", "open the
 /// download page") — the word "download" names the element, not the browser's
 /// download panel.
-pub fn page_element_resolution(g: &Graph, text: &str, site: &str, tokens: &[String]) -> Option<Resolution> {
+pub fn page_element_resolution(
+    g: &Graph,
+    text: &str,
+    site: &str,
+    tokens: &[String],
+) -> Option<Resolution> {
     if tokens.is_empty() {
         return None;
     }
@@ -3704,7 +4735,12 @@ pub fn page_element_resolution(g: &Graph, text: &str, site: &str, tokens: &[Stri
     if contains_any_token(tokens, &["tab", "tabs"]) {
         return None;
     }
-    let has_click = contains_any_token(tokens, &["click", "press", "select", "follow", "tap", "hit", "push", "choose"]);
+    let has_click = contains_any_token(
+        tokens,
+        &[
+            "click", "press", "select", "follow", "tap", "hit", "push", "choose",
+        ],
+    );
     let has_download = contains_any_token(tokens, &["download", "downloading", "fetch"]);
     let has_open = contains_any_token(tokens, &["open", "visit", "browse"]);
     let page_kind = contains_any_token(tokens, &["page", "pages", "webpage", "webpages"]);
@@ -3723,10 +4759,26 @@ pub fn page_element_resolution(g: &Graph, text: &str, site: &str, tokens: &[Stri
             }
         }
     };
-    pick("web.page.button", &["button", "buttons", "btn", "tab-button"]);
-    pick("web.page.input", &["field", "input", "textbox", "text-field", "entry", "search-box"]);
+    pick(
+        "web.page.button",
+        &["button", "buttons", "btn", "tab-button"],
+    );
+    pick(
+        "web.page.input",
+        &[
+            "field",
+            "input",
+            "textbox",
+            "text-field",
+            "entry",
+            "search-box",
+        ],
+    );
     pick("web.page.link", &["link", "links", "hyperlink"]);
-    pick("web.page.text-block", &["text", "paragraph", "heading", "block"]);
+    pick(
+        "web.page.text-block",
+        &["text", "paragraph", "heading", "block"],
+    );
     pick("web.page.image", &["image", "picture", "logo", "thumbnail"]);
     let kind_named = !elem_id.is_empty();
     // "open the download page", "the docs page": a page named by its own
@@ -3744,7 +4796,10 @@ pub fn page_element_resolution(g: &Graph, text: &str, site: &str, tokens: &[Stri
         // "open the download page" opens the page's link; it does not
         // download from the site.
         "act.click"
-    } else if has_open && elem_id.is_empty() && contains_any_token(tokens, &["download", "downloads"]) {
+    } else if has_open
+        && elem_id.is_empty()
+        && contains_any_token(tokens, &["download", "downloads"])
+    {
         // "open downloads": the page's own downloads link, not the file
         // manager's Downloads folder — a browser page is shown.
         "act.click"
@@ -3777,7 +4832,11 @@ pub fn page_element_resolution(g: &Graph, text: &str, site: &str, tokens: &[Stri
     let lit_set: HashSet<&String> = lit_words.iter().collect();
     if site.is_empty() {
         let vocab = vocabulary(g);
-        let prog_toks: Vec<String> = tokens.iter().filter(|t| !lit_set.contains(t)).cloned().collect();
+        let prog_toks: Vec<String> = tokens
+            .iter()
+            .filter(|t| !lit_set.contains(t))
+            .cloned()
+            .collect();
         for p in programs_in_text(g, &prog_toks, &vocab) {
             if !g.is_a(&p.id, "desktop.web-browser") && !not_a_program_word(&prog_toks, &p) {
                 return None;
@@ -3848,7 +4907,10 @@ pub fn page_element_resolution(g: &Graph, text: &str, site: &str, tokens: &[Stri
             // it is no word of the page's text.
             continue;
         }
-        if matches!(tok.as_str(), "download" | "downloads" | "downloading" | "fetch") {
+        if matches!(
+            tok.as_str(),
+            "download" | "downloads" | "downloading" | "fetch"
+        ) {
             if !download_label {
                 verb_seen = true;
                 continue;
@@ -3899,7 +4961,11 @@ pub fn page_element_resolution(g: &Graph, text: &str, site: &str, tokens: &[Stri
     if !q.is_empty() {
         let mut qs: Vec<String> = Vec::new();
         for w in tokenize(&q.to_lowercase()) {
-            if is_page_filler(&w) || w == "neg" || w == "minus" || (w.chars().count() < 2 && !has_digit(&w)) {
+            if is_page_filler(&w)
+                || w == "neg"
+                || w == "minus"
+                || (w.chars().count() < 2 && !has_digit(&w))
+            {
                 continue;
             }
             qs.push(w);
@@ -3919,7 +4985,15 @@ pub fn page_element_resolution(g: &Graph, text: &str, site: &str, tokens: &[Stri
             // An action word inside the literal is part of the text written
             // out ("click 'Dismiss for 7 days'", "download-me.txt"), not the
             // request's verb.
-            if kind_words.contains(w) || is_page_filler(w) || chrome_word(w) || page_word(w) || look_words.contains(w) || same_site_name(w, &name) || w == "neg" || w == "minus" {
+            if kind_words.contains(w)
+                || is_page_filler(w)
+                || chrome_word(w)
+                || page_word(w)
+                || look_words.contains(w)
+                || same_site_name(w, &name)
+                || w == "neg"
+                || w == "minus"
+            {
                 continue;
             }
             if !contains_string(&lits, w) {
@@ -3967,14 +5041,32 @@ pub fn page_element_resolution(g: &Graph, text: &str, site: &str, tokens: &[Stri
         return None;
     }
     let c = g.get(&elem_id)?;
-    let where_ = if site.is_empty() { "the page shown in the browser".to_string() } else { format!("the {site} page shown in the browser") };
+    let where_ = if site.is_empty() {
+        "the page shown in the browser".to_string()
+    } else {
+        format!("the {site} page shown in the browser")
+    };
     let joined = selectors.join(" ");
-    let mut res = new_resolution(&c.id, &c.name, &a.id, &a.name, 0.85, tokens.to_vec(), &format!("on {where_}: the {} is an element of that page", c.name), &c.id);
-    res.params.insert("site".to_string(), Value::String(site.to_string()));
-    res.params.insert("select".to_string(), Value::String(joined.clone()));
-    res.params.insert("query".to_string(), Value::String(joined));
+    let mut res = new_resolution(
+        &c.id,
+        &c.name,
+        &a.id,
+        &a.name,
+        0.85,
+        tokens.to_vec(),
+        &format!("on {where_}: the {} is an element of that page", c.name),
+        &c.id,
+    );
+    res.params
+        .insert("site".to_string(), Value::String(site.to_string()));
+    res.params
+        .insert("select".to_string(), Value::String(joined.clone()));
+    res.params
+        .insert("query".to_string(), Value::String(joined));
     if elem_id == "web.page.link" {
-        res.reason = format!("on {where_}: the request names the site's own content, so it is a link on that page");
+        res.reason = format!(
+            "on {where_}: the request names the site's own content, so it is a link on that page"
+        );
     }
     Some(res)
 }
@@ -3993,16 +5085,24 @@ pub fn has_digit(s: &str) -> bool {
 /// allChromeWords reports whether every word names the browser's own interface
 /// ("address", "toolbar", "menu"): such words are never a page element's label.
 pub fn all_chrome_words(words: &[String]) -> bool {
-    words.iter().all(|w| chrome_word(w) || page_word(w) || action_words().contains(w))
+    words
+        .iter()
+        .all(|w| chrome_word(w) || page_word(w) || action_words().contains(w))
 }
 
 // A literal name written out in a request about a page element: quoted or
 // backticked text, a name after "named"/"called", and a file-like name
 // ("download-me.txt", "hello-2.12.tar.gz").
-static RE_LIT_QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new("[\"`]([^\"`]{1,80})[\"`]").expect("static regex"));
-static RE_LIT_SQUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?:^|\\s)'([^']{1,80})'(?:\\s|$|[.,;:])").expect("static regex"));
-static RE_LIT_NAMED: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?i)\\b(?:named|called)\\s+[\"'`]?([^\\s,;]+)[\"'`]?").expect("static regex"));
-static RE_LIT_FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new("[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9]{1,8})+").expect("static regex"));
+static RE_LIT_QUOTED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("[\"`]([^\"`]{1,80})[\"`]").expect("static regex"));
+static RE_LIT_SQUOTED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("(?:^|\\s)'([^']{1,80})'(?:\\s|$|[.,;:])").expect("static regex"));
+static RE_LIT_NAMED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("(?i)\\b(?:named|called)\\s+[\"'`]?([^\\s,;]+)[\"'`]?").expect("static regex")
+});
+static RE_LIT_FILE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9]{1,8})+").expect("static regex")
+});
 
 /// pageLiteralWords returns the words of the literal names a request about a
 /// page's element writes out, as the page would read them (lower case, split
@@ -4025,7 +5125,11 @@ pub fn page_literal_words(text: &str) -> Vec<String> {
         // A dotted number ("6.1.197") is a version in the page's words, not a
         // literal name: the request's own words order it (the selector keeps
         // "version 6 1 197").
-        if !m.as_str().to_lowercase().contains(|c: char| c.is_ascii_lowercase()) {
+        if !m
+            .as_str()
+            .to_lowercase()
+            .contains(|c: char| c.is_ascii_lowercase())
+        {
             continue;
         }
         lits.push(m.as_str().to_string());
@@ -4055,8 +5159,29 @@ pub fn all_words_in(words: &[String], list: &[String]) -> bool {
 pub fn is_page_filler(w: &str) -> bool {
     matches!(
         w,
-        "on" | "in" | "at" | "the" | "a" | "an" | "this" | "that" | "of" | "to" | "please" | "named" | "called" | "with" | "its" | "it" | "one" | "ones" | "no" | "nope"
-            | "not" | "mean" | "meant" | "said"
+        "on" | "in"
+            | "at"
+            | "the"
+            | "a"
+            | "an"
+            | "this"
+            | "that"
+            | "of"
+            | "to"
+            | "please"
+            | "named"
+            | "called"
+            | "with"
+            | "its"
+            | "it"
+            | "one"
+            | "ones"
+            | "no"
+            | "nope"
+            | "not"
+            | "mean"
+            | "meant"
+            | "said"
     )
 }
 
@@ -4069,7 +5194,12 @@ pub fn scroll_speed(tokens: &[String]) -> String {
         match w.as_str() {
             "slowly" | "slow" | "gently" | "slowly-way" => slow = true,
             "very" | "really" | "extremely" | "super" => {
-                if i + 1 < tokens.len() && matches!(tokens[i + 1].as_str(), "slowly" | "slow" | "gentle" | "gently") {
+                if i + 1 < tokens.len()
+                    && matches!(
+                        tokens[i + 1].as_str(),
+                        "slowly" | "slow" | "gentle" | "gently"
+                    )
+                {
                     very_slow = true;
                 }
             }
@@ -4098,7 +5228,9 @@ pub fn same_site_name(word: &str, name: &str) -> bool {
     let norm = |s: &str| -> String {
         let s = s.to_lowercase().replace("rn", "m");
         // Go's Replacer: "l"→"i" and "1"→"i" in one pass.
-        s.chars().map(|c| if c == 'l' || c == '1' { 'i' } else { c }).collect()
+        s.chars()
+            .map(|c| if c == 'l' || c == '1' { 'i' } else { c })
+            .collect()
     };
     let (w, n) = (norm(word), norm(name));
     if w.len() < 3 || n.len() < 3 {
@@ -4113,7 +5245,14 @@ pub fn same_site_name(word: &str, name: &str) -> bool {
 /// download from it. When a browser is open now the request is bound to that
 /// browser (the current context): the site is opened in the browser that is
 /// already there instead of starting another one.
-pub fn site_resolution(g: &Graph, text: &str, domain: &str, url: &str, tokens: &[String], rc: &ResolveContext) -> Option<Resolution> {
+pub fn site_resolution(
+    g: &Graph,
+    text: &str,
+    domain: &str,
+    url: &str,
+    tokens: &[String],
+    rc: &ResolveContext,
+) -> Option<Resolution> {
     let c = g.get("web.site")?;
     // The clause that names the address decides what is asked of the site:
     // "go to kernel.org and download ..." opens the site; "download from
@@ -4129,7 +5268,8 @@ pub fn site_resolution(g: &Graph, text: &str, domain: &str, url: &str, tokens: &
             break;
         }
     }
-    let (mut action_id, mut action_name, mut conf) = ("act.open".to_string(), "open".to_string(), 0.9f64);
+    let (mut action_id, mut action_name, mut conf) =
+        ("act.open".to_string(), "open".to_string(), 0.9f64);
     let mut reason = format!("website address {domain:?}");
     if let Some(a) = g.get("act.download")
         && contains_any_token(&tokenize(&word_part), &["download", "downloading", "fetch"])
@@ -4139,11 +5279,25 @@ pub fn site_resolution(g: &Graph, text: &str, domain: &str, url: &str, tokens: &
         conf = 0.85;
         reason += "; the site is where the download comes from";
     }
-    let mut res = new_resolution(&c.id, &c.name, &action_id, &action_name, conf, tokens.to_vec(), &reason, &c.id);
-    res.params.insert("domain".to_string(), Value::String(domain.to_string()));
-    res.params.insert("url".to_string(), Value::String(url.to_string()));
+    let mut res = new_resolution(
+        &c.id,
+        &c.name,
+        &action_id,
+        &action_name,
+        conf,
+        tokens.to_vec(),
+        &reason,
+        &c.id,
+    );
+    res.params
+        .insert("domain".to_string(), Value::String(domain.to_string()));
+    res.params
+        .insert("url".to_string(), Value::String(url.to_string()));
     if rc.on_screen("desktop.web-browser") {
-        res.params.insert("context".to_string(), Value::String("desktop.web-browser".to_string()));
+        res.params.insert(
+            "context".to_string(),
+            Value::String("desktop.web-browser".to_string()),
+        );
         res.reason += "; in the browser open now (current context)";
     }
     Some(res)
@@ -4159,12 +5313,23 @@ pub fn site_resolution(g: &Graph, text: &str, domain: &str, url: &str, tokens: &
 // ("maximize vertically"), the request is read here into the action and the
 // roles the engine needs.
 
-static RE_COVER_VERB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bcover\b").expect("static regex"));
-static RE_PUT_OVER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:put|place|move|set)\b.*\b(?:over|above|on top of)\b").expect("static regex"));
-static RE_TILE_VERB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:tile|tiling|snap|split screen|split the screen|side[- ]by[- ]side)\b").expect("static regex"));
+static RE_COVER_VERB: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bcover\b").expect("static regex"));
+static RE_PUT_OVER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:put|place|move|set)\b.*\b(?:over|above|on top of)\b")
+        .expect("static regex")
+});
+static RE_TILE_VERB: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:tile|tiling|snap|split screen|split the screen|side[- ]by[- ]side)\b")
+        .expect("static regex")
+});
 /// "takes exactly half of the screen", "half the screen", "fills half of it"
-static RE_HALF_SCREEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bhalf\b(?:\s+of)?(?:\s+(?:the|this|my))?\s+(?:screen|display|desktop)\b").expect("static regex"));
-static RE_NEXT_TO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:next to|beside|alongside)\b").expect("static regex"));
+static RE_HALF_SCREEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bhalf\b(?:\s+of)?(?:\s+(?:the|this|my))?\s+(?:screen|display|desktop)\b")
+        .expect("static regex")
+});
+static RE_NEXT_TO: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:next to|beside|alongside)\b").expect("static regex"));
 
 /// TextProgram is a program named in a request and where its name sits in
 /// the request's words.
@@ -4184,9 +5349,70 @@ pub fn not_a_program_word(tokens: &[String], p: &TextProgram) -> bool {
     }
     matches!(
         tokens[p.at].as_str(),
-        "so" | "it" | "in" | "on" | "to" | "a" | "an" | "the" | "is" | "be" | "as" | "or" | "and" | "do" | "go" | "no" | "up" | "my" | "we" | "he" | "she" | "they" | "you" | "i"
-            | "one" | "new" | "all" | "any" | "box" | "app" | "run" | "set" | "use" | "get" | "add" | "top" | "bar" | "map" | "key" | "pad" | "tab" | "log" | "cpu" | "ram" | "gpu"
-            | "io" | "os" | "vm" | "db" | "ui" | "id" | "ip" | "us" | "ok" | "if" | "of" | "for" | "with" | "not" | "there" | "here" | "that" | "this" | "these" | "those"
+        "so" | "it"
+            | "in"
+            | "on"
+            | "to"
+            | "a"
+            | "an"
+            | "the"
+            | "is"
+            | "be"
+            | "as"
+            | "or"
+            | "and"
+            | "do"
+            | "go"
+            | "no"
+            | "up"
+            | "my"
+            | "we"
+            | "he"
+            | "she"
+            | "they"
+            | "you"
+            | "i"
+            | "one"
+            | "new"
+            | "all"
+            | "any"
+            | "box"
+            | "app"
+            | "run"
+            | "set"
+            | "use"
+            | "get"
+            | "add"
+            | "top"
+            | "bar"
+            | "map"
+            | "key"
+            | "pad"
+            | "tab"
+            | "log"
+            | "cpu"
+            | "ram"
+            | "gpu"
+            | "io"
+            | "os"
+            | "vm"
+            | "db"
+            | "ui"
+            | "id"
+            | "ip"
+            | "us"
+            | "ok"
+            | "if"
+            | "of"
+            | "for"
+            | "with"
+            | "not"
+            | "there"
+            | "here"
+            | "that"
+            | "this"
+            | "these"
+            | "those"
     )
 }
 
@@ -4211,14 +5437,20 @@ pub fn programs_in_text(g: &Graph, tokens: &[String], vocab: &HashSet<String>) -
                 continue;
             }
             if let Some(at) = contains_phrase(tokens, &phrase)
-                && (best_at == usize::MAX || at < best_at || (at == best_at && phrase.len() > best_end - best_at))
+                && (best_at == usize::MAX
+                    || at < best_at
+                    || (at == best_at && phrase.len() > best_end - best_at))
             {
                 best_at = at;
                 best_end = at + phrase.len();
             }
         }
         if best_at != usize::MAX {
-            hits.push(Hit { id: c.id.clone(), at: best_at, end: best_end });
+            hits.push(Hit {
+                id: c.id.clone(),
+                at: best_at,
+                end: best_end,
+            });
         }
     }
     // The same words may name programs under several ids: the longer phrase
@@ -4248,7 +5480,14 @@ pub fn programs_in_text(g: &Graph, tokens: &[String], vocab: &HashSet<String>) -
         }
     }
     dedup.sort_by(|i, j| i.at.cmp(&j.at));
-    dedup.into_iter().map(|h| TextProgram { id: h.id, at: h.at, end: h.end }).collect()
+    dedup
+        .into_iter()
+        .map(|h| TextProgram {
+            id: h.id,
+            at: h.at,
+            end: h.end,
+        })
+        .collect()
 }
 
 pub fn contains_phrase_words(tokens: &[String], phrase: &[String]) -> bool {
@@ -4257,7 +5496,10 @@ pub fn contains_phrase_words(tokens: &[String], phrase: &[String]) -> bool {
 
 /// tokenIndex returns the first index of a word in the tokens, -1 when absent.
 pub fn token_index(tokens: &[String], w: &str) -> isize {
-    tokens.iter().position(|t| t == w).map_or(-1, |i| i as isize)
+    tokens
+        .iter()
+        .position(|t| t == w)
+        .map_or(-1, |i| i as isize)
 }
 
 /// geometryAction reads the window-placement parts of a request that the
@@ -4276,7 +5518,13 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
     // the snap package tool the word also names — a program whose word is
     // the placement verb itself is not what the request names as a window.
     if RE_TILE_VERB.is_match(&low) {
-        progs.retain(|p| !(p.end - p.at == 1 && matches!(tokens[p.at].as_str(), "snap" | "snapping" | "tile" | "tiling")));
+        progs.retain(|p| {
+            !(p.end - p.at == 1
+                && matches!(
+                    tokens[p.at].as_str(),
+                    "snap" | "snapping" | "tile" | "tiling"
+                ))
+        });
     }
 
     // ---- Maximizing one axis ---------------------------------------------
@@ -4291,18 +5539,30 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
         }
         // "the vertical size of the screen" / "full height"
         if axis.is_empty() {
-            if low.contains("vertical") || low.contains("full height") || low.contains("full-height") || low.contains("screen height") {
+            if low.contains("vertical")
+                || low.contains("full height")
+                || low.contains("full-height")
+                || low.contains("screen height")
+            {
                 axis = "vertical";
-            } else if low.contains("horizontal") || low.contains("full width") || low.contains("full-width") || low.contains("screen width") {
+            } else if low.contains("horizontal")
+                || low.contains("full width")
+                || low.contains("full-width")
+                || low.contains("screen width")
+            {
                 axis = "horizontal";
             }
         }
         if !axis.is_empty() {
-            res.params.insert("axis".to_string(), Value::String(axis.to_string()));
-            res.reason += &format!("; maximized along the {axis} axis only (the other axis stays as it is)");
+            res.params
+                .insert("axis".to_string(), Value::String(axis.to_string()));
+            res.reason +=
+                &format!("; maximized along the {axis} axis only (the other axis stays as it is)");
             // No window named ("maximize horizontally"): the window in front
             // of the person, not the display.
-            if matches!(res.concept_id.as_str(), "display" | "desktop") || matches!(res.act_on.as_str(), "display" | "desktop") {
+            if matches!(res.concept_id.as_str(), "display" | "desktop")
+                || matches!(res.act_on.as_str(), "display" | "desktop")
+            {
                 if let Some(c) = g.get(C_WINDOW) {
                     res.concept_id = c.id.clone();
                     res.concept_name = c.name.clone();
@@ -4316,12 +5576,21 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
     // ---- Covering another window -----------------------------------------
     // "cover half of the calculator", "using its window cover half of the
     // calculator", "put the terminal window over the calculator".
-    if (RE_COVER_VERB.is_match(&low) || RE_PUT_OVER.is_match(&low)) && (mentions_window || !progs.is_empty() || contains_any_token(&tokens, &["its", "it"]) || low.contains("its window")) {
+    if (RE_COVER_VERB.is_match(&low) || RE_PUT_OVER.is_match(&low))
+        && (mentions_window
+            || !progs.is_empty()
+            || contains_any_token(&tokens, &["its", "it"])
+            || low.contains("its window"))
+    {
         // The window covered is the thing the resolver already picked as the
         // object (the last named thing); another program named is the window
         // that covers it.
         let mut target_id = res.concept_id.clone();
-        if !res.act_on.is_empty() && res.act_on != C_WINDOW && res.act_on != "display" && res.act_on != "desktop" {
+        if !res.act_on.is_empty()
+            && res.act_on != C_WINDOW
+            && res.act_on != "display"
+            && res.act_on != "desktop"
+        {
             target_id = res.act_on.clone();
         }
         if target_id == C_WINDOW || target_id == "display" || target_id == "desktop" {
@@ -4335,11 +5604,13 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
             if p.id == target_id || g.is_a(&p.id, &target_id) || g.is_a(&target_id, &p.id) {
                 continue;
             }
-            res.params.insert("with".to_string(), Value::String(p.id.clone()));
+            res.params
+                .insert("with".to_string(), Value::String(p.id.clone()));
             break;
         }
         if contains_any_token(&tokens, &["its", "it"]) || format!(" {low} ").contains(" its ") {
-            res.params.insert("source".to_string(), Value::String("previous".to_string()));
+            res.params
+                .insert("source".to_string(), Value::String("previous".to_string()));
         }
         if !res.params.contains_key("fraction") {
             let fraction = if low.contains("quarter") {
@@ -4352,11 +5623,13 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
                 // "cover the calculator": most of it, or half if a side is named
                 0.5
             };
-            res.params.insert("fraction".to_string(), Value::from(fraction));
+            res.params
+                .insert("fraction".to_string(), Value::from(fraction));
         }
         for side in ["left", "right", "top", "bottom"] {
             if token_index(&tokens, side) >= 0 {
-                res.params.insert("side".to_string(), Value::String(side.to_string()));
+                res.params
+                    .insert("side".to_string(), Value::String(side.to_string()));
                 break;
             }
         }
@@ -4384,9 +5657,12 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
         progs.retain(|p| !not_a_program_word(&tokens, p));
     }
     if half_screen && (mentions_window || !progs.is_empty()) && !RE_TILE_VERB.is_match(&low) {
-        let side = if low.contains("left half") || contains_any_token(&tokens, &["left", "leftmost"]) {
+        let side = if low.contains("left half")
+            || contains_any_token(&tokens, &["left", "leftmost"])
+        {
             "left"
-        } else if low.contains("right half") || contains_any_token(&tokens, &["right", "rightmost"]) {
+        } else if low.contains("right half") || contains_any_token(&tokens, &["right", "rightmost"])
+        {
             "right"
         } else if contains_any_token(&tokens, &["top"]) {
             "top"
@@ -4395,7 +5671,8 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
         } else {
             "auto"
         };
-        res.params.insert("side".to_string(), Value::String(side.to_string()));
+        res.params
+            .insert("side".to_string(), Value::String(side.to_string()));
         if progs.len() == 1 {
             if let Some(c) = g.get(&progs[0].id) {
                 res.concept_id = c.id.clone();
@@ -4410,7 +5687,11 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
         res.action_id = "act.tile".to_string();
         res.action_name = "tile".to_string();
         res.confidence = res.confidence.max(0.85);
-        res.reason = if side == "auto" { "the window takes half of the screen, on the side it is mostly on".to_string() } else { format!("the window takes the {side} half of the screen") };
+        res.reason = if side == "auto" {
+            "the window takes half of the screen, on the side it is mostly on".to_string()
+        } else {
+            format!("the window takes the {side} half of the screen")
+        };
         return true;
     }
 
@@ -4426,11 +5707,29 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
     // own words are what says the window is the one in front.
     let words = format!(" {} ", low.split_whitespace().collect::<Vec<_>>().join(" "));
     let mentions_it = words.contains(" it ") || words.contains(" its ");
-    let side_by_side = (RE_TILE_VERB.is_match(&low) && (mentions_window || !progs.is_empty() || mentions_it || contains_any_token(&tokens, &["side", "split", "screen", "tile", "tiling"])))
+    let side_by_side = (RE_TILE_VERB.is_match(&low)
+        && (mentions_window
+            || !progs.is_empty()
+            || mentions_it
+            || contains_any_token(&tokens, &["side", "split", "screen", "tile", "tiling"])))
         || (RE_NEXT_TO.is_match(&low) && (!progs.is_empty() || mentions_window))
         || ((left_half || right_half) && (!progs.is_empty() || mentions_window || mentions_it));
     if side_by_side {
-        for k in ["corner", "toX", "toY", "dx", "dy", "fx", "fy", "toFx", "toFy", "width", "height", "direction", "part"] {
+        for k in [
+            "corner",
+            "toX",
+            "toY",
+            "dx",
+            "dy",
+            "fx",
+            "fy",
+            "toFx",
+            "toFy",
+            "width",
+            "height",
+            "direction",
+            "part",
+        ] {
             res.params.remove(k);
         }
         // Two named programs: one takes the left half, the other the right.
@@ -4448,8 +5747,10 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
             if left_at >= 0 && right_at >= 0 {
                 // The program nearest the side word takes that side.
                 let (a, b) = (&progs[0], &progs[1]);
-                let da = abs64(a.at as i32 - left_at as i32) as usize + abs64(a.end as i32 - left_at as i32) as usize;
-                let db = abs64(b.at as i32 - left_at as i32) as usize + abs64(b.end as i32 - left_at as i32) as usize;
+                let da = abs64(a.at as i32 - left_at as i32) as usize
+                    + abs64(a.end as i32 - left_at as i32) as usize;
+                let db = abs64(b.at as i32 - left_at as i32) as usize
+                    + abs64(b.end as i32 - left_at as i32) as usize;
                 if db < da {
                     left_id = b.id.clone();
                     right_id = a.id.clone();
@@ -4457,7 +5758,8 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
             } else if RE_NEXT_TO.is_match(&low) {
                 // "put the calculator next to the terminal": the first-named
                 // window is put beside the second (the anchor stays on the left).
-                res.params.insert("next-to".to_string(), Value::String(progs[1].id.clone()));
+                res.params
+                    .insert("next-to".to_string(), Value::String(progs[1].id.clone()));
                 if let Some(c) = g.get(&progs[0].id) {
                     res.concept_id = c.id.clone();
                     res.concept_name = c.name.clone();
@@ -4466,11 +5768,14 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
                 res.action_id = "act.tile".to_string();
                 res.action_name = "tile".to_string();
                 res.confidence = res.confidence.max(0.85);
-                res.reason += "; the window is placed beside the other, each taking half the screen";
+                res.reason +=
+                    "; the window is placed beside the other, each taking half the screen";
                 return true;
             }
-            res.params.insert("left".to_string(), Value::String(left_id));
-            res.params.insert("right".to_string(), Value::String(right_id));
+            res.params
+                .insert("left".to_string(), Value::String(left_id));
+            res.params
+                .insert("right".to_string(), Value::String(right_id));
             if let Some(c) = g.get(C_WINDOW) {
                 res.concept_id = c.id.clone();
                 res.concept_name = c.name.clone();
@@ -4487,20 +5792,27 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
         // the window to the right half"), the window in front takes that
         // half; with no side named either, the windows on screen are tiled
         // side by side.
-        let side = if token_index(&tokens, "right") >= 0 || token_index(&tokens, "rightmost") >= 0 || (right_half && !left_half) {
+        let side = if token_index(&tokens, "right") >= 0
+            || token_index(&tokens, "rightmost") >= 0
+            || (right_half && !left_half)
+        {
             "right"
         } else if token_index(&tokens, "top") >= 0 {
             "top"
         } else if token_index(&tokens, "bottom") >= 0 {
             "bottom"
-        } else if left_half || token_index(&tokens, "left") >= 0 || token_index(&tokens, "leftmost") >= 0 {
+        } else if left_half
+            || token_index(&tokens, "left") >= 0
+            || token_index(&tokens, "leftmost") >= 0
+        {
             "left"
         } else {
             ""
         };
         if progs.len() == 1 {
             let side = if side.is_empty() { "left" } else { side };
-            res.params.insert("side".to_string(), Value::String(side.to_string()));
+            res.params
+                .insert("side".to_string(), Value::String(side.to_string()));
             if let Some(c) = g.get(&progs[0].id) {
                 res.concept_id = c.id.clone();
                 res.concept_name = c.name.clone();
@@ -4511,8 +5823,10 @@ pub fn geometry_action(g: &Graph, res: &mut Resolution, text: &str) -> bool {
             res.concept_name = c.name.clone();
             res.act_on = c.id.clone();
             if !side.is_empty() {
-                res.params.insert("side".to_string(), Value::String(side.to_string()));
-                res.params.insert("window".to_string(), Value::String("active".to_string()));
+                res.params
+                    .insert("side".to_string(), Value::String(side.to_string()));
+                res.params
+                    .insert("window".to_string(), Value::String("active".to_string()));
             } else {
                 res.params.remove("side");
             }
@@ -4537,14 +5851,43 @@ pub fn active_window_action(g: &Graph, res: &mut Resolution, text: &str) -> bool
     if res.question.is_some() || res.action_id.is_empty() {
         return false;
     }
-    let low = format!(" {} ", text.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" "));
-    let qualified = ["active window", "current window", "focused window", "foreground window", "front window", "window in focus", "window in use", "the window in front"]
-        .iter()
-        .any(|p| low.contains(p));
+    let low = format!(
+        " {} ",
+        text.to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let qualified = [
+        "active window",
+        "current window",
+        "focused window",
+        "foreground window",
+        "front window",
+        "window in focus",
+        "window in use",
+        "the window in front",
+    ]
+    .iter()
+    .any(|p| low.contains(p));
     if !qualified {
         return false;
     }
-    if !matches!(res.action_id.as_str(), "act.maximize" | "act.restore" | "act.minimize" | "act.close" | "act.move" | "act.resize" | "act.tile" | "act.cover" | "act.drag" | "act.shade" | "act.switch-window" | "act.focus") {
+    if !matches!(
+        res.action_id.as_str(),
+        "act.maximize"
+            | "act.restore"
+            | "act.minimize"
+            | "act.close"
+            | "act.move"
+            | "act.resize"
+            | "act.tile"
+            | "act.cover"
+            | "act.drag"
+            | "act.shade"
+            | "act.switch-window"
+            | "act.focus"
+    ) {
         return false;
     }
     let Some(w) = g.get(C_WINDOW) else {
@@ -4553,14 +5896,19 @@ pub fn active_window_action(g: &Graph, res: &mut Resolution, text: &str) -> bool
     res.concept_id = w.id.clone();
     res.concept_name = w.name.clone();
     res.act_on = C_WINDOW.to_string();
-    res.params.insert("window".to_string(), Value::String("active".to_string()));
-    res.reason = format!("the window on screen (active window) is what the {} acts on", res.action_name);
+    res.params
+        .insert("window".to_string(), Value::String("active".to_string()));
+    res.reason = format!(
+        "the window on screen (active window) is what the {} acts on",
+        res.action_name
+    );
     true
 }
 
 // ---- Fuzzy concept words -----------------------------------------------------
 
-static FUZZY_WORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new("[A-Za-z]{4,}").expect("static regex"));
+static FUZZY_WORD_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("[A-Za-z]{4,}").expect("static regex"));
 
 /// fuzzyStopWords are common English words that are never corrected to a
 /// concept ("with" is not "width", "that" is not "chat").
@@ -4656,7 +6004,9 @@ pub fn fuzzy_expand_request(g: &Graph, text: &str) -> String {
     for c in g.concepts() {
         for al in std::iter::once(&c.name).chain(c.aliases.iter()) {
             let ws = tokenize(al);
-            if ws.len() == 1 && let Some(w) = ws.first() {
+            if ws.len() == 1
+                && let Some(w) = ws.first()
+            {
                 known.insert(w.clone());
             }
         }
@@ -4691,7 +6041,11 @@ pub fn fuzzy_expand_request(g: &Graph, text: &str) -> String {
         .replace_all(text, |caps: &regex::Captures| {
             let word = caps.get(0).map_or("", |g| g.as_str());
             let low = word.to_lowercase();
-            if known.contains(&low) || is_fuzzy_stop_word(&low) || is_shell_verb_program(&low) || is_clause_filler(&low) {
+            if known.contains(&low)
+                || is_fuzzy_stop_word(&low)
+                || is_shell_verb_program(&low)
+                || is_clause_filler(&low)
+            {
                 return word.to_string();
             }
             // "term" means the terminal when it is the thing opened ("open term").
@@ -4767,23 +6121,41 @@ mod tests {
     fn normalize_key_bare_leading_plus() {
         for input in ["+delete", "delete", " delete"] {
             let (k, mods) = normalize_key(input).expect("a key");
-            assert!(k == "delete" && mods.is_empty(), "normalizeKey({input:?}) = {k:?}, {mods:?}; want delete, []");
+            assert!(
+                k == "delete" && mods.is_empty(),
+                "normalizeKey({input:?}) = {k:?}, {mods:?}; want delete, []"
+            );
         }
         let (k, mods) = normalize_key("ctrl+shift+n").expect("a key");
-        assert!(k == "n" && mods.join("+") == "ctrl+shift", "normalizeKey(ctrl+shift+n) = {k:?}, {mods:?}");
+        assert!(
+            k == "n" && mods.join("+") == "ctrl+shift",
+            "normalizeKey(ctrl+shift+n) = {k:?}, {mods:?}"
+        );
     }
 
     #[test]
     fn tokenize_and_measures() {
-        assert_eq!(tokenize("Open the Applications Menu, please"), ["open", "applications", "menu"]);
+        assert_eq!(
+            tokenize("Open the Applications Menu, please"),
+            ["open", "applications", "menu"]
+        );
         assert_eq!(tokenize("press ctrl+c"), ["press", "ctrl+c"]);
         assert_eq!(tokenize("page up"), ["pageup"]);
         // "up" alone is kept (it is not a stop word), "out" is dropped.
         assert_eq!(tokenize("move up and out"), ["move", "up"]);
         // Measures fold into fraction words; a hyphenated corner folds to two words.
-        assert_eq!(tokenize("move it to the top-left by 1/3 of the screen"), ["move", "top", "left", "f333", "screen"]);
-        assert_eq!(tokenize("make it 20 percent wider"), ["make", "f200", "wider"]);
-        assert_eq!(tokenize("a half and two thirds and -80%"), ["f500", "f667", "neg", "f800"]);
+        assert_eq!(
+            tokenize("move it to the top-left by 1/3 of the screen"),
+            ["move", "top", "left", "f333", "screen"]
+        );
+        assert_eq!(
+            tokenize("make it 20 percent wider"),
+            ["make", "f200", "wider"]
+        );
+        assert_eq!(
+            tokenize("a half and two thirds and -80%"),
+            ["f500", "f667", "neg", "f800"]
+        );
         assert_eq!(tokenize("300px to the right"), ["300", "right"]);
         assert_eq!(frac_token(1.0 / 3.0), " f333 ");
         assert_eq!(frac_token_value("f500"), Some(0.5));
@@ -4811,33 +6183,80 @@ mod tests {
     #[test]
     fn clauses_split_into_tasks() {
         let cases = [
-            ("open the applications menu and close it", vec!["open the applications menu", "close it"]),
-            ("open a terminal, type ls then press enter", vec!["open a terminal", "type ls", "press enter"]),
+            (
+                "open the applications menu and close it",
+                vec!["open the applications menu", "close it"],
+            ),
+            (
+                "open a terminal, type ls then press enter",
+                vec!["open a terminal", "type ls", "press enter"],
+            ),
             ("drag and drop the file", vec!["drag and drop the file"]),
-            ("open terminal and firefox", vec!["open terminal", "open firefox"]),
-            ("open a terminal and a text editor", vec!["open a terminal", "open a text editor"]),
-            ("close the terminal and the file manager", vec!["close the terminal", "close the file manager"]),
-            ("maximize the window; move it to the top-left corner", vec!["maximize the window", "move it to the top-left corner"]),
+            (
+                "open terminal and firefox",
+                vec!["open terminal", "open firefox"],
+            ),
+            (
+                "open a terminal and a text editor",
+                vec!["open a terminal", "open a text editor"],
+            ),
+            (
+                "close the terminal and the file manager",
+                vec!["close the terminal", "close the file manager"],
+            ),
+            (
+                "maximize the window; move it to the top-left corner",
+                vec!["maximize the window", "move it to the top-left corner"],
+            ),
         ];
         for (text, want) in cases {
             assert_eq!(clauses(text), want, "{text:?}");
         }
         // Two windows placed together are one task.
-        assert_eq!(clauses("tile the terminal and the file manager side by side").len(), 1, "one tiling of two windows");
-        assert_eq!(clauses("put the calculator and the terminal side by side").len(), 1);
-        assert_eq!(clauses("open a terminal and create a folder called work").len(), 2);
-        assert_eq!(clauses("close the terminal and move the file manager to the left half").len(), 2);
+        assert_eq!(
+            clauses("tile the terminal and the file manager side by side").len(),
+            1,
+            "one tiling of two windows"
+        );
+        assert_eq!(
+            clauses("put the calculator and the terminal side by side").len(),
+            1
+        );
+        assert_eq!(
+            clauses("open a terminal and create a folder called work").len(),
+            2
+        );
+        assert_eq!(
+            clauses("close the terminal and move the file manager to the left half").len(),
+            2
+        );
         // A save/discard joined to a close is one close.
-        for req in ["discard the changes and close the editor", "save and close the editor", "save the file then quit", "close the editor without saving"] {
-            assert_eq!(clauses(req).len(), 1, "Clauses({req:?}) = {:?}, want one step", clauses(req));
+        for req in [
+            "discard the changes and close the editor",
+            "save and close the editor",
+            "save the file then quit",
+            "close the editor without saving",
+        ] {
+            assert_eq!(
+                clauses(req).len(),
+                1,
+                "Clauses({req:?}) = {:?}, want one step",
+                clauses(req)
+            );
         }
         assert_eq!(clauses("open the editor and close the terminal").len(), 2);
         // Clauses preserve case for filenames.
-        assert_eq!(clauses("open file manager and create dir MyFolder_2"), ["open file manager", "create dir MyFolder_2"]);
+        assert_eq!(
+            clauses("open file manager and create dir MyFolder_2"),
+            ["open file manager", "create dir MyFolder_2"]
+        );
         // A key sequence is one step per key.
         assert_eq!(clauses("press 4 + 4"), ["press 4", "press plus", "press 4"]);
         // The first joiner becomes "+"; the resolver reads the rest as a spoken combination.
-        assert_eq!(protect_key_joins("press ctrl and shift and n"), "press ctrl+shift and n");
+        assert_eq!(
+            protect_key_joins("press ctrl and shift and n"),
+            "press ctrl+shift and n"
+        );
         assert_eq!(protect_key_joins("press control plus c"), "press control+c");
     }
 
@@ -4853,10 +6272,20 @@ mod tests {
             ("search for notes.txt in Documents", "notes.txt"),
         ];
         for (text, want) in cases {
-            assert_eq!(extract_search_query(text), want, "extractSearchQuery({text:?})");
+            assert_eq!(
+                extract_search_query(text),
+                want,
+                "extractSearchQuery({text:?})"
+            );
         }
-        assert_eq!(extract_path("find all .txt files in /root/docs"), "/root/docs");
-        assert_eq!(extract_path("search for notes.txt in Documents"), "~/Documents");
+        assert_eq!(
+            extract_path("find all .txt files in /root/docs"),
+            "/root/docs"
+        );
+        assert_eq!(
+            extract_path("search for notes.txt in Documents"),
+            "~/Documents"
+        );
         assert_eq!(extract_path("in file system"), "/");
         assert_eq!(extract_path("on the Desktop"), "~/Desktop");
         assert_eq!(extract_path("in my home folder"), "~");
@@ -4865,42 +6294,115 @@ mod tests {
     #[test]
     fn destinations_and_counts() {
         let dst = |t: &str| destination(&tokenize(t));
-        assert_eq!(dst("to the top left").get("corner").and_then(|v| v.as_str()), Some("top-left"));
-        assert_eq!(dst("to the bottom-right").get("corner").and_then(|v| v.as_str()), Some("bottom-right"));
+        assert_eq!(
+            dst("to the top left")
+                .get("corner")
+                .and_then(|v| v.as_str()),
+            Some("top-left")
+        );
+        assert_eq!(
+            dst("to the bottom-right")
+                .get("corner")
+                .and_then(|v| v.as_str()),
+            Some("bottom-right")
+        );
         // A bare "to the right" tokenizes to "right" alone: a shift of the default
         // 150 px (the resolver turns it into the side's middle from the raw text).
-        assert_eq!(dst("to the right").get("dx").and_then(|v| v.as_i64()), Some(150));
-        assert_eq!(dst("to the right side").get("corner").and_then(|v| v.as_str()), Some("right-center"));
-        assert_eq!(dst("to the center").get("corner").and_then(|v| v.as_str()), Some("center"));
+        assert_eq!(
+            dst("to the right").get("dx").and_then(|v| v.as_i64()),
+            Some(150)
+        );
+        assert_eq!(
+            dst("to the right side")
+                .get("corner")
+                .and_then(|v| v.as_str()),
+            Some("right-center")
+        );
+        assert_eq!(
+            dst("to the center").get("corner").and_then(|v| v.as_str()),
+            Some("center")
+        );
         let point = dst("to 500 300");
-        assert_eq!((point.get("toX").and_then(|v| v.as_i64()), point.get("toY").and_then(|v| v.as_i64())), (Some(500), Some(300)));
+        assert_eq!(
+            (
+                point.get("toX").and_then(|v| v.as_i64()),
+                point.get("toY").and_then(|v| v.as_i64())
+            ),
+            (Some(500), Some(300))
+        );
         let shift = dst("right by 200");
         assert_eq!(shift.get("dx").and_then(|v| v.as_i64()), Some(200));
         assert_eq!(dst("up").get("dy").and_then(|v| v.as_i64()), Some(-150));
         // "by" is a stop word: the fraction places the window ("to the left third").
-        assert_eq!(dst("by a third to the left").get("toFx").and_then(|v| v.as_f64()), Some(-0.333));
-        assert_eq!(towards_side("move it to the left"), Some("left".to_string()));
+        assert_eq!(
+            dst("by a third to the left")
+                .get("toFx")
+                .and_then(|v| v.as_f64()),
+            Some(-0.333)
+        );
+        assert_eq!(
+            towards_side("move it to the left"),
+            Some("left".to_string())
+        );
         assert_eq!(towards_side("move it to the left by 200"), None);
         assert_eq!(location_of(&tokenize("the menu on the left")), "left");
         assert_eq!(location_of(&tokenize("move to the left")), "");
-        assert_eq!(qualifier_side(&tokenize("move the left calculator window to the right side")), "left");
-        assert_eq!(qualifier_side(&tokenize("move the calculator to the right side")), "");
+        assert_eq!(
+            qualifier_side(&tokenize(
+                "move the left calculator window to the right side"
+            )),
+            "left"
+        );
+        assert_eq!(
+            qualifier_side(&tokenize("move the calculator to the right side")),
+            ""
+        );
         assert_eq!(extract_count(&tokenize("close 3 windows")), 3);
         assert_eq!(extract_count(&tokenize("close two windows")), 2);
         assert_eq!(extract_count(&tokenize("move to 500 300")), 0);
-        assert_eq!(wait_duration_ms(&tokenize("wait for 5 minutes")), Some(5 * 60 * 1000));
-        assert_eq!(wait_duration_ms(&tokenize("wait a minute")), Some(60 * 1000));
-        assert_eq!(wait_duration_ms(&tokenize("wait 30 seconds")), Some(30 * 1000));
+        assert_eq!(
+            wait_duration_ms(&tokenize("wait for 5 minutes")),
+            Some(5 * 60 * 1000)
+        );
+        assert_eq!(
+            wait_duration_ms(&tokenize("wait a minute")),
+            Some(60 * 1000)
+        );
+        assert_eq!(
+            wait_duration_ms(&tokenize("wait 30 seconds")),
+            Some(30 * 1000)
+        );
         assert_eq!(wait_duration_ms(&tokenize("open the terminal")), None);
     }
 
     #[test]
     fn sites_and_names() {
         let cases = [
-            ("go to kernel.org", Some(("kernel.org".to_string(), "kernel.org".to_string()))),
-            ("open https://kernel.org/releases", Some(("kernel.org".to_string(), "https://kernel.org/releases".to_string()))),
-            ("check www.example.com/path now", Some(("www.example.com".to_string(), "www.example.com/path".to_string()))),
-            ("look at the sub.domain.co.uk site", Some(("sub.domain.co.uk".to_string(), "sub.domain.co.uk".to_string()))),
+            (
+                "go to kernel.org",
+                Some(("kernel.org".to_string(), "kernel.org".to_string())),
+            ),
+            (
+                "open https://kernel.org/releases",
+                Some((
+                    "kernel.org".to_string(),
+                    "https://kernel.org/releases".to_string(),
+                )),
+            ),
+            (
+                "check www.example.com/path now",
+                Some((
+                    "www.example.com".to_string(),
+                    "www.example.com/path".to_string(),
+                )),
+            ),
+            (
+                "look at the sub.domain.co.uk site",
+                Some((
+                    "sub.domain.co.uk".to_string(),
+                    "sub.domain.co.uk".to_string(),
+                )),
+            ),
             ("save notes.md", None),
             ("open config.json", None),
             ("download image.png from the folder", None),
@@ -4910,29 +6412,61 @@ mod tests {
         for (text, want) in cases {
             assert_eq!(site_domain_in(text), want, "siteDomainIn({text:?})");
         }
-        assert_eq!(site_address_host("https://Example.COM/x?y#z"), "example.com");
-        assert!(is_ipv4_host("192.168.1.10") && !is_ipv4_host("1.2.3.4.5") && !is_ipv4_host("a.b.c.d"));
-        assert_eq!(site_domain_in("open http://127.0.0.1:8001/").map(|(d, _)| d), Some("127.0.0.1:8001".to_string()));
-        assert_eq!(site_domain_in("go to localhost:8000").map(|(d, _)| d), Some("localhost:8000".to_string()));
+        assert_eq!(
+            site_address_host("https://Example.COM/x?y#z"),
+            "example.com"
+        );
+        assert!(
+            is_ipv4_host("192.168.1.10") && !is_ipv4_host("1.2.3.4.5") && !is_ipv4_host("a.b.c.d")
+        );
+        assert_eq!(
+            site_domain_in("open http://127.0.0.1:8001/").map(|(d, _)| d),
+            Some("127.0.0.1:8001".to_string())
+        );
+        assert_eq!(
+            site_domain_in("go to localhost:8000").map(|(d, _)| d),
+            Some("localhost:8000".to_string())
+        );
         assert_eq!(file_name_in("delete the file junk.txt"), "junk.txt");
         assert_eq!(file_name_in("open example.com"), "");
         assert_eq!(path_looks_like_dir("/root/backup/"), true);
         assert_eq!(path_looks_like_dir("/root/a.txt"), false);
-        assert_eq!(extract_unknown_program("launch nonexistentapp123", &tokenize("launch")), "nonexistentapp123");
-        assert_eq!(extract_create_name("create dir with name My_Project-1 in /tmp"), "My_Project-1");
-        assert_eq!(extract_create_name(r#"make a folder named "my photos""#), "my photos");
+        assert_eq!(
+            extract_unknown_program("launch nonexistentapp123", &tokenize("launch")),
+            "nonexistentapp123"
+        );
+        assert_eq!(
+            extract_create_name("create dir with name My_Project-1 in /tmp"),
+            "My_Project-1"
+        );
+        assert_eq!(
+            extract_create_name(r#"make a folder named "my photos""#),
+            "my photos"
+        );
         assert!(same_site_name("kemeI", "kernel") && !same_site_name("linux", "kernel"));
-        assert_eq!(page_literal_words("download-me.txt"), ["download", "me", "txt"]);
+        assert_eq!(
+            page_literal_words("download-me.txt"),
+            ["download", "me", "txt"]
+        );
     }
 
     #[test]
     fn typos_and_distances() {
         let g = seed_graph();
         let vocab = vocabulary(&g);
-        assert_eq!(correct_typos(&tokenize("open the mneu"), &vocab), ["open", "menu"]);
-        assert_eq!(correct_typos(&tokenize("open the chnage menu"), &vocab), ["open", "change", "menu"]);
+        assert_eq!(
+            correct_typos(&tokenize("open the mneu"), &vocab),
+            ["open", "menu"]
+        );
+        assert_eq!(
+            correct_typos(&tokenize("open the chnage menu"), &vocab),
+            ["open", "change", "menu"]
+        );
         // Known words are untouched.
-        assert_eq!(correct_typos(&tokenize("open the menu"), &vocab), ["open", "menu"]);
+        assert_eq!(
+            correct_typos(&tokenize("open the menu"), &vocab),
+            ["open", "menu"]
+        );
         assert_eq!(osa_distance("mneu", "menu"), 1);
         assert_eq!(osa_distance("abc", ""), 3);
         assert_eq!(word_edit_distance("kitten", "sitting"), 3);
@@ -4941,7 +6475,10 @@ mod tests {
         assert_eq!(fuzzy_word_score("with", "width"), 0.0);
         // Short words and file names are not touched.
         let got = fuzzy_expand_request(&g, "create dir foo on the desktop");
-        assert!(!got.contains("foot") && got.contains("foo"), "fuzzyExpandRequest changed a short name: {got:?}");
+        assert!(
+            !got.contains("foot") && got.contains("foo"),
+            "fuzzyExpandRequest changed a short name: {got:?}"
+        );
         assert_eq!(fuzzy_expand_request(&g, "open worksp"), "open workspace");
         assert_eq!(fuzzy_expand_request(&g, "open term"), "open terminal");
     }
@@ -4950,11 +6487,23 @@ mod tests {
     fn resolve_local_cases() {
         let g = seed_graph();
         let cases = [
-            ("open applications menu", "desktop.applications-menu", "act.open"),
+            (
+                "open applications menu",
+                "desktop.applications-menu",
+                "act.open",
+            ),
             ("close app menu", "desktop.applications-menu", "act.close"),
             ("open settings", "desktop.settings", "act.open"),
-            ("click the applications button", C_APPLICATIONS_BUTTON, C_ABSTRACT_ACT_CLICK),
-            ("press the start menu please", C_APPLICATIONS_BUTTON, C_ABSTRACT_ACT_CLICK),
+            (
+                "click the applications button",
+                C_APPLICATIONS_BUTTON,
+                C_ABSTRACT_ACT_CLICK,
+            ),
+            (
+                "press the start menu please",
+                C_APPLICATIONS_BUTTON,
+                C_ABSTRACT_ACT_CLICK,
+            ),
             ("Click on Linux", "linux", C_ABSTRACT_ACT_CLICK),
             ("close a menu", C_MENU, "act.close"),
             ("close the window", C_WINDOW, "act.close"),
@@ -4965,14 +6514,22 @@ mod tests {
             ("show the file manager", "desktop.file-manager", "act.open"),
             ("launch the terminal", "desktop.terminal", "act.open"),
             ("type hello in the terminal", "desktop.terminal", "act.type"),
-            ("type 'hello world' in the search box", "desktop.text-field", "act.type"),
+            (
+                "type 'hello world' in the search box",
+                "desktop.text-field",
+                "act.type",
+            ),
             ("press escape", "display", "act.key"),
             ("press ctrl+c", "display", "act.key"),
             ("hit alt+f4", "display", "act.key"),
             ("press enter", "display", "act.key"),
             ("scroll down", "display", "act.scroll"),
             ("move the mouse to the menu", C_MENU, "act.move"),
-            ("dismiss the context menu", "desktop.context-menu", "act.close"),
+            (
+                "dismiss the context menu",
+                "desktop.context-menu",
+                "act.close",
+            ),
         ];
         let (want_key, want_text) = [
             ("", ""),
@@ -5003,18 +6560,35 @@ mod tests {
         .unzip::<&str, &str, Vec<&str>, Vec<&str>>();
         for (i, (text, concept, action)) in cases.iter().enumerate() {
             let res = resolve_local(&g, text).unwrap_or_else(|| panic!("{text:?} → nil"));
-            assert!((res.concept_id.as_str(), res.action_id.as_str()) == (*concept, *action), "{text:?} → {res:?}, want {concept}/{action}");
+            assert!(
+                (res.concept_id.as_str(), res.action_id.as_str()) == (*concept, *action),
+                "{text:?} → {res:?}, want {concept}/{action}"
+            );
             assert_eq!(p_str(&res, "key"), want_key[i], "{text:?} key");
             assert_eq!(p_str(&res, "text"), want_text[i], "{text:?} text");
         }
         let res = resolve_local(&g, "press ctrl+c").expect("resolves");
-        let mods = res.params.get("mods").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()).unwrap_or_default();
+        let mods = res
+            .params
+            .get("mods")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>())
+            .unwrap_or_default();
         assert_eq!(mods, ["ctrl"], "mods");
-        assert!(resolve_local(&g, "write a poem about the sea").is_none(), "unrelated request resolved");
+        assert!(
+            resolve_local(&g, "write a poem about the sea").is_none(),
+            "unrelated request resolved"
+        );
         // Typing into nothing in particular is only accepted with a quoted text.
-        assert!(resolve_local(&g, "type hello").is_none(), "unfocused typing without quotes resolved");
+        assert!(
+            resolve_local(&g, "type hello").is_none(),
+            "unfocused typing without quotes resolved"
+        );
         let res = resolve_local(&g, r#"type "hello""#).expect("quoted typing must resolve");
-        assert!(res.action_id == "act.type" && p_str(&res, "text") == "hello", "{res:?}");
+        assert!(
+            res.action_id == "act.type" && p_str(&res, "text") == "hello",
+            "{res:?}"
+        );
         assert!(resolve_local(&g, "").is_none(), "empty request resolved");
     }
 
@@ -5024,127 +6598,350 @@ mod tests {
         let cases = [
             ("open the files", "desktop.file-manager", "act.open"),
             ("open my home folder", "desktop.file-manager", "act.open"),
-            ("opening the file manager", "desktop.file-manager", "act.open"),
+            (
+                "opening the file manager",
+                "desktop.file-manager",
+                "act.open",
+            ),
             ("show me a website", "desktop.web-browser", "act.open"),
             ("minimizing the windows", C_WINDOW, "act.minimize"),
             ("close all the menus", C_MENU, "act.close"),
-            ("double-clicking the directory", "desktop.file-manager", "act.double-click"),
+            (
+                "double-clicking the directory",
+                "desktop.file-manager",
+                "act.double-click",
+            ),
             ("scrolling", "display", "act.scroll"),
         ];
         for (text, concept, action) in cases {
             let res = resolve_local(&g, text).unwrap_or_else(|| panic!("{text:?} → nil"));
-            assert!((res.concept_id.as_str(), res.action_id.as_str()) == (concept, action), "{text:?} → {res:?}");
+            assert!(
+                (res.concept_id.as_str(), res.action_id.as_str()) == (concept, action),
+                "{text:?} → {res:?}"
+            );
         }
         // Unknown words are never mangled into known ones.
         let res = resolve_local(&g, "open the blah").expect("resolves");
-        assert!(res.action_id == "act.open" && res.concept_id == "display", "unknown object: {res:?}");
+        assert!(
+            res.action_id == "act.open" && res.concept_id == "display",
+            "unknown object: {res:?}"
+        );
     }
 
     #[test]
     fn resolve_local_inversion_properties_and_sites() {
         let g = seed_graph();
         let res = resolve_local(&g, "right click context menu").expect("resolves");
-        assert!(res.concept_id == "desktop.context-menu" && res.action_id == "act.right-click", "resolution = {res:?}");
-        assert_eq!(res.act_on, "desktop", "the context menu is what a right click on the desktop produces ({})", res.reason);
+        assert!(
+            res.concept_id == "desktop.context-menu" && res.action_id == "act.right-click",
+            "resolution = {res:?}"
+        );
+        assert_eq!(
+            res.act_on, "desktop",
+            "the context menu is what a right click on the desktop produces ({})",
+            res.reason
+        );
         // When the object is named too, that object is acted on.
         let res = resolve_local(&g, "right click the icon for a context menu").expect("resolves");
         assert_eq!(res.act_on, C_ICON, "named object must be acted on: {res:?}");
 
         let props = [
-            ("change background to orange", "background", "act.set", "color", "color.orange"),
-            ("set the wallpaper to blue", "desktop.wallpaper", "act.set", "color", "color.blue"),
-            ("make the background black", "background", "act.set", "color", "color.black"),
-            ("change the desktop background to red", "desktop.wallpaper", "act.set", "color", "color.red"),
+            (
+                "change background to orange",
+                "background",
+                "act.set",
+                "color",
+                "color.orange",
+            ),
+            (
+                "set the wallpaper to blue",
+                "desktop.wallpaper",
+                "act.set",
+                "color",
+                "color.blue",
+            ),
+            (
+                "make the background black",
+                "background",
+                "act.set",
+                "color",
+                "color.black",
+            ),
+            (
+                "change the desktop background to red",
+                "desktop.wallpaper",
+                "act.set",
+                "color",
+                "color.red",
+            ),
         ];
         for (text, concept, action, property, value) in props {
             let res = resolve_local(&g, text).unwrap_or_else(|| panic!("{text:?} → nil"));
-            assert!((res.concept_id.as_str(), res.action_id.as_str()) == (concept, action), "{text:?} → {res:?}");
-            assert!((p_str(&res, "property").as_str(), p_str(&res, "value").as_str()) == (property, value), "{text:?} → {res:?}");
+            assert!(
+                (res.concept_id.as_str(), res.action_id.as_str()) == (concept, action),
+                "{text:?} → {res:?}"
+            );
+            assert!(
+                (
+                    p_str(&res, "property").as_str(),
+                    p_str(&res, "value").as_str()
+                ) == (property, value),
+                "{text:?} → {res:?}"
+            );
         }
 
         let res = resolve_local(&g, "go to kernel.org").expect("resolves");
-        assert!(res.concept_id == "web.site" && res.action_id == "act.open" && res.act_on == "web.site", r#""go to kernel.org" -> {res:?}"#);
-        assert!((p_str(&res, "domain").as_str(), p_str(&res, "url").as_str()) == ("kernel.org", "kernel.org"), "params = {:?}", res.params);
-        let res = resolve_local(&g, "go to kernel.org and download latest LTS kernel").expect("resolves");
-        assert!(res.action_id == "act.open" && res.concept_id == "web.site", "the whole request should open the site first: {res:?}");
+        assert!(
+            res.concept_id == "web.site" && res.action_id == "act.open" && res.act_on == "web.site",
+            r#""go to kernel.org" -> {res:?}"#
+        );
+        assert!(
+            (p_str(&res, "domain").as_str(), p_str(&res, "url").as_str())
+                == ("kernel.org", "kernel.org"),
+            "params = {:?}",
+            res.params
+        );
+        let res =
+            resolve_local(&g, "go to kernel.org and download latest LTS kernel").expect("resolves");
+        assert!(
+            res.action_id == "act.open" && res.concept_id == "web.site",
+            "the whole request should open the site first: {res:?}"
+        );
         let res = resolve_local(&g, "download from kernel.org").expect("resolves");
-        assert!(res.action_id == "act.download" && res.concept_id == "web.site" && p_str(&res, "domain") == "kernel.org", "{res:?}");
+        assert!(
+            res.action_id == "act.download"
+                && res.concept_id == "web.site"
+                && p_str(&res, "domain") == "kernel.org",
+            "{res:?}"
+        );
         let res = resolve_local(&g, "go to kernel.org").expect("resolves");
-        assert!(!matches!(res.concept_id.as_str(), "os.kernel" | "linux" | "term.kernel"), "the domain was read as the Linux kernel: {res:?}");
+        assert!(
+            !matches!(
+                res.concept_id.as_str(),
+                "os.kernel" | "linux" | "term.kernel"
+            ),
+            "the domain was read as the Linux kernel: {res:?}"
+        );
 
         // A described look carries the visual hints into the semantics.
         let res = resolve_local(&g, "select worksp 1").expect("resolves");
-        assert_eq!(res.action_id, "act.switch-workspace", "select worksp 1 → {res:?}");
+        assert_eq!(
+            res.action_id, "act.switch-workspace",
+            "select worksp 1 → {res:?}"
+        );
         let res = resolve_local(&g, "open term").expect("resolves");
-        assert!(res.concept_id == "desktop.terminal" && res.action_id == "act.open", "open term → {res:?}");
+        assert!(
+            res.concept_id == "desktop.terminal" && res.action_id == "act.open",
+            "open term → {res:?}"
+        );
         let res = resolve_local(&g, "change backgrnd to blue").expect("resolves");
-        assert!(p_str(&res, "value") == "color.blue" && res.action_id == "act.set", "change backgrnd to blue → {res:?}");
+        assert!(
+            p_str(&res, "value") == "color.blue" && res.action_id == "act.set",
+            "change backgrnd to blue → {res:?}"
+        );
     }
 
     #[test]
     fn resolve_local_files_and_counts() {
         let g = seed_graph();
         let files = [
-            ("delete the file junk.txt", "file", "act.delete", "", "junk.txt", ""),
-            ("delete the file /root/junk.txt", "file", "act.delete", "/root/junk.txt", "", ""),
-            ("rename the file /root/oldname.txt to /root/newname.txt", "file", "act.rename", "/root/oldname.txt", "", "/root/newname.txt"),
-            ("copy /root/keep.txt to /root/backup/", "file", "act.copy", "/root/keep.txt", "", "/root/backup/"),
+            (
+                "delete the file junk.txt",
+                "file",
+                "act.delete",
+                "",
+                "junk.txt",
+                "",
+            ),
+            (
+                "delete the file /root/junk.txt",
+                "file",
+                "act.delete",
+                "/root/junk.txt",
+                "",
+                "",
+            ),
+            (
+                "rename the file /root/oldname.txt to /root/newname.txt",
+                "file",
+                "act.rename",
+                "/root/oldname.txt",
+                "",
+                "/root/newname.txt",
+            ),
+            (
+                "copy /root/keep.txt to /root/backup/",
+                "file",
+                "act.copy",
+                "/root/keep.txt",
+                "",
+                "/root/backup/",
+            ),
         ];
         for (text, concept, action, path, name, to) in files {
             let res = resolve_local(&g, text).unwrap_or_else(|| panic!("{text:?} → nil"));
-            assert!((res.concept_id.as_str(), res.action_id.as_str()) == (concept, action), "{text:?} → {res:?}");
+            assert!(
+                (res.concept_id.as_str(), res.action_id.as_str()) == (concept, action),
+                "{text:?} → {res:?}"
+            );
             assert_eq!(p_str(&res, "path"), path, "{text:?} path");
             assert_eq!(p_str(&res, "name"), name, "{text:?} name");
             assert_eq!(p_str(&res, "to"), to, "{text:?} to");
         }
         let creates = [
-            ("create a new folder called work in your home folder", "folder", "work", "~"),
-            ("create a folder called work in my home folder", "folder", "work", "~"),
-            ("create a new folder called reports", "folder", "reports", ""),
-            ("create a folder called photos on the Desktop", "folder", "photos", "~/Desktop"),
-            ("create a folder called data in Documents", "folder", "data", "~/Documents"),
+            (
+                "create a new folder called work in your home folder",
+                "folder",
+                "work",
+                "~",
+            ),
+            (
+                "create a folder called work in my home folder",
+                "folder",
+                "work",
+                "~",
+            ),
+            (
+                "create a new folder called reports",
+                "folder",
+                "reports",
+                "",
+            ),
+            (
+                "create a folder called photos on the Desktop",
+                "folder",
+                "photos",
+                "~/Desktop",
+            ),
+            (
+                "create a folder called data in Documents",
+                "folder",
+                "data",
+                "~/Documents",
+            ),
             ("create a new file called todo.txt", "file", "todo.txt", ""),
         ];
         for (text, concept, name, path) in creates {
             let res = resolve_local(&g, text).unwrap_or_else(|| panic!("{text:?} → nil"));
-            assert_eq!(res.action_id, "act.create", "{text:?} → action {}", res.action_id);
-            assert_eq!(res.concept_id, concept, "{text:?} → concept {}", res.concept_id);
+            assert_eq!(
+                res.action_id, "act.create",
+                "{text:?} → action {}",
+                res.action_id
+            );
+            assert_eq!(
+                res.concept_id, concept,
+                "{text:?} → concept {}",
+                res.concept_id
+            );
             assert_eq!(p_str(&res, "name"), name, "{text:?} name");
             assert_eq!(p_str(&res, "path"), path, "{text:?} path");
         }
         let res = resolve_local(&g, "create dir with name My_Project-1 in /tmp").expect("resolves");
-        assert!(res.action_id == "act.create" && res.concept_id == "folder" && p_str(&res, "name") == "My_Project-1" && p_str(&res, "path") == "/tmp", "{res:?}");
+        assert!(
+            res.action_id == "act.create"
+                && res.concept_id == "folder"
+                && p_str(&res, "name") == "My_Project-1"
+                && p_str(&res, "path") == "/tmp",
+            "{res:?}"
+        );
         let res = resolve_local(&g, "create dir foo_bar").expect("resolves");
-        assert!(res.action_id == "act.create" && res.concept_id == "folder" && p_str(&res, "name") == "foo_bar", "{res:?}");
+        assert!(
+            res.action_id == "act.create"
+                && res.concept_id == "folder"
+                && p_str(&res, "name") == "foo_bar",
+            "{res:?}"
+        );
         let res = resolve_local(&g, "close 3 windows").expect("resolves");
-        assert!(res.action_id == "act.close" && res.concept_id == C_WINDOW && res.params.get("count").and_then(|v| v.as_i64()) == Some(3), "{res:?}");
+        assert!(
+            res.action_id == "act.close"
+                && res.concept_id == C_WINDOW
+                && res.params.get("count").and_then(|v| v.as_i64()) == Some(3),
+            "{res:?}"
+        );
         let res = resolve_local(&g, "close two windows").expect("resolves");
-        assert!(res.action_id == "act.close" && res.concept_id == C_WINDOW && res.params.get("count").and_then(|v| v.as_i64()) == Some(2), "{res:?}");
+        assert!(
+            res.action_id == "act.close"
+                && res.concept_id == C_WINDOW
+                && res.params.get("count").and_then(|v| v.as_i64()) == Some(2),
+            "{res:?}"
+        );
         let res = resolve_local(&g, "close").expect("resolves");
-        assert!(res.action_id == "act.close" && res.act_on == "display", "close → {res:?}");
-        for (text, path, query) in [("find config.json in file system", "/", "config.json"), ("search for notes.txt in Documents", "~/Documents", "notes.txt")] {
+        assert!(
+            res.action_id == "act.close" && res.act_on == "display",
+            "close → {res:?}"
+        );
+        for (text, path, query) in [
+            ("find config.json in file system", "/", "config.json"),
+            (
+                "search for notes.txt in Documents",
+                "~/Documents",
+                "notes.txt",
+            ),
+        ] {
             let res = resolve_local(&g, text).unwrap_or_else(|| panic!("{text:?} → nil"));
-            assert!(matches!(res.action_id.as_str(), "act.find" | "act.search") && p_str(&res, "query") == query && p_str(&res, "path") == path, "{text:?} → {res:?}");
+            assert!(
+                matches!(res.action_id.as_str(), "act.find" | "act.search")
+                    && p_str(&res, "query") == query
+                    && p_str(&res, "path") == path,
+                "{text:?} → {res:?}"
+            );
         }
         let res = resolve_local(&g, "launch nonexistentapp123").expect("resolves");
-        assert!(res.action_id == "act.open" && p_str(&res, "name") == "nonexistentapp123" && res.params.get("unknownProgram") == Some(&Value::Bool(true)), "{res:?}");
-        for text in ["switch to the terminal window", "switch to the file manager window", "focus the terminal window"] {
+        assert!(
+            res.action_id == "act.open"
+                && p_str(&res, "name") == "nonexistentapp123"
+                && res.params.get("unknownProgram") == Some(&Value::Bool(true)),
+            "{res:?}"
+        );
+        for text in [
+            "switch to the terminal window",
+            "switch to the file manager window",
+            "focus the terminal window",
+        ] {
             let res = resolve_local(&g, text).unwrap_or_else(|| panic!("{text:?} → nil"));
-            assert_eq!(res.action_id, "act.switch-window", "{text:?} → action {}, want act.switch-window (not act.enable)", res.action_id);
-            assert!(g.is_a(&res.concept_id, "program") || res.concept_id == C_WINDOW, "{text:?} → concept {}, want the program whose window is switched to", res.concept_id);
+            assert_eq!(
+                res.action_id, "act.switch-window",
+                "{text:?} → action {}, want act.switch-window (not act.enable)",
+                res.action_id
+            );
+            assert!(
+                g.is_a(&res.concept_id, "program") || res.concept_id == C_WINDOW,
+                "{text:?} → concept {}, want the program whose window is switched to",
+                res.concept_id
+            );
         }
         let res = resolve_local(&g, "type: buy milk and eggs").expect("resolves");
-        assert!(res.action_id == "act.type" && p_str(&res, "text") == "buy milk and eggs", "{res:?}");
+        assert!(
+            res.action_id == "act.type" && p_str(&res, "text") == "buy milk and eggs",
+            "{res:?}"
+        );
     }
 
     #[test]
     fn half_screen_resolves_to_auto_tile() {
         let g = seed_graph();
-        for text in ["make so the window takes exactly half of the screen", "the window takes exactly half of the screen", "make the terminal take half of the screen", "make the window take half of the screen"] {
+        for text in [
+            "make so the window takes exactly half of the screen",
+            "the window takes exactly half of the screen",
+            "make the terminal take half of the screen",
+            "make the window take half of the screen",
+        ] {
             let res = resolve_local(&g, text).unwrap_or_else(|| panic!("{text:?} did not resolve"));
-            assert_eq!(res.action_id, "act.tile", "{text:?} resolved to {} ({}), want act.tile", res.action_id, res.concept_id);
-            assert_eq!(p_str(&res, "side"), "auto", "{text:?} side, want auto (chosen from where the window is)");
-            assert!(res.concept_id == C_WINDOW || res.concept_id == "desktop.terminal", "{text:?} target = {}", res.concept_id);
+            assert_eq!(
+                res.action_id, "act.tile",
+                "{text:?} resolved to {} ({}), want act.tile",
+                res.action_id, res.concept_id
+            );
+            assert_eq!(
+                p_str(&res, "side"),
+                "auto",
+                "{text:?} side, want auto (chosen from where the window is)"
+            );
+            assert!(
+                res.concept_id == C_WINDOW || res.concept_id == "desktop.terminal",
+                "{text:?} target = {}",
+                res.concept_id
+            );
         }
     }
 
@@ -5152,7 +6949,10 @@ mod tests {
     fn neovim_is_its_own_program() {
         let g = seed_graph();
         let res = resolve_local(&g, "open neovim").expect("resolves");
-        assert_eq!(res.concept_id, "app.neovim", "open neovim resolved to {res:?}");
+        assert_eq!(
+            res.concept_id, "app.neovim",
+            "open neovim resolved to {res:?}"
+        );
         let res = resolve_local(&g, "open vim").expect("resolves");
         assert_eq!(res.concept_id, "app.vim", "open vim resolved to {res:?}");
     }
@@ -5161,23 +6961,49 @@ mod tests {
     fn window_sizing_and_placement_params() {
         let g = seed_graph();
         let res = resolve_local(&g, "move the window to the top-left corner").expect("resolves");
-        assert!(res.action_id == "act.move" && p_str(&res, "corner") == "top-left", "{res:?}");
+        assert!(
+            res.action_id == "act.move" && p_str(&res, "corner") == "top-left",
+            "{res:?}"
+        );
         let res = resolve_local(&g, "move the window to 500 300").expect("resolves");
-        assert!(res.params.get("toX").and_then(|v| v.as_i64()) == Some(500) && res.params.get("toY").and_then(|v| v.as_i64()) == Some(300), "{res:?}");
+        assert!(
+            res.params.get("toX").and_then(|v| v.as_i64()) == Some(500)
+                && res.params.get("toY").and_then(|v| v.as_i64()) == Some(300),
+            "{res:?}"
+        );
         let res = resolve_local(&g, "resize the window to 717x407").expect("resolves");
-        assert!(res.params.get("width").and_then(|v| v.as_i64()) == Some(717) && res.params.get("height").and_then(|v| v.as_i64()) == Some(407), "{res:?}");
+        assert!(
+            res.params.get("width").and_then(|v| v.as_i64()) == Some(717)
+                && res.params.get("height").and_then(|v| v.as_i64()) == Some(407),
+            "{res:?}"
+        );
         let res = resolve_local(&g, "make the window wider").expect("resolves");
-        assert!(res.action_id == "act.resize" && p_str(&res, "direction") == "larger", "{res:?}");
+        assert!(
+            res.action_id == "act.resize" && p_str(&res, "direction") == "larger",
+            "{res:?}"
+        );
         let res = resolve_local(&g, "maximize the window vertically").expect("resolves");
-        assert!(res.action_id == "act.maximize" && p_str(&res, "axis") == "vertical" && res.concept_id == C_WINDOW, "{res:?}");
+        assert!(
+            res.action_id == "act.maximize"
+                && p_str(&res, "axis") == "vertical"
+                && res.concept_id == C_WINDOW,
+            "{res:?}"
+        );
         let res = resolve_local(&g, "maximize the active window").expect("resolves");
-        assert!(res.concept_id == C_WINDOW && p_str(&res, "window") == "active", "{res:?}");
+        assert!(
+            res.concept_id == C_WINDOW && p_str(&res, "window") == "active",
+            "{res:?}"
+        );
         let res = resolve_local(&g, "move the file manager to workspace 2").expect("resolves");
         assert_eq!(res.action_id, "act.switch-workspace", "{res:?}");
         let res = resolve_local(&g, "switch to workspace 2").expect("resolves");
         assert_eq!(res.action_id, "act.switch-workspace", "{res:?}");
         let res = resolve_local(&g, "wait for 5 minutes").expect("resolves");
-        assert!(res.action_id == "act.wait" && res.params.get("ms").and_then(|v| v.as_i64()) == Some(300_000), "{res:?}");
+        assert!(
+            res.action_id == "act.wait"
+                && res.params.get("ms").and_then(|v| v.as_i64()) == Some(300_000),
+            "{res:?}"
+        );
     }
 
     /// Window-placement requests resolve to their action, target and params, and
@@ -5189,15 +7015,42 @@ mod tests {
         let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
         let g = s.graph();
         let cases: Vec<(&str, &str, &str, Vec<(&str, serde_json::Value)>, bool)> = vec![
-            ("center window", "act.center", C_WINDOW, vec![("where", json!("center"))], true),
-            ("move to the bottom left", "act.move", "display", vec![("corner", json!("bottom-left"))], false),
-            ("tile windows side by side", "act.tile", C_WINDOW, vec![], true),
-            ("place the two windows side by side", "act.tile", C_WINDOW, vec![], true),
+            (
+                "center window",
+                "act.center",
+                C_WINDOW,
+                vec![("where", json!("center"))],
+                true,
+            ),
+            (
+                "move to the bottom left",
+                "act.move",
+                "display",
+                vec![("corner", json!("bottom-left"))],
+                false,
+            ),
+            (
+                "tile windows side by side",
+                "act.tile",
+                C_WINDOW,
+                vec![],
+                true,
+            ),
+            (
+                "place the two windows side by side",
+                "act.tile",
+                C_WINDOW,
+                vec![],
+                true,
+            ),
             (
                 "move terminal to the left half and calculator to the right half",
                 "act.tile",
                 C_WINDOW,
-                vec![("left", json!("desktop.terminal")), ("right", json!("app.calculator"))],
+                vec![
+                    ("left", json!("desktop.terminal")),
+                    ("right", json!("app.calculator")),
+                ],
                 true,
             ),
             (
@@ -5207,7 +7060,13 @@ mod tests {
                 vec![("next-to", json!("desktop.terminal"))],
                 true,
             ),
-            ("cover half of the calculator", "act.cover", "app.calculator", vec![("fraction", json!(0.5))], true),
+            (
+                "cover half of the calculator",
+                "act.cover",
+                "app.calculator",
+                vec![("fraction", json!(0.5))],
+                true,
+            ),
             (
                 "using its window cover half of the calculator",
                 "act.cover",
@@ -5215,7 +7074,13 @@ mod tests {
                 vec![("fraction", json!(0.5))],
                 true,
             ),
-            ("put its window over the calculator", "act.cover", "app.calculator", vec![], true),
+            (
+                "put its window over the calculator",
+                "act.cover",
+                "app.calculator",
+                vec![],
+                true,
+            ),
             (
                 "put the terminal window over the calculator",
                 "act.cover",
@@ -5244,7 +7109,13 @@ mod tests {
                 vec![("axis", json!("horizontal"))],
                 true,
             ),
-            ("maximize horizontally", "act.maximize", C_WINDOW, vec![("axis", json!("horizontal"))], true),
+            (
+                "maximize horizontally",
+                "act.maximize",
+                C_WINDOW,
+                vec![("axis", json!("horizontal"))],
+                true,
+            ),
         ];
         for (request, action, concept, params, check_plan) in &cases {
             let Some(res) = resolve_local(g, request) else {
@@ -5255,7 +7126,11 @@ mod tests {
                 assert_eq!(res.concept_id, *concept, "{request:?} concept");
             }
             for (k, want) in params {
-                let got = res.params.get(*k).cloned().unwrap_or(serde_json::Value::Null);
+                let got = res
+                    .params
+                    .get(*k)
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
                 assert_eq!(got.to_string(), want.to_string(), "{request:?}: param {k}");
             }
             if *check_plan {
@@ -5312,12 +7187,27 @@ mod tests {
             );
         }
         for (text, want) in [
-            ("click the 4 button on the calculator", "desktop.button-digit-4"),
-            ("press the sqrt key on the calculator", "desktop.button-op-sqrt"),
-            ("click the AC button of the calculator", "desktop.button-op-"),
+            (
+                "click the 4 button on the calculator",
+                "desktop.button-digit-4",
+            ),
+            (
+                "press the sqrt key on the calculator",
+                "desktop.button-op-sqrt",
+            ),
+            (
+                "click the AC button of the calculator",
+                "desktop.button-op-",
+            ),
             ("click the 4 button", "desktop.button-digit-4"),
-            ("press the 7 button on the calculator", "desktop.button-digit-7"),
-            ("click the 4 key on the calculator", "desktop.button-digit-4"),
+            (
+                "press the 7 button on the calculator",
+                "desktop.button-digit-7",
+            ),
+            (
+                "click the 4 key on the calculator",
+                "desktop.button-digit-4",
+            ),
         ] {
             let Some(res) = resolve_local(&g, text) else {
                 panic!("{text:?} did not resolve");
@@ -5325,7 +7215,11 @@ mod tests {
             let ok = res.act_on == want
                 || res.concept_id == want
                 || (want.ends_with('-') && res.act_on.starts_with(want));
-            assert!(ok, "{text:?} resolved to {} (actOn {}); want the key {want}", res.concept_id, res.act_on);
+            assert!(
+                ok,
+                "{text:?} resolved to {} (actOn {}); want the key {want}",
+                res.concept_id, res.act_on
+            );
         }
         let res = resolve_local(&g, "click the 4 button").expect("resolves");
         assert_eq!(res.act_on, "desktop.button-digit-4", "click the 4 button");
@@ -5337,7 +7231,9 @@ mod tests {
 mod fix_tests {
     use super::*;
 
-    fn on_screen_of(ids: &'static [&'static str]) -> Option<Arc<dyn Fn(&str) -> bool + Send + Sync>> {
+    fn on_screen_of(
+        ids: &'static [&'static str],
+    ) -> Option<Arc<dyn Fn(&str) -> bool + Send + Sync>> {
         Some(Arc::new(move |id: &str| ids.contains(&id)))
     }
 
@@ -5370,10 +7266,15 @@ mod fix_tests {
         let g = seed_graph();
         let res = resolve_local(&g, "install docker").expect("install docker resolves");
         assert_eq!(res.action_id, "act.install");
-        assert_eq!(res.act_on, "app.docker", "install docker -> actOn {} (not the container kind)", res.act_on);
+        assert_eq!(
+            res.act_on, "app.docker",
+            "install docker -> actOn {} (not the container kind)",
+            res.act_on
+        );
         let c = g.get("app.docker").expect("app.docker concept");
         assert_eq!(c.name, "Docker");
-        let r2 = resolve_local(&g, "list docker containers").expect("list docker containers resolves");
+        let r2 =
+            resolve_local(&g, "list docker containers").expect("list docker containers resolves");
         assert_eq!(r2.act_on, "docker.container");
     }
 
@@ -5391,13 +7292,18 @@ mod fix_tests {
             res.concept_id == "desktop.terminal" && res.action_id == "act.open",
             "open term -> {res:?}, want desktop.terminal act.open"
         );
-        let res = resolve_local(&g, "change backgrnd to blue").expect("change backgrnd to blue resolves");
+        let res =
+            resolve_local(&g, "change backgrnd to blue").expect("change backgrnd to blue resolves");
         assert!(
-            res.params.get("value").and_then(|v| v.as_str()) == Some("color.blue") && res.action_id == "act.set",
+            res.params.get("value").and_then(|v| v.as_str()) == Some("color.blue")
+                && res.action_id == "act.set",
             "change backgrnd to blue -> {res:?}"
         );
         let got = fuzzy_expand_request(&g, "create dir foo on the desktop");
-        assert!(!got.contains("foot") && got.contains("foo"), "fuzzyExpandRequest changed a short name: {got:?}");
+        assert!(
+            !got.contains("foot") && got.contains("foo"),
+            "fuzzyExpandRequest changed a short name: {got:?}"
+        );
     }
 
     /// Browser tab and history actions resolve against the browser's own
@@ -5420,7 +7326,8 @@ mod fix_tests {
             ("go forward", "act.forward", "desktop.web-browser"),
             ("reload the page", "act.refresh", "desktop.web-browser"),
         ] {
-            let res = resolve_local_ctx(&g, text, &browser).unwrap_or_else(|| panic!("{text:?} resolved to nothing"));
+            let res = resolve_local_ctx(&g, text, &browser)
+                .unwrap_or_else(|| panic!("{text:?} resolved to nothing"));
             assert!(
                 res.action_id == action && res.act_on == act_on,
                 "{text:?} -> action {} actOn {}, want {action} on {act_on}",
@@ -5435,7 +7342,8 @@ mod fix_tests {
             res.action_id == "act.open" && res.act_on == "desktop.web-browser",
             "open a new tab with no browser {res:?}, want opening the browser"
         );
-        let res = resolve_local_ctx(&g, "open example.com in a new tab", &browser).expect("resolves");
+        let res =
+            resolve_local_ctx(&g, "open example.com in a new tab", &browser).expect("resolves");
         assert!(
             res.concept_id == "web.site" && res.action_id == "act.open",
             "open example.com in a new tab -> {res:?}, want opening the site"
@@ -5462,7 +7370,8 @@ mod fix_tests {
             ("open the first link", 1),
             ("open the last result", -1),
         ] {
-            let res = resolve_local_ctx(&g, text, &rc).unwrap_or_else(|| panic!("{text:?} resolved to nothing"));
+            let res = resolve_local_ctx(&g, text, &rc)
+                .unwrap_or_else(|| panic!("{text:?} resolved to nothing"));
             assert!(
                 res.action_id == "act.click" && res.act_on == "web.page.link",
                 "{text:?} -> {} on {}, want act.click on web.page.link",
@@ -5472,11 +7381,20 @@ mod fix_tests {
             assert_eq!(int_param(&res.params, "nth"), nth, "{text:?} -> nth");
         }
         // A tab is the browser's own strip, not a page row.
-        let res = resolve_local_ctx(&g, "open the first tab", &rc).expect("open the first tab resolves");
-        assert_ne!(res.act_on, "web.page.link", "open the first tab -> {res:?}, want the browser's tab");
+        let res =
+            resolve_local_ctx(&g, "open the first tab", &rc).expect("open the first tab resolves");
+        assert_ne!(
+            res.act_on, "web.page.link",
+            "open the first tab -> {res:?}, want the browser's tab"
+        );
         // Without a browser on screen nothing is a page link.
-        if let Some(res) = resolve_local_ctx(&g, "open the first result", &ResolveContext::default()) {
-            assert_ne!(res.act_on, "web.page.link", "open the first result outside a browser -> {res:?}");
+        if let Some(res) =
+            resolve_local_ctx(&g, "open the first result", &ResolveContext::default())
+        {
+            assert_ne!(
+                res.act_on, "web.page.link",
+                "open the first result outside a browser -> {res:?}"
+            );
         }
     }
 
@@ -5502,11 +7420,19 @@ mod fix_tests {
         );
         // VLC itself on screen: its own window is what is clicked.
         let rc2 = ResolveContext {
-            on_screen: on_screen_of(&["app.vlc", "desktop.web-browser", "web.page", "browser.viewport"]),
+            on_screen: on_screen_of(&[
+                "app.vlc",
+                "desktop.web-browser",
+                "web.page",
+                "browser.viewport",
+            ]),
             ..rc.clone()
         };
         let res2 = resolve_local_ctx(&g, "click on vlc media player", &rc2).expect("resolves");
-        assert_eq!(res2.act_on, "app.vlc", "click on vlc media player with VLC open -> {res2:?}");
+        assert_eq!(
+            res2.act_on, "app.vlc",
+            "click on vlc media player with VLC open -> {res2:?}"
+        );
     }
 
     /// "search for linux kernel and open the official website": the search is a
@@ -5522,10 +7448,18 @@ mod fix_tests {
         let search = resolve_local_ctx(
             &g,
             "search for linux kernel",
-            &ResolveContext { whole: whole.into(), on_screen: rc.on_screen.clone(), ..Default::default() },
+            &ResolveContext {
+                whole: whole.into(),
+                on_screen: rc.on_screen.clone(),
+                ..Default::default()
+            },
         )
         .expect("resolves");
-        assert_eq!(search.params.get("web"), Some(&Value::Bool(true)), "want a web search");
+        assert_eq!(
+            search.params.get("web"),
+            Some(&Value::Bool(true)),
+            "want a web search"
+        );
         assert_eq!(str_param(&search.params, "query"), "linux kernel");
         let subj = resolution_subject(Some(&g), Some(&search));
         assert_eq!(subj, "linux kernel");
@@ -5537,7 +7471,10 @@ mod fix_tests {
             "{clause:?} -> {site:?}, want opening the official website"
         );
         assert_eq!(str_param(&site.params, "name"), "linux kernel");
-        assert!(site.params.get("officialOf").is_some(), "the official website request carries no subject");
+        assert!(
+            site.params.get("officialOf").is_some(),
+            "the official website request carries no subject"
+        );
         // "search what is gimp, open the official website" (no "its"): the same.
         let search2 = resolve_local_ctx(
             &g,
@@ -5549,7 +7486,10 @@ mod fix_tests {
             },
         )
         .expect("resolves");
-        let clause2 = with_official_site_of("open the official website", &resolution_subject(Some(&g), Some(&search2)));
+        let clause2 = with_official_site_of(
+            "open the official website",
+            &resolution_subject(Some(&g), Some(&search2)),
+        );
         let site2 = resolve_local_ctx(&g, &clause2, &rc).expect("resolves");
         assert_eq!(
             site2.params.get("officialOf").and_then(|v| v.as_str()),
@@ -5558,14 +7498,25 @@ mod fix_tests {
         );
         // A disk search stays a disk search.
         if let Some(res) = resolve_local(&g, "search for notes.txt") {
-            assert_ne!(res.params.get("web"), Some(&Value::Bool(true)), "search for notes.txt -> {res:?}");
+            assert_ne!(
+                res.params.get("web"),
+                Some(&Value::Bool(true)),
+                "search for notes.txt -> {res:?}"
+            );
         }
         let res = resolve_local(&g, "find config.json in file system").expect("resolves");
-        assert_ne!(res.params.get("web"), Some(&Value::Bool(true)), "find config.json in file system -> {res:?}");
+        assert_ne!(
+            res.params.get("web"),
+            Some(&Value::Bool(true)),
+            "find config.json in file system -> {res:?}"
+        );
         // A topic that is not a program is only an official website request
         // when "official" is said.
         if let Some(res) = resolve_local(&g, "go to my website") {
-            assert!(res.params.get("officialOf").is_none(), "go to my website -> {res:?}, want a plain site request");
+            assert!(
+                res.params.get("officialOf").is_none(),
+                "go to my website -> {res:?}, want a plain site request"
+            );
         }
     }
 
@@ -5576,7 +7527,13 @@ mod fix_tests {
     #[test]
     fn repl_exit_resolution_is_close_on_python() {
         let g = seed_graph();
-        for req in ["exit repl", "close repl", "quit python", "exit python", "close the python repl"] {
+        for req in [
+            "exit repl",
+            "close repl",
+            "quit python",
+            "exit python",
+            "close the python repl",
+        ] {
             let res = resolve_local_ctx(&g, req, &ResolveContext::default())
                 .unwrap_or_else(|| panic!("{req:?} resolved to nothing"));
             assert!(
@@ -5596,12 +7553,22 @@ mod fix_tests {
         let g = seed_graph();
         let browser = ResolveContext {
             site: "banner.test".into(),
-            on_screen: on_screen_of(&["desktop.web-browser", "web.page", "browser.viewport", "browser.tab"]),
+            on_screen: on_screen_of(&[
+                "desktop.web-browser",
+                "web.page",
+                "browser.viewport",
+                "browser.tab",
+            ]),
             ..Default::default()
         };
         let banner = "We use cookies. Dismiss for 7 days";
-        for text in ["click Dismiss for 7 days", "click 'Dismiss for 7 days'", "click \"Dismiss for 7 days\""] {
-            let res = resolve_local_ctx(&g, text, &browser).unwrap_or_else(|| panic!("{text:?} resolved to nothing"));
+        for text in [
+            "click Dismiss for 7 days",
+            "click 'Dismiss for 7 days'",
+            "click \"Dismiss for 7 days\"",
+        ] {
+            let res = resolve_local_ctx(&g, text, &browser)
+                .unwrap_or_else(|| panic!("{text:?} resolved to nothing"));
             assert!(
                 res.concept_id == "web.page.element" && res.action_id == "act.click",
                 "{text:?} -> {res:?}, want web.page.element/act.click"
@@ -5612,7 +7579,10 @@ mod fix_tests {
                 "{text:?} select = {sel:?}, want the banner words"
             );
             let sel_words: Vec<String> = sel.split_whitespace().map(String::from).collect();
-            let hw: Vec<String> = reader_norm(banner).split_whitespace().map(String::from).collect();
+            let hw: Vec<String> = reader_norm(banner)
+                .split_whitespace()
+                .map(String::from)
+                .collect();
             let got = anchored_tokens(&sel_words, &hw);
             // The digit 7 anchors the row and a word beside it is found by its
             // length ("day" beside "7" is the 3-letter "for").
@@ -5620,16 +7590,28 @@ mod fix_tests {
                 got.get(&1).copied().unwrap_or(false),
                 "{text:?}: the digit 7 is not anchored: anchoredTokens({sel_words:?}, {banner:?}) = {got:?}"
             );
-            assert!(got.len() >= 2, "{text:?}: anchoredTokens({sel_words:?}, {banner:?}) = {got:?}, want the banner row matched");
+            assert!(
+                got.len() >= 2,
+                "{text:?}: anchoredTokens({sel_words:?}, {banner:?}) = {got:?}, want the banner row matched"
+            );
         }
         // The same row read by a flaky letter reader (Dismiss misread as
         // "Dlsniss", same length): the anchor 7 and the word lengths still find
         // it.
         let read = "We use cookies. Dlsniss for 7 days";
-        let sel: Vec<String> = ["dismiss", "7", "days"].iter().map(|s| s.to_string()).collect();
-        let hw: Vec<String> = reader_norm(read).split_whitespace().map(String::from).collect();
+        let sel: Vec<String> = ["dismiss", "7", "days"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let hw: Vec<String> = reader_norm(read)
+            .split_whitespace()
+            .map(String::from)
+            .collect();
         let got = anchored_tokens(&sel, &hw);
-        assert!(got.len() >= 2, "anchoredTokens({sel:?}, {read:?}) = {got:?}, want the misread banner matched");
+        assert!(
+            got.len() >= 2,
+            "anchoredTokens({sel:?}, {read:?}) = {got:?}, want the misread banner matched"
+        );
     }
 }
 
@@ -5646,8 +7628,14 @@ mod understanding_tests {
     fn resolve_file_read_is_reading_that_file() {
         let g = seed_graph();
         for (text, want) in [
-            ("show me the contents of /root/greeting.txt", "/root/greeting.txt"),
-            ("show the contents of /root/greeting.txt", "/root/greeting.txt"),
+            (
+                "show me the contents of /root/greeting.txt",
+                "/root/greeting.txt",
+            ),
+            (
+                "show the contents of /root/greeting.txt",
+                "/root/greeting.txt",
+            ),
             ("what's in /root/greeting.txt", "/root/greeting.txt"),
             ("what is in /root/greeting.txt", "/root/greeting.txt"),
             ("read /root/greeting.txt", "/root/greeting.txt"),
@@ -5659,7 +7647,9 @@ mod understanding_tests {
                 panic!("{text:?} -> nil");
             };
             assert!(
-                res.action_id == "act.read" && res.concept_id == "file" && res.concept_name == "file",
+                res.action_id == "act.read"
+                    && res.concept_id == "file"
+                    && res.concept_name == "file",
                 "{text:?} -> {}/{} (actOn {}), want read/file: it must not list the file manager",
                 res.concept_id,
                 res.action_id,
@@ -5691,10 +7681,38 @@ mod understanding_tests {
     fn resolve_file_actions_with_paths() {
         let g = seed_graph();
         let cases = [
-            ("delete the file junk.txt", "file", "act.delete", "", "junk.txt", ""),
-            ("delete the file /root/junk.txt", "file", "act.delete", "/root/junk.txt", "", ""),
-            ("rename the file /root/oldname.txt to /root/newname.txt", "file", "act.rename", "/root/oldname.txt", "", "/root/newname.txt"),
-            ("copy /root/keep.txt to /root/backup/", "file", "act.copy", "/root/keep.txt", "", "/root/backup/"),
+            (
+                "delete the file junk.txt",
+                "file",
+                "act.delete",
+                "",
+                "junk.txt",
+                "",
+            ),
+            (
+                "delete the file /root/junk.txt",
+                "file",
+                "act.delete",
+                "/root/junk.txt",
+                "",
+                "",
+            ),
+            (
+                "rename the file /root/oldname.txt to /root/newname.txt",
+                "file",
+                "act.rename",
+                "/root/oldname.txt",
+                "",
+                "/root/newname.txt",
+            ),
+            (
+                "copy /root/keep.txt to /root/backup/",
+                "file",
+                "act.copy",
+                "/root/keep.txt",
+                "",
+                "/root/backup/",
+            ),
         ];
         for (text, concept, action, path, name, to) in cases {
             let Some(res) = resolve_local(&g, text) else {
@@ -5720,11 +7738,36 @@ mod understanding_tests {
     fn resolve_create_keeps_place_and_name() {
         let g = seed_graph();
         let cases = [
-            ("create a new folder called work in your home folder", "folder", "work", "~"),
-            ("create a folder called work in my home folder", "folder", "work", "~"),
-            ("create a new folder called reports", "folder", "reports", ""),
-            ("create a folder called photos on the Desktop", "folder", "photos", "~/Desktop"),
-            ("create a folder called data in Documents", "folder", "data", "~/Documents"),
+            (
+                "create a new folder called work in your home folder",
+                "folder",
+                "work",
+                "~",
+            ),
+            (
+                "create a folder called work in my home folder",
+                "folder",
+                "work",
+                "~",
+            ),
+            (
+                "create a new folder called reports",
+                "folder",
+                "reports",
+                "",
+            ),
+            (
+                "create a folder called photos on the Desktop",
+                "folder",
+                "photos",
+                "~/Desktop",
+            ),
+            (
+                "create a folder called data in Documents",
+                "folder",
+                "data",
+                "~/Documents",
+            ),
             ("create a new file called todo.txt", "file", "todo.txt", ""),
         ];
         for (text, concept, name, path) in cases {
@@ -5733,7 +7776,11 @@ mod understanding_tests {
             };
             assert_eq!(res.action_id, "act.create", "{text:?} action");
             assert_eq!(res.concept_id, concept, "{text:?} concept");
-            assert_eq!(str_param(&res.params, "name"), name, "{text:?} -> name (the place is not part of the name)");
+            assert_eq!(
+                str_param(&res.params, "name"),
+                name,
+                "{text:?} -> name (the place is not part of the name)"
+            );
             assert_eq!(str_param(&res.params, "path"), path, "{text:?} -> path");
         }
         // The place is a role of the message too (not dropped from the reading).
@@ -5741,7 +7788,11 @@ mod understanding_tests {
         assert!(
             f.roles.name == "work" && f.roles.path == "~" && f.roles.destination == "~",
             "roles = {:?}, want name=work path=~ destination=~",
-            (f.roles.name.clone(), f.roles.path.clone(), f.roles.destination.clone())
+            (
+                f.roles.name.clone(),
+                f.roles.path.clone(),
+                f.roles.destination.clone()
+            )
         );
     }
 
@@ -5784,7 +7835,11 @@ mod understanding_tests {
     #[test]
     fn resolve_switch_to_window() {
         let g = seed_graph();
-        for text in ["switch to the terminal window", "switch to the file manager window", "focus the terminal window"] {
+        for text in [
+            "switch to the terminal window",
+            "switch to the file manager window",
+            "focus the terminal window",
+        ] {
             let Some(res) = resolve_local(&g, text) else {
                 panic!("{text:?} -> nil");
             };
@@ -5813,16 +7868,31 @@ mod understanding_tests {
             q.about
         );
         let res = resolve_local(&g, "what color is the desktop background?").expect("resolves");
-        assert_eq!(res.question.as_deref().map(|q| q.kind.clone()).unwrap_or_default(), "color", "colour question");
+        assert_eq!(
+            res.question
+                .as_deref()
+                .map(|q| q.kind.clone())
+                .unwrap_or_default(),
+            "color",
+            "colour question"
+        );
         let res = resolve_local(&g, "what is the desktop background color?").expect("resolves");
         assert_eq!(
-            res.question.as_deref().map(|q| q.kind.clone()).unwrap_or_default(),
+            res.question
+                .as_deref()
+                .map(|q| q.kind.clone())
+                .unwrap_or_default(),
             "color",
             "colour question (other word order)"
         );
         // "#ffc0cb" is pink among the colours the space knows.
         let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
-        let r = Runner::new(RunnerDeps { space: Some(s), request: "what color is the desktop background?".into(), no_sentinel: true, ..Default::default() });
+        let r = Runner::new(RunnerDeps {
+            space: Some(s),
+            request: "what color is the desktop background?".into(),
+            no_sentinel: true,
+            ..Default::default()
+        });
         assert_eq!(r.color_name_for_hex("#ffc0cb"), "pink");
         assert_eq!(r.color_name_for_hex("#ffc0c8"), "pink", "quantized pink");
     }
@@ -5834,17 +7904,32 @@ mod understanding_tests {
     #[test]
     fn conditional_clause_segmentation() {
         let cases: Vec<(&str, Vec<&str>)> = vec![
-            ("if the terminal is open, close it", vec!["if the terminal is open, close it"]),
-            ("if no terminal is open, open one", vec!["if no terminal is open, open one"]),
-            ("if the terminal is open then close it", vec!["if the terminal is open, close it"]),
-            ("close the terminal if it is open", vec!["close the terminal if it is open"]),
+            (
+                "if the terminal is open, close it",
+                vec!["if the terminal is open, close it"],
+            ),
+            (
+                "if no terminal is open, open one",
+                vec!["if no terminal is open, open one"],
+            ),
+            (
+                "if the terminal is open then close it",
+                vec!["if the terminal is open, close it"],
+            ),
+            (
+                "close the terminal if it is open",
+                vec!["close the terminal if it is open"],
+            ),
             (
                 "open a terminal, then if the terminal is open, close it",
                 vec!["open a terminal", "if the terminal is open, close it"],
             ),
             (
                 "create a folder called work in /root, then create a file called notes.txt in it",
-                vec!["create a folder called work in /root", "create a file called notes.txt in it"],
+                vec![
+                    "create a folder called work in /root",
+                    "create a file called notes.txt in it",
+                ],
             ),
         ];
         for (text, want) in cases {
@@ -5859,12 +7944,27 @@ mod understanding_tests {
     #[test]
     fn clauses_split_a_chain_of_tasks() {
         let cases: Vec<(&str, Vec<&str>)> = vec![
-            ("open the applications menu and close it", vec!["open the applications menu", "close it"]),
-            ("open a terminal, type ls then press enter", vec!["open a terminal", "type ls", "press enter"]),
+            (
+                "open the applications menu and close it",
+                vec!["open the applications menu", "close it"],
+            ),
+            (
+                "open a terminal, type ls then press enter",
+                vec!["open a terminal", "type ls", "press enter"],
+            ),
             ("drag and drop the file", vec!["drag and drop the file"]),
-            ("open terminal and firefox", vec!["open terminal", "open firefox"]),
-            ("open a terminal and a text editor", vec!["open a terminal", "open a text editor"]),
-            ("close the terminal and the file manager", vec!["close the terminal", "close the file manager"]),
+            (
+                "open terminal and firefox",
+                vec!["open terminal", "open firefox"],
+            ),
+            (
+                "open a terminal and a text editor",
+                vec!["open a terminal", "open a text editor"],
+            ),
+            (
+                "close the terminal and the file manager",
+                vec!["close the terminal", "close the file manager"],
+            ),
             (
                 "maximize the window; move it to the top-left corner",
                 vec!["maximize the window", "move it to the top-left corner"],
@@ -5883,7 +7983,11 @@ mod understanding_tests {
     fn pronoun_carries_the_thing() {
         for (input, thing, want) in [
             ("close it", "applications menu", "close applications menu"),
-            ("then close it", "applications menu", "close applications menu"),
+            (
+                "then close it",
+                "applications menu",
+                "close applications menu",
+            ),
             ("close that", "file manager", "close file manager"),
         ] {
             let got = replace_pronoun(input, thing);
@@ -5891,7 +7995,10 @@ mod understanding_tests {
             assert_eq!(got, want, "replacePronoun({input:?}, {thing:?})");
         }
         assert!(has_bare_pronoun("and close it"), "pronoun detection off");
-        assert!(!has_bare_pronoun("and close the menu"), "pronoun detection off");
+        assert!(
+            !has_bare_pronoun("and close the menu"),
+            "pronoun detection off"
+        );
     }
 
     /// "create a folder" / "... called X" / "... named X": the name is the
@@ -5911,7 +8018,10 @@ mod understanding_tests {
             assert_eq!(str_param(&res.params, "name"), want, "{text:?} name");
         }
         let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
-        assert!(!s.plans("act.create", "folder").is_empty(), "no way to create a folder");
+        assert!(
+            !s.plans("act.create", "folder").is_empty(),
+            "no way to create a folder"
+        );
     }
 
     /// A bare "close" closes everything on the display.
@@ -5946,23 +8056,31 @@ mod understanding_tests {
         );
         let res = resolve_local(&g, "create a folder named photos").expect("resolves");
         assert!(
-            res.action_id == "act.create" && res.concept_id == "folder" && str_param(&res.params, "name") == "photos",
+            res.action_id == "act.create"
+                && res.concept_id == "folder"
+                && str_param(&res.params, "name") == "photos",
             "create folder named photos"
         );
         let res = resolve_local(&g, "create dir foo_bar").expect("resolves");
         assert!(
-            res.action_id == "act.create" && res.concept_id == "folder" && str_param(&res.params, "name") == "foo_bar",
+            res.action_id == "act.create"
+                && res.concept_id == "folder"
+                && str_param(&res.params, "name") == "foo_bar",
             "create dir direct"
         );
         // Close N windows.
         let res = resolve_local(&g, "close 3 windows").expect("resolves");
         assert!(
-            res.action_id == "act.close" && res.concept_id == C_WINDOW && int_param(&res.params, "count") == 3,
+            res.action_id == "act.close"
+                && res.concept_id == C_WINDOW
+                && int_param(&res.params, "count") == 3,
             "close 3 windows"
         );
         let res = resolve_local(&g, "close two windows").expect("resolves");
         assert!(
-            res.action_id == "act.close" && res.concept_id == C_WINDOW && int_param(&res.params, "count") == 2,
+            res.action_id == "act.close"
+                && res.concept_id == C_WINDOW
+                && int_param(&res.params, "count") == 2,
             "close two windows"
         );
         // Find in the file system.
@@ -5991,7 +8109,10 @@ mod understanding_tests {
         );
         // Clauses preserve the case of file names.
         let cls = clauses("open file manager and create dir MyFolder_2");
-        assert!(cls.len() == 2 && cls[0] == "open file manager" && cls[1] == "create dir MyFolder_2", "clauses = {cls:?}");
+        assert!(
+            cls.len() == 2 && cls[0] == "open file manager" && cls[1] == "create dir MyFolder_2",
+            "clauses = {cls:?}"
+        );
     }
 }
 
@@ -6017,7 +8138,11 @@ mod workday_resolve_tests {
     #[test]
     fn test_clauses_keep_two_programs_tiled_together() {
         let got = clauses("tile the terminal and the file manager side by side");
-        assert_eq!(got.len(), 1, "Clauses = {got:?}, want one clause (one tiling of two windows)");
+        assert_eq!(
+            got.len(),
+            1,
+            "Clauses = {got:?}, want one clause (one tiling of two windows)"
+        );
         let got = clauses("put the calculator and the terminal side by side");
         assert_eq!(got.len(), 1, "Clauses = {got:?}, want one clause");
         // Real two-step requests still split.
@@ -6025,5 +8150,339 @@ mod workday_resolve_tests {
         assert_eq!(c.len(), 2, "Clauses = {c:?}, want two clauses");
         let c = clauses("close the terminal and move the file manager to the left half");
         assert_eq!(c.len(), 2, "Clauses = {c:?}, want two clauses");
+    }
+}
+
+/// Go: context_fixes_test.go (the resolution tests not covered elsewhere).
+#[cfg(test)]
+mod context_fix_tests {
+    use super::*;
+
+    /// A correction follow-up ("i mean ...", "I said ...", "no, ...") replaces
+    /// the previous place (Go: TestCorrectionPrefixReadsTheMeantRequest).
+    #[test]
+    fn correction_prefix_reads_the_meant_request() {
+        let g = seed_graph();
+        for (msg, want) in [
+            ("i mean go to /home/root", "go to /home/root"),
+            ("I said go to /root/ctxcorr", "go to /root/ctxcorr"),
+            (
+                "i meant open the Downloads folder",
+                "open the Downloads folder",
+            ),
+            ("no, go to /tmp", "go to /tmp"),
+            ("sorry, go to /root/Desktop", "go to /root/Desktop"),
+            ("actually, open a terminal", "open a terminal"),
+        ] {
+            let rest = correction_rest(msg)
+                .unwrap_or_else(|| panic!("CorrectionRest({msg:?}) = none, want {want:?}"));
+            assert_eq!(rest, want, "CorrectionRest({msg:?})");
+            let res =
+                resolve_local_ctx(&g, &rest, &ResolveContext::default()).unwrap_or_else(|| {
+                    panic!("the correction {rest:?} (from {msg:?}) does not resolve")
+                });
+            assert_ne!(
+                res.concept_id, "average",
+                "{msg:?} was read as the average: the correction words leaked"
+            );
+        }
+        for msg in [
+            "open a terminal",
+            "no",
+            "i mean",
+            "remember that I prefer dark mode",
+            "yes",
+        ] {
+            assert!(
+                correction_rest(msg).is_none(),
+                "CorrectionRest({msg:?}) = {:?}, want no correction",
+                correction_rest(msg)
+            );
+        }
+    }
+
+    /// The old place is not kept alongside the new one
+    /// (Go: TestCorrectionReplacesThePreviousPlace).
+    #[test]
+    fn correction_replaces_the_previous_place() {
+        let g = seed_graph();
+        let rest = correction_rest("i mean go to /home/root").expect("no correction read");
+        let res =
+            resolve_local_ctx(&g, &rest, &ResolveContext::default()).expect("correction resolves");
+        assert_eq!(
+            res.concept_id, "desktop.file-manager",
+            "correction resolved to {res:?}, want the file manager"
+        );
+        assert_eq!(
+            res.params
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            "/home/root",
+            "path"
+        );
+        assert!(
+            !res.reason.contains("/usr/local/bin"),
+            "the old place leaked into the correction: {}",
+            res.reason
+        );
+        // "i mean the left one": the previous request done differently.
+        let eff = complete_correction(&g, "the left one", "close the right terminal window")
+            .expect("CompleteCorrection(the left one)");
+        assert!(
+            eff.contains("left"),
+            "CompleteCorrection(the left one) = {eff:?}"
+        );
+    }
+
+    /// "open vlc" is VLC itself, not the generic video-player kind
+    /// (Go: TestVlcResolvesToItsOwnProgram).
+    #[test]
+    fn vlc_resolves_to_its_own_program() {
+        let g = seed_graph();
+        let res = resolve_local_ctx(&g, "open vlc", &ResolveContext::default()).expect("open vlc");
+        assert_eq!(
+            res.concept_id, "app.vlc",
+            "open vlc resolved to {:?}",
+            res.concept_id
+        );
+        let res = resolve_local_ctx(&g, "open a video player", &ResolveContext::default())
+            .expect("open a video player");
+        assert_eq!(
+            res.concept_id, "desktop.video-player",
+            "open a video player resolved to {:?}",
+            res.concept_id
+        );
+    }
+
+    /// GIMP knowledge: a new canvas is a new image (Ctrl+N), and drawing a
+    /// rectangle is the rectangle select tool then a drag
+    /// (Go: TestGimpNewCanvasAndRectangle).
+    #[test]
+    fn gimp_new_canvas_and_rectangle() {
+        let g = seed_graph();
+        let cs = clauses("create new canvas and draw rectangle");
+        assert_eq!(cs.len(), 2, "clauses = {cs:?}, want two");
+        let res = resolve_local_ctx(&g, &cs[0], &ResolveContext::default())
+            .expect("create new canvas resolves");
+        assert_eq!(
+            (res.action_id.as_str(), res.concept_id.as_str()),
+            ("act.create", "media.image-document")
+        );
+        let ways = g
+            .out("act.create", REL_MEANS)
+            .iter()
+            .filter(|e| {
+                e.meta_string("scope") == "media.image-document"
+                    && e.meta_string("key").trim_start_matches('+') == "ctrl+n"
+            })
+            .count();
+        assert!(ways > 0, "no Ctrl+N way for creating a new image in GIMP");
+        let res = resolve_local_ctx(&g, &cs[1], &ResolveContext::default())
+            .expect("draw rectangle resolves");
+        assert_eq!(
+            (res.action_id.as_str(), res.concept_id.as_str()),
+            ("act.draw", "geo.rectangle")
+        );
+        let tool = g
+            .out("act.draw", REL_MEANS)
+            .iter()
+            .filter(|e| {
+                e.meta_string("scope") == "geo.rectangle"
+                    && e.to == "act.key"
+                    && e.meta_string("key").trim_start_matches('+') == "r"
+            })
+            .count();
+        assert!(
+            tool > 0,
+            "no R (rectangle select tool) way for drawing a rectangle"
+        );
+        let gimp = g.get("app.gimp").expect("GIMP is not seeded");
+        assert_eq!(gimp.name, "GIMP");
+    }
+
+    fn browser_on_screen() -> ResolveContext {
+        ResolveContext {
+            site: "example.com".into(),
+            on_screen: Some(Arc::new(|id: &str| {
+                matches!(
+                    id,
+                    "desktop.web-browser"
+                        | "browser.tab"
+                        | "browser.tab-bar"
+                        | "browser.chrome"
+                        | "web.page"
+                        | "web.site"
+                )
+            })),
+            ..Default::default()
+        }
+    }
+
+    /// A named text on the page a browser shows ("click on About") targets the
+    /// page content (Go: TestNamedPageTextTargetsPageContent).
+    #[test]
+    fn named_page_text_targets_page_content() {
+        let g = seed_graph();
+        let rc = browser_on_screen();
+        let res =
+            resolve_local_ctx(&g, "click on About", &rc).expect("click on About did not resolve");
+        assert_eq!(
+            (res.act_on.as_str(), res.action_id.as_str()),
+            ("web.page.link", "act.click"),
+            "click on About resolved to {} {} (actOn {}), want act.click on web.page.link",
+            res.action_id,
+            res.concept_id,
+            res.act_on
+        );
+        let sel = res
+            .params
+            .get("select")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(
+            sel.contains("about"),
+            "select = {sel:?}, want the words naming the page text"
+        );
+        // Without a browser on screen the same words are not a page click.
+        if let Some(res) = resolve_local_ctx(&g, "click on About", &ResolveContext::default()) {
+            assert_ne!(
+                res.act_on, "web.page.link",
+                "click on About outside a browser resolved to page content: {res:?}"
+            );
+        }
+    }
+
+    /// Several tabs ("close previous three tabs") are tabs of the browser
+    /// strip, counted and closed one by one (Go: TestClosePreviousTabsResolvesToTabStrip).
+    #[test]
+    fn close_previous_tabs_resolves_to_tab_strip() {
+        let g = seed_graph();
+        let rc = ResolveContext {
+            site: "example.com".into(),
+            on_screen: Some(Arc::new(|id: &str| {
+                matches!(
+                    id,
+                    "desktop.web-browser"
+                        | "browser.tab"
+                        | "browser.tab-bar"
+                        | "web.page"
+                        | "web.site"
+                )
+            })),
+            ..Default::default()
+        };
+        let res = resolve_local_ctx(&g, "close previous three tabs", &rc)
+            .expect("close previous three tabs did not resolve");
+        assert_eq!(
+            (res.action_id.as_str(), res.concept_id.as_str()),
+            ("act.close-tab", "browser.tab"),
+            "resolved to {} {}",
+            res.action_id,
+            res.concept_id
+        );
+        assert_eq!(
+            res.params.get("count").and_then(|v| v.as_i64()),
+            Some(3),
+            "count"
+        );
+        assert_eq!(
+            res.params.get("previous").and_then(|v| v.as_bool()),
+            Some(true),
+            "\"previous\" was not kept"
+        );
+        let res =
+            resolve_local_ctx(&g, "close two tabs", &rc).expect("close two tabs did not resolve");
+        assert_eq!(
+            (res.action_id.as_str(), res.concept_id.as_str()),
+            ("act.close-tab", "browser.tab")
+        );
+        assert_eq!(
+            res.params.get("count").and_then(|v| v.as_i64()),
+            Some(2),
+            "count"
+        );
+    }
+
+    /// A question or a "search on the web" is a web search in the browser; a
+    /// file name is still searched on disk (Go: TestSearchQuestionIsAWebSearch).
+    #[test]
+    fn search_question_is_a_web_search() {
+        let g = seed_graph();
+        for text in [
+            "search what is vlc",
+            "search the web for gimp",
+            "google what is thunar",
+        ] {
+            let res = resolve_local_ctx(&g, text, &ResolveContext::default())
+                .unwrap_or_else(|| panic!("{text:?} did not resolve"));
+            assert_eq!(
+                res.params.get("web").and_then(|v| v.as_bool()),
+                Some(true),
+                "{text:?} is not read as a web search: {res:?}"
+            );
+            assert_eq!(res.concept_id, "desktop.web-browser", "{text:?} target");
+        }
+        for text in [
+            "find config.json in file system",
+            "search for notes.txt",
+            "locate *.go in /tmp",
+        ] {
+            let res = resolve_local_ctx(&g, text, &ResolveContext::default())
+                .unwrap_or_else(|| panic!("{text:?} did not resolve"));
+            assert_ne!(
+                res.params.get("web").and_then(|v| v.as_bool()),
+                Some(true),
+                "{text:?} is a filesystem search, not a web search: {res:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod r4a_scroll_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// Scrolling speed: "slowly" and "very slowly" are small steps, "fast"
+    /// big ones, and the speed is named in the resolution.
+    ///
+    /// Go: `TestR4aScrollSpeed` (r4a_fixes_test.go).
+    #[test]
+    fn test_r4a_scroll_speed() {
+        let g = seed_graph();
+        for (text, want) in [
+            ("slowly scroll down", "slowly"),
+            ("very slowly scroll down", "very slowly"),
+            ("fast scroll down", "fast"),
+            ("scroll down", ""),
+        ] {
+            let Some(res) = resolve_local_ctx(&g, text, &ResolveContext::default()) else {
+                panic!("{text:?} -> nil, want act.scroll");
+            };
+            assert_eq!(res.action_id, "act.scroll", "{text:?} -> {res:?}, want act.scroll");
+            let got = param_str(&res, "speed");
+            assert_eq!(got, want, "{text:?} speed = {got:?}, want {want:?}");
+            let dir = param_str(&res, "direction");
+            assert_eq!(dir, "down", "{text:?} direction = {dir:?}, want down");
+        }
+        // The detail names the speed (the plan describes itself with it).
+        let r = Runner::new(RunnerDeps { space: Some(new_test_space()), ..Default::default() });
+        for (speed, dir, want) in [
+            ("very slowly", "down", "scroll (down, very slowly)"),
+            ("slowly", "down", "scroll (down, slowly)"),
+            ("fast", "down", "scroll (down, fast)"),
+        ] {
+            let p = Plan {
+                goal: "act.scroll".to_string(),
+                primitive: "act.scroll".to_string(),
+                params: [("speed".to_string(), serde_json::json!(speed)), ("direction".to_string(), serde_json::json!(dir))]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            };
+            let got = r.describe_plan(&p);
+            assert_eq!(got, want, "describePlan({speed}) = {got:?}, want {want:?}");
+        }
     }
 }

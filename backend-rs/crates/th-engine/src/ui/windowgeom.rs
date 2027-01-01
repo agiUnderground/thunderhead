@@ -13,8 +13,8 @@
 use crate::*;
 use chrono::Utc;
 use regex::Regex;
-use serde_json::Value;
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, LazyLock};
@@ -41,7 +41,9 @@ impl fmt::Display for GeometryError {
             GeometryError::Failed(d) if d.is_empty() => {
                 write!(f, "the window manager did not apply the geometry")
             }
-            GeometryError::Failed(d) => write!(f, "the window manager did not apply the geometry: {d}"),
+            GeometryError::Failed(d) => {
+                write!(f, "the window manager did not apply the geometry: {d}")
+            }
         }
     }
 }
@@ -50,12 +52,18 @@ impl std::error::Error for GeometryError {}
 
 /// Reports whether an error is (or wraps) Go's `errNoTarget`.
 pub fn is_no_target(e: &anyhow::Error) -> bool {
-    matches!(e.downcast_ref::<GeometryError>(), Some(GeometryError::NoTarget))
+    matches!(
+        e.downcast_ref::<GeometryError>(),
+        Some(GeometryError::NoTarget)
+    )
 }
 
 /// Reports whether an error is (or wraps) Go's `errGeometryFailed`.
 pub fn is_geometry_failed(e: &anyhow::Error) -> bool {
-    matches!(e.downcast_ref::<GeometryError>(), Some(GeometryError::Failed(_)))
+    matches!(
+        e.downcast_ref::<GeometryError>(),
+        Some(GeometryError::Failed(_))
+    )
 }
 
 fn geometry_failed(detail: impl Into<String>) -> anyhow::Error {
@@ -104,9 +112,7 @@ pub fn desktop_work_area(obs: &Observation) -> Rect {
             continue;
         }
         let t = w.type_.to_lowercase();
-        if w.app()
-            || !(t == "dock" || t == "panel" || t.contains("dock") || t.contains("panel"))
-        {
+        if w.app() || !(t == "dock" || t == "panel" || t.contains("dock") || t.contains("panel")) {
             continue;
         }
         let r = w.rect().clamp(obs.w, obs.h);
@@ -320,8 +326,8 @@ pub fn geometry_params(res: Option<&Resolution>, plan: &Plan) -> HashMap<String,
     let mut m: HashMap<String, Value> = HashMap::new();
     for (k, v) in &plan.params {
         match k.as_str() {
-            "target" | "scope" | "requires" | "grab" | "note" | "thenClick" | "thenType" | "text" | "enter"
-            | "cmd" | "host" | "command" | "verify" | "keys" => continue,
+            "target" | "scope" | "requires" | "grab" | "note" | "thenClick" | "thenType"
+            | "text" | "enter" | "cmd" | "host" | "command" | "verify" | "keys" => continue,
             _ => {
                 m.insert(k.clone(), v.clone());
             }
@@ -329,8 +335,25 @@ pub fn geometry_params(res: Option<&Resolution>, plan: &Plan) -> HashMap<String,
     }
     if let Some(res) = res {
         for k in [
-            "corner", "toX", "toY", "dx", "dy", "fx", "fy", "toFx", "toFy", "width", "height", "direction",
-            "axis", "side", "fraction", "left", "right", "next-to", "with",
+            "corner",
+            "toX",
+            "toY",
+            "dx",
+            "dy",
+            "fx",
+            "fy",
+            "toFx",
+            "toFy",
+            "width",
+            "height",
+            "direction",
+            "axis",
+            "side",
+            "fraction",
+            "left",
+            "right",
+            "next-to",
+            "with",
         ] {
             if let Some(v) = res.params.get(k) {
                 if v.is_null() {
@@ -380,10 +403,18 @@ pub fn place_target(res: &Resolution, plan: &Plan, cur: Rect, work: Rect) -> any
         if !ax.is_empty() {
             match ax.as_str() {
                 "vertical" => {
-                    return Ok(clamp_into(Rect::new(cur.x0, work.y0, cur.x1, work.y1), work, true));
+                    return Ok(clamp_into(
+                        Rect::new(cur.x0, work.y0, cur.x1, work.y1),
+                        work,
+                        true,
+                    ));
                 }
                 "horizontal" => {
-                    return Ok(clamp_into(Rect::new(work.x0, cur.y0, work.x1, cur.y1), work, true));
+                    return Ok(clamp_into(
+                        Rect::new(work.x0, cur.y0, work.x1, cur.y1),
+                        work,
+                        true,
+                    ));
                 }
                 _ => {}
             }
@@ -606,8 +637,8 @@ pub fn free_place_clause(text: &str) -> bool {
     let rest = rest.trim_matches(|c: char| " .!?,".contains(c));
     for w in rest.split_whitespace() {
         match w {
-            "on" | "in" | "at" | "to" | "the" | "a" | "an" | "side" | "of" | "screen" | "desktop" | "it"
-            | "is" | "be" | "placed" | "put" | "there" => {}
+            "on" | "in" | "at" | "to" | "the" | "a" | "an" | "side" | "of" | "screen"
+            | "desktop" | "it" | "is" | "be" | "placed" | "put" | "there" => {}
             _ => return false,
         }
     }
@@ -694,7 +725,14 @@ pub fn free_place_region(res: &Resolution, work: Rect) -> Rect {
 /// the share of it covered by other windows (0 = wholly free).
 ///
 /// Go: `quietFreeSpot`.
-pub fn quiet_free_spot(obs: &Observation, region: Rect, w: i32, h: i32, self_id: u32, ideal: Rect) -> (Rect, f64) {
+pub fn quiet_free_spot(
+    obs: &Observation,
+    region: Rect,
+    w: i32,
+    h: i32,
+    self_id: u32,
+    ideal: Rect,
+) -> (Rect, f64) {
     if w <= 0 || h <= 0 || region.w() < w || region.h() < h {
         return (ideal, 1.0);
     }
@@ -805,63 +843,74 @@ impl Runner {
     /// Go: `x11WindowFor`.
     pub fn x11_window_for(&self, obs: &Observation, inst: &Instance) -> Option<X11Window> {
         let ws = x11_windows_of(obs);
-    if ws.is_empty() {
-        return None;
-    }
-    if let Some(a) = &inst.anchor {
-        if a.prober_id == "x11.windows" {
-            let id = a.details.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-            if id != 0 {
-                for w in &ws {
-                    if w.id == id {
-                        return Some(w.clone());
+        if ws.is_empty() {
+            return None;
+        }
+        if let Some(a) = &inst.anchor {
+            if a.prober_id == "x11.windows" {
+                let id = a.details.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if id != 0 {
+                    for w in &ws {
+                        if w.id == id {
+                            return Some(w.clone());
+                        }
                     }
                 }
             }
         }
-    }
-    // A program's own window first.
-    if is_program_concept(self.s.graph(), &inst.concept_id) {
+        // A program's own window first.
+        if is_program_concept(self.s.graph(), &inst.concept_id) {
+            let mut best: Option<X11Window> = None;
+            for w in &ws {
+                if !w.app()
+                    || w.minimized
+                    || w.width <= 0
+                    || w.height <= 0
+                    || !self.window_names_program(w, &inst.concept_id)
+                {
+                    continue;
+                }
+                let wr = w.rect();
+                if !wr.contains_point(center_of(inst.rect).0, center_of(inst.rect).1)
+                    && wr.iou(&inst.rect) < 0.2
+                    && !wr.contains_rect(&inst.rect)
+                {
+                    continue;
+                }
+                let better = match &best {
+                    None => true,
+                    Some(b) => {
+                        (w.active && !b.active)
+                            || (w.active == b.active && w.stack_rank > b.stack_rank)
+                    }
+                };
+                if better {
+                    best = Some(w.clone());
+                }
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
+        // Otherwise the (innermost) application window that holds the instance.
+        let (cx, cy) = inst.rect.center();
         let mut best: Option<X11Window> = None;
         for w in &ws {
-            if !w.app() || w.minimized || w.width <= 0 || w.height <= 0 || !self.window_names_program(w, &inst.concept_id) {
+            if !w.app() || w.minimized || w.width <= 0 || w.height <= 0 {
                 continue;
             }
             let wr = w.rect();
-            if !wr.contains_point(center_of(inst.rect).0, center_of(inst.rect).1)
-                && wr.iou(&inst.rect) < 0.2
+            if !wr.contains_point(cx, cy)
+                && wr.iou(&inst.rect) < 0.25
                 && !wr.contains_rect(&inst.rect)
             {
                 continue;
             }
-            let better = match &best {
-                None => true,
-                Some(b) => (w.active && !b.active) || (w.active == b.active && w.stack_rank > b.stack_rank),
-            };
-            if better {
+            if best.as_ref().is_none_or(|b| wr.area() < b.rect().area()) {
                 best = Some(w.clone());
             }
         }
-        if best.is_some() {
-            return best;
-        }
-    }
-    // Otherwise the (innermost) application window that holds the instance.
-    let (cx, cy) = inst.rect.center();
-    let mut best: Option<X11Window> = None;
-    for w in &ws {
-        if !w.app() || w.minimized || w.width <= 0 || w.height <= 0 {
-            continue;
-        }
-        let wr = w.rect();
-        if !wr.contains_point(cx, cy) && wr.iou(&inst.rect) < 0.25 && !wr.contains_rect(&inst.rect) {
-            continue;
-        }
-        if best.as_ref().is_none_or(|b| wr.area() < b.rect().area()) {
-            best = Some(w.clone());
-        }
-    }
-    best
+        best
     }
 }
 
@@ -909,7 +958,11 @@ impl Runner {
     ///
     /// Go: `windowInstanceFor` (returns `*Instance`, nil-safe; `None` here when
     /// the instance has no window of its own).
-    pub fn window_instance_for(&self, obs: &Observation, inst: &Arc<Instance>) -> Option<Arc<Instance>> {
+    pub fn window_instance_for(
+        &self,
+        obs: &Observation,
+        inst: &Arc<Instance>,
+    ) -> Option<Arc<Instance>> {
         if let Some(a) = &inst.anchor {
             if a.prober_id == "x11.windows" {
                 return Some(inst.clone());
@@ -955,7 +1008,8 @@ pub fn wm_geometry_command(id: u32, x: i32, y: i32, w: i32, h: i32) -> String {
 ///
 /// Go: `unmaximizeCommand`.
 pub fn unmaximize_command(id: u32, fullscreen: bool) -> String {
-    let mut cmd = format!("wmctrl -i -r 0x{id:x} -b remove,maximized_vert,maximized_horz 2>/dev/null");
+    let mut cmd =
+        format!("wmctrl -i -r 0x{id:x} -b remove,maximized_vert,maximized_horz 2>/dev/null");
     if fullscreen {
         cmd += &format!("; wmctrl -i -r 0x{id:x} -b remove,fullscreen 2>/dev/null");
     }
@@ -979,7 +1033,11 @@ impl Runner {
         target: Rect,
         _res: &Resolution,
     ) -> anyhow::Result<windowGeom> {
-        let mut g = windowGeom { id, wanted: target, ..Default::default() };
+        let mut g = windowGeom {
+            id,
+            wanted: target,
+            ..Default::default()
+        };
         if self.deps.actuator.is_none() || id == 0 {
             return Err(geometry_failed(""));
         }
@@ -1055,7 +1113,9 @@ impl Runner {
         for pass in 0..5 {
             if ctx.is_done() {
                 return Err(match ctx.err() {
-                    Some(th_core::CtxErr::DeadlineExceeded) => anyhow::anyhow!("context deadline exceeded"),
+                    Some(th_core::CtxErr::DeadlineExceeded) => {
+                        anyhow::anyhow!("context deadline exceeded")
+                    }
                     _ => anyhow::anyhow!("context canceled"),
                 });
             }
@@ -1071,10 +1131,18 @@ impl Runner {
                 break;
             };
             let Some(nw) = x11_window_in_obs(&o, id) else {
-                return Err(anyhow::anyhow!("the window is no longer listed by the window manager"));
+                return Err(anyhow::anyhow!(
+                    "the window is no longer listed by the window manager"
+                ));
             };
             cur = nw.clone();
-            cands.push(Attempt { x, y, w: wd, h: ht, win: nw.clone() });
+            cands.push(Attempt {
+                x,
+                y,
+                w: wd,
+                h: ht,
+                win: nw.clone(),
+            });
             let ar = cur.rect();
             if abs64(ar.x0 - target.x0) <= 6
                 && abs64(ar.y0 - target.y0) <= 6
@@ -1113,7 +1181,16 @@ impl Runner {
             if best.rect() != cur.rect() {
                 let act = self.deps.actuator.clone().expect("checked");
                 if act
-                    .run_sync(ctx, &wm_geometry_command(id, best_args.x, best_args.y, best_args.w, best_args.h))
+                    .run_sync(
+                        ctx,
+                        &wm_geometry_command(
+                            id,
+                            best_args.x,
+                            best_args.y,
+                            best_args.w,
+                            best_args.h,
+                        ),
+                    )
                     .is_ok()
                 {
                     sleep_ctx(ctx, Duration::from_millis(120));
@@ -1212,7 +1289,9 @@ impl Runner {
             match &best {
                 None => best = Some(w),
                 Some(b) => {
-                    if (w.active && !b.active) || (w.active == b.active && w.stack_rank > b.stack_rank) {
+                    if (w.active && !b.active)
+                        || (w.active == b.active && w.stack_rank > b.stack_rank)
+                    {
                         best = Some(w);
                     }
                 }
@@ -1254,7 +1333,10 @@ impl Runner {
             concept_name: name,
             ..Default::default()
         };
-        let plan = Plan { command: true, ..Default::default() };
+        let plan = Plan {
+            command: true,
+            ..Default::default()
+        };
         for c in self.commands_for(&res, &plan) {
             if !c.is_empty() && !c.contains('{') {
                 return c;
@@ -1312,11 +1394,7 @@ pub fn inside_work(r: Rect, work: Rect) -> bool {
 ///
 /// Go: `absF`.
 pub fn abs_f(x: f64) -> f64 {
-    if x < 0.0 {
-        -x
-    } else {
-        x
-    }
+    if x < 0.0 { -x } else { x }
 }
 
 /// The part of the covered window's frame that the covering window takes: a
@@ -1384,7 +1462,12 @@ impl Runner {
     /// work area, the two not overlapping.
     ///
     /// Go: `tileWindows`.
-    pub fn tile_windows(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str) -> anyhow::Result<()> {
+    pub fn tile_windows(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        act_on: &str,
+    ) -> anyhow::Result<()> {
         if self.deps.actuator.is_none() {
             let e = self.fail(ctx, "no actuator to place windows");
             return Err(e);
@@ -1411,20 +1494,27 @@ impl Runner {
         let mut missing: Vec<String> = Vec::new();
         {
             let graph = Arc::clone(self.s.graph());
-            let add_program = |pid: &str, side: &str, slots: &mut Vec<Slot>, missing: &mut Vec<String>| {
-                let w = self.window_for_program(&obs, pid);
-                let mut name = pid.to_string();
-                if let Some(c) = graph.get(pid) {
-                    if !c.name.is_empty() {
-                        name = c.name.clone();
+            let add_program =
+                |pid: &str, side: &str, slots: &mut Vec<Slot>, missing: &mut Vec<String>| {
+                    let w = self.window_for_program(&obs, pid);
+                    let mut name = pid.to_string();
+                    if let Some(c) = graph.get(pid) {
+                        if !c.name.is_empty() {
+                            name = c.name.clone();
+                        }
                     }
-                }
-                let Some(w) = w else {
-                    missing.push(name);
-                    return;
+                    let Some(w) = w else {
+                        missing.push(name);
+                        return;
+                    };
+                    slots.push(Slot {
+                        label: name,
+                        side: side.to_string(),
+                        col: -1,
+                        cols: 0,
+                        win: w,
+                    });
                 };
-                slots.push(Slot { label: name, side: side.to_string(), col: -1, cols: 0, win: w });
-            };
             let mut program_act = String::new();
             if !act_on.is_empty() && graph.is_a(act_on, "program") {
                 program_act = act_on.to_string();
@@ -1491,7 +1581,9 @@ impl Runner {
                             let deadline = scaled_deadline(Duration::from_secs(8));
                             while Utc::now() < deadline {
                                 if let Some(o) = self.observe(ctx, false) {
-                                    if self.tileable_program_windows(&o, &program_act).len() as i32 >= have + i + 1 {
+                                    if self.tileable_program_windows(&o, &program_act).len() as i32
+                                        >= have + i + 1
+                                    {
                                         break;
                                     }
                                 }
@@ -1525,8 +1617,20 @@ impl Runner {
                         }
                     });
                     if ws.len() == 2 {
-                        slots.push(Slot { label: name.clone(), side: "left".into(), col: -1, cols: 0, win: ws[0].clone() });
-                        slots.push(Slot { label: name, side: "right".into(), col: -1, cols: 0, win: ws[1].clone() });
+                        slots.push(Slot {
+                            label: name.clone(),
+                            side: "left".into(),
+                            col: -1,
+                            cols: 0,
+                            win: ws[0].clone(),
+                        });
+                        slots.push(Slot {
+                            label: name,
+                            side: "right".into(),
+                            col: -1,
+                            cols: 0,
+                            win: ws[1].clone(),
+                        });
                     } else {
                         for (i, w) in ws.iter().enumerate() {
                             slots.push(Slot {
@@ -1551,7 +1655,13 @@ impl Runner {
                             }
                         }
                     }
-                    slots.push(Slot { label: name, side, col: -1, cols: 0, win: w });
+                    slots.push(Slot {
+                        label: name,
+                        side,
+                        col: -1,
+                        cols: 0,
+                        win: w,
+                    });
                 } else {
                     missing.push(name);
                 }
@@ -1586,12 +1696,21 @@ impl Runner {
                     if label.is_empty() {
                         label = w.class.clone();
                     }
-                    slots.push(Slot { label, side: sides[i].clone(), col: -1, cols: 0, win: w.clone() });
+                    slots.push(Slot {
+                        label,
+                        side: sides[i].clone(),
+                        col: -1,
+                        cols: 0,
+                        win: w.clone(),
+                    });
                 }
             }
         }
         if !missing.is_empty() {
-            let e = self.fail(ctx, &format!("no window on screen for: {}", missing.join(", ")));
+            let e = self.fail(
+                ctx,
+                &format!("no window on screen for: {}", missing.join(", ")),
+            );
             return Err(e);
         }
         if slots.is_empty() {
@@ -1626,14 +1745,22 @@ impl Runner {
             }
             match self.apply_window_geometry(ctx, &obs, sl.win.id, target, res) {
                 Ok(_g) => {
-                    done.push(Placed { label: sl.label.clone(), side: sl.side.clone(), id: sl.win.id, target });
+                    done.push(Placed {
+                        label: sl.label.clone(),
+                        side: sl.side.clone(),
+                        id: sl.win.id,
+                        target,
+                    });
                 }
                 Err(err) => {
                     self.event(
                         "act",
                         C_WINDOW,
                         "x11.windows",
-                        &format!("{} could not be tiled to the {} half: {}", sl.label, sl.side, err),
+                        &format!(
+                            "{} could not be tiled to the {} half: {}",
+                            sl.label, sl.side, err
+                        ),
                     );
                     let e = self.fail(
                         ctx,
@@ -1773,7 +1900,12 @@ impl Runner {
     /// focused), else the topmost other application window on screen.
     ///
     /// Go: `coverSourceWindow`.
-    pub fn cover_source_window(&self, obs: &Observation, target: &X11Window, res: &Resolution) -> Option<X11Window> {
+    pub fn cover_source_window(
+        &self,
+        obs: &Observation,
+        target: &X11Window,
+        res: &Resolution,
+    ) -> Option<X11Window> {
         let ws = x11_windows_of(obs);
         let pick_program = |pid: &str| -> Option<X11Window> {
             let mut best: Option<X11Window> = None;
@@ -1789,7 +1921,10 @@ impl Runner {
                 }
                 let better = match &best {
                     None => true,
-                    Some(b) => (w.active && !b.active) || (w.active == b.active && w.stack_rank > b.stack_rank),
+                    Some(b) => {
+                        (w.active && !b.active)
+                            || (w.active == b.active && w.stack_rank > b.stack_rank)
+                    }
                 };
                 if better {
                     best = Some(w.clone());
@@ -1815,7 +1950,13 @@ impl Runner {
             }
         }
         for w in &ws {
-            if w.id != target.id && w.active && w.app() && !w.minimized && w.width > 40 && w.height > 40 {
+            if w.id != target.id
+                && w.active
+                && w.app()
+                && !w.minimized
+                && w.width > 40
+                && w.height > 40
+            {
                 return Some(w.clone());
             }
         }
@@ -1840,7 +1981,12 @@ impl Runner {
     /// window.
     ///
     /// Go: `coverWindow`.
-    pub fn cover_window(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str) -> anyhow::Result<()> {
+    pub fn cover_window(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        act_on: &str,
+    ) -> anyhow::Result<()> {
         if self.deps.actuator.is_none() {
             let e = self.fail(ctx, "no actuator to move a window");
             return Err(e);
@@ -1873,13 +2019,19 @@ impl Runner {
             }
         }
         let Some(target) = target else {
-            let e = self.fail(ctx, &format!("no {} window on screen to cover", res.concept_name));
+            let e = self.fail(
+                ctx,
+                &format!("no {} window on screen to cover", res.concept_name),
+            );
             return Err(e);
         };
         let Some(src) = self.cover_source_window(&obs, &target, res) else {
             let e = self.fail(
                 ctx,
-                &format!("no other window on screen to put over the {}", res.concept_name),
+                &format!(
+                    "no other window on screen to put over the {}",
+                    res.concept_name
+                ),
             );
             return Err(e);
         };
@@ -1932,9 +2084,14 @@ impl Runner {
             let Some(a) = r.observe(ctx, false) else {
                 return Err(anyhow::anyhow!("the screen could not be read"));
             };
-            let (nw, nt) = (x11_window_in_obs(&a, src.id), x11_window_in_obs(&a, target.id));
+            let (nw, nt) = (
+                x11_window_in_obs(&a, src.id),
+                x11_window_in_obs(&a, target.id),
+            );
             let (Some(nw), Some(nt)) = (nw, nt) else {
-                return Err(anyhow::anyhow!("the windows are no longer listed by the window manager"));
+                return Err(anyhow::anyhow!(
+                    "the windows are no longer listed by the window manager"
+                ));
             };
             let ov = nw.rect().intersection(&nt.rect()).area();
             let mut ratio = 0.0;
@@ -1974,7 +2131,13 @@ impl Runner {
         }
         if best_ratio < 0.0 {
             let err = last_err.unwrap_or_else(|| anyhow::anyhow!("the window could not be placed"));
-            let e = self.fail(ctx, &format!("could not put a window over the {}: {}", res.concept_name, err));
+            let e = self.fail(
+                ctx,
+                &format!(
+                    "could not put a window over the {}: {}",
+                    res.concept_name, err
+                ),
+            );
             return Err(e);
         }
         if best_ratio < frac - 0.25 || best_ratio > frac + 0.25 {
@@ -2050,7 +2213,10 @@ impl Runner {
         );
         let act = self.deps.actuator.clone().expect("checked");
         if act
-            .run_sync(ctx, &format!("wmctrl -i -r 0x{id:x} -b add,maximized_vert,maximized_horz"))
+            .run_sync(
+                ctx,
+                &format!("wmctrl -i -r 0x{id:x} -b add,maximized_vert,maximized_horz"),
+            )
             .is_err()
         {
             return false;
@@ -2079,7 +2245,12 @@ impl Runner {
     /// other axis.
     ///
     /// Go: `maximizeWindowAxis`.
-    pub fn maximize_window_axis(&mut self, ctx: &Ctx, res: &Resolution, axis: &str) -> anyhow::Result<()> {
+    pub fn maximize_window_axis(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        axis: &str,
+    ) -> anyhow::Result<()> {
         if self.deps.actuator.is_none() {
             let e = self.fail(ctx, "no actuator to maximize a window");
             return Err(e);
@@ -2135,7 +2306,10 @@ impl Runner {
         let g = match self.apply_window_geometry(ctx, &obs, win.id, target, res) {
             Ok(g) => g,
             Err(err) => {
-                let e = self.fail(ctx, &format!("could not maximize the window {}: {}", axis, err));
+                let e = self.fail(
+                    ctx,
+                    &format!("could not maximize the window {}: {}", axis, err),
+                );
                 return Err(e);
             }
         };
@@ -2143,7 +2317,10 @@ impl Runner {
         let Some(nw) = after.as_ref().and_then(|a| x11_window_in_obs(a, win.id)) else {
             let e = self.fail(
                 ctx,
-                &format!("the window is no longer listed by the window manager after maximizing it {}", axis),
+                &format!(
+                    "the window is no longer listed by the window manager after maximizing it {}",
+                    axis
+                ),
             );
             return Err(e);
         };
@@ -2152,10 +2329,22 @@ impl Runner {
         let mut detail;
         if axis == "horizontal" {
             ok = abs64(ar.w() - work.w()) <= 24.max(work.w() / 20) && abs64(ar.h() - cur.h()) <= 24;
-            detail = format!("{}x{} (work area width {}, height kept {})", ar.w(), ar.h(), work.w(), cur.h());
+            detail = format!(
+                "{}x{} (work area width {}, height kept {})",
+                ar.w(),
+                ar.h(),
+                work.w(),
+                cur.h()
+            );
         } else {
             ok = abs64(ar.h() - work.h()) <= 24.max(work.h() / 20) && abs64(ar.w() - cur.w()) <= 24;
-            detail = format!("{}x{} (work area height {}, width kept {})", ar.w(), ar.h(), work.h(), cur.w());
+            detail = format!(
+                "{}x{} (work area height {}, width kept {})",
+                ar.w(),
+                ar.h(),
+                work.h(),
+                cur.w()
+            );
         }
         if ok && !inside_work(ar, work) {
             ok = false;
@@ -2166,7 +2355,10 @@ impl Runner {
             detail += " — still reported maximized";
         }
         if !ok {
-            let e = self.fail(ctx, &format!("the window did not maximize {}: it is {}", axis, detail));
+            let e = self.fail(
+                ctx,
+                &format!("the window did not maximize {}: it is {}", axis, detail),
+            );
             return Err(e);
         }
         let e = ExpectationState {
@@ -2184,7 +2376,13 @@ impl Runner {
         let name = e.concept_name.clone();
         self.ep_mut().expectations = vec![Arc::new(e)];
         self.event_nums("met", &res.act_on, "x11.windows", &name, &[0, 0, 0]);
-        let msg = format!("{}: the {} window is maximized {} — {}", ep_request(self), res.concept_name, axis, detail);
+        let msg = format!(
+            "{}: the {} window is maximized {} — {}",
+            ep_request(self),
+            res.concept_name,
+            axis,
+            detail
+        );
         self.finish(STATUS_COMPLETED, &msg)
     }
 
@@ -2193,7 +2391,13 @@ impl Runner {
     /// else a maximized one (for a restore), else the topmost.
     ///
     /// Go: `targetWindow`.
-    pub fn target_window(&self, obs: &Observation, res: &Resolution, act_on: &str, prefer_maximized: bool) -> Option<X11Window> {
+    pub fn target_window(
+        &self,
+        obs: &Observation,
+        res: &Resolution,
+        act_on: &str,
+        prefer_maximized: bool,
+    ) -> Option<X11Window> {
         for pid in [act_on, res.concept_id.as_str(), res.act_on.as_str()] {
             if pid.is_empty() || pid == C_WINDOW || pid == "desktop.window" || pid == "display" {
                 continue;
@@ -2232,7 +2436,12 @@ impl Runner {
     /// click-the-button way still applies where the window manager is absent).
     ///
     /// Go: `maximizeWindowTarget` (returns `(bool, error)`).
-    pub fn maximize_window_target(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str) -> (bool, anyhow::Result<()>) {
+    pub fn maximize_window_target(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        act_on: &str,
+    ) -> (bool, anyhow::Result<()>) {
         if self.deps.actuator.is_none() {
             return (false, Ok(()));
         }
@@ -2247,9 +2456,17 @@ impl Runner {
                 "judge",
                 C_WINDOW,
                 "x11.windows",
-                &format!("the window (id {}) is already maximized: nothing to do", w.id),
+                &format!(
+                    "the window (id {}) is already maximized: nothing to do",
+                    w.id
+                ),
             );
-            let msg = format!("{}: the window is already maximized ({}x{})", ep_request(self), w.width, w.height);
+            let msg = format!(
+                "{}: the window is already maximized ({}x{})",
+                ep_request(self),
+                w.width,
+                w.height
+            );
             return (true, self.finish(STATUS_COMPLETED, &msg));
         }
         if w.shaded || w.minimized {
@@ -2268,7 +2485,10 @@ impl Runner {
             "met",
             C_WINDOW,
             "x11.windows",
-            &format!("the window is maximized ({}x{} at {},{})", w.width, w.height, w.x, w.y),
+            &format!(
+                "the window is maximized ({}x{} at {},{})",
+                w.width, w.height, w.x, w.y
+            ),
         );
         let msg = format!(
             "{}: the window is maximized ({}x{} at {},{})",
@@ -2288,7 +2508,12 @@ impl Runner {
     /// minimized-window path's; a synthetic screen has no window manager).
     ///
     /// Go: `restoreWindowTarget` (returns `(bool, error)`).
-    pub fn restore_window_target(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str) -> (bool, anyhow::Result<()>) {
+    pub fn restore_window_target(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        act_on: &str,
+    ) -> (bool, anyhow::Result<()>) {
         if self.deps.actuator.is_none() {
             return (false, Ok(()));
         }
@@ -2303,15 +2528,26 @@ impl Runner {
                 "act",
                 C_WINDOW,
                 "x11.windows",
-                &format!("unshade the window (id {}) through the window manager", w.id),
+                &format!(
+                    "unshade the window (id {}) through the window manager",
+                    w.id
+                ),
             );
             let act = self.deps.actuator.clone().expect("checked");
-            let _ = act.run_sync(ctx, &format!("wmctrl -i -r 0x{:x} -b remove,shaded 2>/dev/null", w.id));
+            let _ = act.run_sync(
+                ctx,
+                &format!("wmctrl -i -r 0x{:x} -b remove,shaded 2>/dev/null", w.id),
+            );
             sleep_ctx(ctx, Duration::from_millis(200));
             if let Some(after) = self.observe(ctx, false) {
                 if let Some(nw) = x11_window_in_obs(&after, w.id) {
                     if !nw.shaded {
-                        let msg = format!("{}: the window is no longer rolled up ({}x{})", ep_request(self), nw.width, nw.height);
+                        let msg = format!(
+                            "{}: the window is no longer rolled up ({}x{})",
+                            ep_request(self),
+                            nw.width,
+                            nw.height
+                        );
                         return (true, self.finish(STATUS_COMPLETED, &msg));
                     }
                 }
@@ -2328,7 +2564,10 @@ impl Runner {
                 ),
             );
             let act = self.deps.actuator.clone().expect("checked");
-            if act.run_sync(ctx, &unmaximize_command(w.id, w.fullscreen)).is_err() {
+            if act
+                .run_sync(ctx, &unmaximize_command(w.id, w.fullscreen))
+                .is_err()
+            {
                 return (false, Ok(()));
             }
             let deadline = scaled_deadline(Duration::from_secs(3));
@@ -2374,11 +2613,13 @@ impl Runner {
             return (true, Err(e));
         }
         // Not maximized, not shaded: nothing to restore.
-        let msg = format!("{}: the window is not maximized — nothing to restore", ep_request(self));
+        let msg = format!(
+            "{}: the window is not maximized — nothing to restore",
+            ep_request(self)
+        );
         (true, self.finish(STATUS_COMPLETED, &msg))
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -2390,7 +2631,11 @@ mod tests {
         for (k, v) in pairs {
             params.insert((*k).to_string(), v.clone());
         }
-        Resolution { action_id: action.to_string(), params, ..Default::default() }
+        Resolution {
+            action_id: action.to_string(),
+            params,
+            ..Default::default()
+        }
     }
 
     /// Every corner, edge and the centre keeps the window whole inside the
@@ -2403,7 +2648,11 @@ mod tests {
         let cur = Rect::new(700, 400, 1100, 700); // 400x300
         let res = res_with("act.move", &[("corner", json!("bottom-left"))]);
         let got = place_target(&res, &Plan::default(), cur, work).expect("placeTarget");
-        assert!(got.w() == cur.w() && got.h() == cur.h(), "move changed the size: {}", fmt_rect(got));
+        assert!(
+            got.w() == cur.w() && got.h() == cur.h(),
+            "move changed the size: {}",
+            fmt_rect(got)
+        );
         assert!(
             got.x0 >= work.x0 && got.y0 >= work.y0 && got.x1 <= work.x1 && got.y1 <= work.y1,
             "bottom-left window {} is not whole inside the work area {}",
@@ -2419,7 +2668,13 @@ mod tests {
         // Every corner, edge and the centre keeps the window whole in the work
         // area.
         for corner in [
-            "top-left", "top-right", "bottom-right", "center", "left-center", "right-center", "top-center",
+            "top-left",
+            "top-right",
+            "bottom-right",
+            "center",
+            "left-center",
+            "right-center",
+            "top-center",
             "bottom-center",
         ] {
             let res = res_with("act.move", &[("corner", json!(corner))]);
@@ -2427,7 +2682,10 @@ mod tests {
                 Err(_) => continue,
                 Ok(got) => {
                     assert!(
-                        got.x0 >= work.x0 && got.y0 >= work.y0 && got.x1 <= work.x1 && got.y1 <= work.y1,
+                        got.x0 >= work.x0
+                            && got.y0 >= work.y0
+                            && got.x1 <= work.x1
+                            && got.y1 <= work.y1,
                         "corner {corner} put the window at {} outside the work area {}",
                         fmt_rect(got),
                         fmt_rect(work)
@@ -2473,15 +2731,38 @@ mod tests {
             work,
         )
         .expect("center");
-        assert!(abs64(got.w() - 400) <= 1 && abs64(got.h() - 300) <= 1, "centering changed the size: {}", fmt_rect(got));
-        let (wx, wy) = (work.x0 + (work.w() - 400) / 2, work.y0 + (work.h() - 300) / 2);
-        assert!(abs64(got.x0 - wx) <= 2 && abs64(got.y0 - wy) <= 2, "centered at {} want ({wx},{wy})", fmt_rect(got));
+        assert!(
+            abs64(got.w() - 400) <= 1 && abs64(got.h() - 300) <= 1,
+            "centering changed the size: {}",
+            fmt_rect(got)
+        );
+        let (wx, wy) = (
+            work.x0 + (work.w() - 400) / 2,
+            work.y0 + (work.h() - 300) / 2,
+        );
+        assert!(
+            abs64(got.x0 - wx) <= 2 && abs64(got.y0 - wy) <= 2,
+            "centered at {} want ({wx},{wy})",
+            fmt_rect(got)
+        );
         for corner in [
-            "top-left", "top-right", "bottom-left", "bottom-right", "center", "top-center", "bottom-center",
-            "left-center", "right-center",
+            "top-left",
+            "top-right",
+            "bottom-left",
+            "bottom-right",
+            "center",
+            "top-center",
+            "bottom-center",
+            "left-center",
+            "right-center",
         ] {
-            let got = place_target(&res_with("act.move", &[("corner", json!(corner))]), &Plan::default(), cur, work)
-                .expect(corner);
+            let got = place_target(
+                &res_with("act.move", &[("corner", json!(corner))]),
+                &Plan::default(),
+                cur,
+                work,
+            )
+            .expect(corner);
             assert!(
                 got.x0 >= work.x0 && got.y0 >= work.y0 && got.x1 <= work.x1 && got.y1 <= work.y1,
                 "{corner} placed the window at {} outside the work area {}",
@@ -2495,35 +2776,65 @@ mod tests {
             ..Default::default()
         };
         let got = place_target(
-            &res_with("act.resize", &[("width", json!(100)), ("height", json!(100))]),
+            &res_with(
+                "act.resize",
+                &[("width", json!(100)), ("height", json!(100))],
+            ),
             &plan_grab,
             cur,
             work,
         )
         .expect("resize");
-        assert!(got.w() == 100 && got.h() == 100, "resize target {}, want 100x100", fmt_rect(got));
+        assert!(
+            got.w() == 100 && got.h() == 100,
+            "resize target {}, want 100x100",
+            fmt_rect(got)
+        );
         // one-axis maximize: vertical keeps the width, horizontal keeps the height
-        let got = place_target(&res_with("act.maximize", &[("axis", json!("vertical"))]), &Plan::default(), cur, work)
-            .expect("vertical maximize");
+        let got = place_target(
+            &res_with("act.maximize", &[("axis", json!("vertical"))]),
+            &Plan::default(),
+            cur,
+            work,
+        )
+        .expect("vertical maximize");
         assert!(
             got.w() == 400 && got.h() == work.h() && got.y0 == work.y0,
             "vertical maximize target {}",
             fmt_rect(got)
         );
-        let got = place_target(&res_with("act.maximize", &[("axis", json!("horizontal"))]), &Plan::default(), cur, work)
-            .expect("horizontal maximize");
+        let got = place_target(
+            &res_with("act.maximize", &[("axis", json!("horizontal"))]),
+            &Plan::default(),
+            cur,
+            work,
+        )
+        .expect("horizontal maximize");
         assert!(
             got.h() == 300 && got.w() == work.w() && got.x0 == work.x0,
             "horizontal maximize target {}",
             fmt_rect(got)
         );
         // tiling: the two halves of the work area, not overlapping
-        let left = place_target(&res_with("act.tile", &[("side", json!("left"))]), &Plan::default(), cur, work)
-            .expect("tile left");
-        let right = place_target(&res_with("act.tile", &[("side", json!("right"))]), &Plan::default(), cur, work)
-            .expect("tile right");
+        let left = place_target(
+            &res_with("act.tile", &[("side", json!("left"))]),
+            &Plan::default(),
+            cur,
+            work,
+        )
+        .expect("tile left");
+        let right = place_target(
+            &res_with("act.tile", &[("side", json!("right"))]),
+            &Plan::default(),
+            cur,
+            work,
+        )
+        .expect("tile right");
         assert!(
-            left.x0 == work.x0 && right.x1 == work.x1 && left.x1 == right.x0 && left.w() == work.w() / 2,
+            left.x0 == work.x0
+                && right.x1 == work.x1
+                && left.x1 == right.x0
+                && left.w() == work.w() / 2,
             "tile halves {} / {} do not split the work area {}",
             fmt_rect(left),
             fmt_rect(right),
@@ -2538,18 +2849,35 @@ mod tests {
     #[test]
     fn column_rects_and_place_words() {
         let work = Rect::new(0, 27, 1920, 1080);
-        let (a, b, c) = (column_rect(work, 0, 3), column_rect(work, 1, 3), column_rect(work, 2, 3));
+        let (a, b, c) = (
+            column_rect(work, 0, 3),
+            column_rect(work, 1, 3),
+            column_rect(work, 2, 3),
+        );
         assert!(
-            a.w() == 640 && b.w() == 640 && c.w() == 640 && a.x0 == 0 && b.x0 == 640 && c.x0 == 1280,
+            a.w() == 640
+                && b.w() == 640
+                && c.w() == 640
+                && a.x0 == 0
+                && b.x0 == 640
+                && c.x0 == 1280,
             "columns = {} {} {}; want three 640-wide columns",
             fmt_rect(a),
             fmt_rect(b),
             fmt_rect(c)
         );
-        assert!(a.y0 == 27 && c.y1 == 1080, "columns must span the work area's height: {}", fmt_rect(a));
+        assert!(
+            a.y0 == 27 && c.y1 == 1080,
+            "columns must span the work area's height: {}",
+            fmt_rect(a)
+        );
         assert!(!a.overlaps(&b) && !b.overlaps(&c), "the columns overlap");
         assert_eq!(column_rect(work, 0, 1), work, "one column is the work area");
-        for (side, want) in [("left", "left half"), ("right", "right half"), ("column 2 of 3", "column 2 of 3")] {
+        for (side, want) in [
+            ("left", "left half"),
+            ("right", "right half"),
+            ("column 2 of 3", "column 2 of 3"),
+        ] {
             assert_eq!(place_word(side), want, "placeWord({side:?})");
         }
     }
@@ -2566,9 +2894,17 @@ mod tests {
             {"id":3,"title":"The FreeBSD Project - Chromium","class":"Chromium-browser","type":"normal","x":0,"y":27,"width":1920,"height":1053,"overrideRedirect":false}
         ]}"#;
         let rects = popup_menu_rects(snap, 1920, 1080);
-        assert_eq!(rects.len(), 1, "popup menus = {rects:?}, want the one menu popup");
+        assert_eq!(
+            rects.len(),
+            1,
+            "popup menus = {rects:?}, want the one menu popup"
+        );
         let got = rects[0];
-        assert!(got.w() == 179 && got.h() == 274, "popup rect = {} want 179x274", fmt_rect(got));
+        assert!(
+            got.w() == 179 && got.h() == 274,
+            "popup rect = {} want 179x274",
+            fmt_rect(got)
+        );
         assert!(popup_menu_rects(r#"{"windows":[]}"#, 1920, 1080).is_empty());
     }
 
@@ -2582,7 +2918,11 @@ mod tests {
         let obs = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
         obs.set_windows(r#"{"workArea":{"x":0,"y":40,"width":1920,"height":980},"windows":[]}"#);
         let work = desktop_work_area(&obs);
-        assert_eq!(work, Rect::new(0, 40, 1920, 1020), "the window manager's own work area");
+        assert_eq!(
+            work,
+            Rect::new(0, 40, 1920, 1020),
+            "the window manager's own work area"
+        );
         let cur = Rect::new(300, 300, 700, 600);
         let got = place_target(
             &res_with("act.move", &[("corner", json!("bottom-left"))]),
@@ -2613,18 +2953,31 @@ mod tests {
                 {"id":90000,"title":"panel","class":"panel","instance":"panel","type":"dock","x":0,"y":1032,"width":1920,"height":48}
             ]}"#,
         );
-        let mut panel = Evidence::new("desktop.panel", "pixel.panel", 0.9, Rect::new(0, 0, 1920, 27));
+        let mut panel = Evidence::new(
+            "desktop.panel",
+            "pixel.panel",
+            0.9,
+            Rect::new(0, 0, 1920, 27),
+        );
         panel.set_detail("static", true);
         obs.add(panel);
         let work = desktop_work_area(&obs);
         assert!(
-            work.x0 == 0 && (26..=27).contains(&work.y0) && work.x1 == 1920 && (1028..=1032).contains(&work.y1),
+            work.x0 == 0
+                && (26..=27).contains(&work.y0)
+                && work.x1 == 1920
+                && (1028..=1032).contains(&work.y1),
             "work area = {}, want the screen minus the 27px top panel and the 48px bottom taskbar",
             fmt_rect(work)
         );
         // A work area too small (panels everywhere) is the whole screen.
         let obs = Observation::new_with_pix(0, None, None, Vec::new(), 1920, 1080, false);
-        let mut big = Evidence::new("desktop.panel", "pixel.panel", 0.9, Rect::new(0, 0, 1920, 1080));
+        let mut big = Evidence::new(
+            "desktop.panel",
+            "pixel.panel",
+            0.9,
+            Rect::new(0, 0, 1920, 1080),
+        );
         big.set_detail("static", true);
         obs.add(big);
         assert_eq!(desktop_work_area(&obs), Rect::new(0, 0, 1920, 1080));
@@ -2639,11 +2992,23 @@ mod tests {
     #[test]
     fn placement_where_entropy_low_picks_free_right_side() {
         let text = "move the left calculator window to the right side, where entropy is low";
-        assert_eq!(clauses(text).len(), 1, "one clause with its placement condition");
+        assert_eq!(
+            clauses(text).len(),
+            1,
+            "one clause with its placement condition"
+        );
         let g = seed_graph();
         let res = resolve_local(&g, text).expect("resolves");
-        assert_eq!(res.params.get("free"), Some(&Value::Bool(true)), "free=true for the entropy-low condition");
-        assert_eq!(res.params.get("where").and_then(|v| v.as_str()), Some("left"), "where=left");
+        assert_eq!(
+            res.params.get("free"),
+            Some(&Value::Bool(true)),
+            "free=true for the entropy-low condition"
+        );
+        assert_eq!(
+            res.params.get("where").and_then(|v| v.as_str()),
+            Some("left"),
+            "where=left"
+        );
         assert!(
             res.action_id == "act.move"
                 && (res.act_on == "desktop.calculator" || res.concept_id == "desktop.calculator"),
@@ -2670,7 +3035,11 @@ mod tests {
             ]}"#,
         );
         let work = desktop_work_area(&obs);
-        let plan = Plan { goal: "act.move".into(), primitive: "act.drag".into(), ..Default::default() };
+        let plan = Plan {
+            goal: "act.move".into(),
+            primitive: "act.drag".into(),
+            ..Default::default()
+        };
         let cur = Rect::new(10, 85, 260, 385); // the left calculator, moved right
         let got = place_target_free(&res, &plan, cur, work, &obs, 2).expect("placeTargetFree");
         assert!(
@@ -2684,6 +3053,2420 @@ mod tests {
             "placed {} on top of the right calculator {} (entropy-low placement must pick the free part)",
             fmt_rect(got),
             fmt_rect(right)
+        );
+    }
+}
+
+#[cfg(test)]
+mod r3am_window_tests {
+    use super::*;
+    use crate::test_support::*;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    fn wd_win(id: u32, title: &str, class: &str, instance: &str, rect: Rect) -> WdWin {
+        WdWin {
+            id,
+            title: title.to_string(),
+            class: class.to_string(),
+            instance: instance.to_string(),
+            rect,
+            ..WdWin::default()
+        }
+    }
+
+    /// "tile it to the right" after "tile the terminal window to the left
+    /// half": the pronoun is the terminal (the previous request's subject),
+    /// not "the windows" — the terminal takes the right half, never two other
+    /// windows side by side.
+    ///
+    /// Go: `TestR3amFollowupPronounKeepsTheWindowForPlacement` (r3am_fixes_test.go).
+    #[test]
+    fn test_r3am_followup_pronoun_keeps_the_window_for_placement() {
+        let g = new_test_space().graph().clone();
+        let cases: &[(&str, &str, &str, &str, &str)] = &[
+            (
+                "tile it to the right",
+                "tile the terminal window to the left half",
+                "act.tile",
+                "desktop.terminal",
+                "right",
+            ),
+            (
+                "make it take the right half",
+                "make the terminal window take the left half of the screen",
+                "act.tile",
+                "desktop.terminal",
+                "right",
+            ),
+            (
+                "tile it to the left",
+                "open terminal",
+                "act.tile",
+                "desktop.terminal",
+                "left",
+            ),
+            (
+                "make it take the left half of the screen",
+                "open terminal",
+                "act.tile",
+                "desktop.terminal",
+                "left",
+            ),
+        ];
+        for (req, prev, action, concept, side) in cases {
+            let Some(eff) = complete_followup(&g, req, prev) else {
+                panic!("CompleteFollowup({req:?}, {prev:?}) not completed");
+            };
+            assert!(
+                !format!(" {} ", eff.to_lowercase()).contains(" it "),
+                "CompleteFollowup({req:?}, {prev:?}) = {eff:?}, the pronoun is still there"
+            );
+            assert!(
+                eff.to_lowercase().contains("terminal"),
+                "CompleteFollowup({req:?}, {prev:?}) = {eff:?}, want the terminal as the subject"
+            );
+            let res = resolve_local(&g, &eff);
+            let Some(res) = res else {
+                panic!("{eff:?} resolves to nil")
+            };
+            assert!(
+                res.action_id == *action && res.concept_id == *concept,
+                "{eff:?} resolves to {res:?}, want {action} on {concept}"
+            );
+            assert_eq!(param_str(&res, "side"), *side, "{eff:?} side, want {side}");
+        }
+        // A request that names its own window is not completed.
+        if let Some(eff) = complete_followup(
+            &g,
+            "tile firefox to the right",
+            "tile the terminal window to the left half",
+        ) {
+            panic!("tile firefox to the right was completed to {eff:?}");
+        }
+        // "move it back to workspace 1": the file manager is the thing moved,
+        // after the move or after a question about it.
+        for prev in [
+            "move the file manager to workspace 2",
+            "is the file manager on this workspace?",
+        ] {
+            match complete_followup(&g, "move it back to workspace 1", prev) {
+                Some(eff) if eff.contains("file manager") => {
+                    let res = resolve_local(&g, &eff);
+                    let Some(res) = res else {
+                        panic!("{eff:?} resolves to nil")
+                    };
+                    assert!(
+                        res.action_id == "act.switch-workspace"
+                            && res.act_on == "desktop.file-manager",
+                        "{eff:?} resolves to {res:?}, want switching workspaces with the file manager's window moved"
+                    );
+                }
+                other => panic!(
+                    "CompleteFollowup(move it back to workspace 1, {prev:?}) = {other:?}, want the file manager"
+                ),
+            }
+        }
+    }
+
+    /// "move the file manager to workspace 2": the workspace is the
+    /// destination, not a folder the file manager's move tries to put a file
+    /// into.
+    ///
+    /// Go: `TestR3amWorkspaceMoveResolvesToSwitchWorkspace` (r3am_fixes_test.go).
+    #[test]
+    fn test_r3am_workspace_move_resolves_to_switch_workspace() {
+        let s = new_test_space();
+        let g = s.graph();
+        for req in [
+            "move the file manager to workspace 2",
+            "send the calculator to workspace 2",
+        ] {
+            let res = resolve_local(g, req);
+            let Some(res) = res else {
+                panic!("{req:?} resolves to nil")
+            };
+            assert_eq!(
+                res.action_id, "act.switch-workspace",
+                "{req:?} resolves to {res:?}, want act.switch-workspace"
+            );
+        }
+        let res = resolve_local(g, "move the file manager to workspace 2").expect("resolves");
+        assert_eq!(
+            res.act_on, "desktop.file-manager",
+            "actOn = {:?}, want the file manager whose window moves",
+            res.act_on
+        );
+        // A file moved into a folder is still a file move.
+        match resolve_local(g, "move summary.txt to /root/archive/") {
+            Some(res) if res.action_id == "act.move" => {}
+            other => {
+                panic!("move summary.txt to /root/archive/ resolves to {other:?}, want act.move")
+            }
+        }
+    }
+
+    /// "move the calculator to the top right corner" with the file manager
+    /// open: a window move (the window manager places the frame at the
+    /// corner), never a file move.
+    ///
+    /// Go: `TestR3amMoveWindowCornerWithFileManagerOpen` (r3am_fixes_test.go).
+    #[test]
+    fn test_r3am_move_window_corner_with_file_manager_open() {
+        let s = new_test_space();
+        let home = TempDir::new("r3am-home");
+        s.memory().set_fact(
+            "fm.folder",
+            "folder",
+            json!(home.str()),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+        s.memory().set_fact(
+            "last.folder",
+            "folder",
+            json!(home.str()),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(wd_win(
+            11,
+            "root - Thunar",
+            "Thunar",
+            "Thunar",
+            Rect::new(100, 120, 750, 634),
+        ));
+        d.add(WdWin {
+            active: true,
+            ..wd_win(
+                12,
+                "galculator",
+                "Galculator",
+                "galculator",
+                Rect::new(789, 365, 1130, 742),
+            )
+        });
+        let (rep, _, _) = r3am_runner(&s, &d, "move the calculator to the top right corner");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
+        let calc = d.by_id(12).expect("calculator window");
+        assert!(
+            calc.rect.x1 >= 1920 - 40 && calc.rect.y0 <= 27 + 40,
+            "calculator is at {:?}, want the top right corner of the work area",
+            calc.rect
+        );
+        assert!(
+            calc.rect.w() == 341 && calc.rect.h() == 377,
+            "moving changed the size: {:?}",
+            calc.rect
+        );
+        assert!(
+            !rep.detail().to_lowercase().contains("not in"),
+            "detail = {:?}, a window move must not be a file move",
+            rep.detail()
+        );
+    }
+
+    /// "move the file manager to workspace 2" with the file manager open: its
+    /// window is moved to that workspace by the window manager and that
+    /// workspace is shown.
+    ///
+    /// Go: `TestR3amMoveFileManagerToWorkspace` (r3am_fixes_test.go).
+    #[test]
+    fn test_r3am_move_file_manager_to_workspace() {
+        let s = new_test_space();
+        let home = TempDir::new("r3am-home2");
+        s.memory().set_fact(
+            "fm.folder",
+            "folder",
+            json!(home.str()),
+            0.95,
+            "action",
+            Duration::from_secs(30 * 60),
+        );
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            active: true,
+            ..wd_win(
+                21,
+                "root - Thunar",
+                "Thunar",
+                "Thunar",
+                Rect::new(100, 120, 750, 634),
+            )
+        });
+        let (rep, act, _) = r3am_runner(&s, &d, "move the file manager to workspace 2");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
+        let fm = d.by_id(21).expect("file manager window");
+        assert_eq!(
+            fm.desktop,
+            1,
+            "the file manager window's desktop = {}, want 1 (workspace 2); commands={:?} detail={:?}",
+            fm.desktop,
+            act.commands(),
+            rep.detail()
+        );
+        assert_eq!(
+            d.cur_desktop(),
+            1,
+            "the current desktop = {}, want 1 (workspace 2)",
+            d.cur_desktop()
+        );
+        assert!(
+            rep.detail().contains("moved the window"),
+            "detail = {:?}, want it to say the window was moved",
+            rep.detail()
+        );
+    }
+
+    /// "move the file manager to workspace 1" while it sits on workspace 2:
+    /// its window is unmapped and absent from the on-screen snapshot, but the
+    /// window manager's client list still knows it.
+    ///
+    /// Go: `TestR3amMoveWindowBackFromAnotherWorkspace` (r3am_fixes_test.go).
+    #[test]
+    fn test_r3am_move_window_back_from_another_workspace() {
+        static DESKTOP: std::sync::OnceLock<Mutex<Option<Arc<WdDesktop>>>> =
+            std::sync::OnceLock::new();
+        fn wd_clients(_display: &str) -> Vec<X11DeskClient> {
+            let d = DESKTOP
+                .get()
+                .and_then(|m| m.lock().unwrap_or_else(|e| e.into_inner()).clone());
+            let Some(d) = d else { return Vec::new() };
+            d.ids()
+                .into_iter()
+                .filter_map(|id| d.by_id(id))
+                .map(|w| X11DeskClient {
+                    id: w.id,
+                    desktop: w.desktop,
+                    class: w.class,
+                    instance: w.instance,
+                    title: w.title,
+                })
+                .collect()
+        }
+        let s = new_test_space();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            desktop: 1,
+            ..wd_win(
+                71,
+                "root - Thunar",
+                "Thunar",
+                "Thunar",
+                Rect::new(0, 27, 960, 1053),
+            )
+        });
+        d.set_cur_desktop(0); // workspace 1 shown; the file manager is on workspace 2 (unmapped)
+        *DESKTOP
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(d.clone());
+        set_x11_window_desktops_fn(Some(wd_clients));
+        // The snapshot lists only what is on the current workspace (a window
+        // on another workspace is unmapped, as the X server reports it).
+        let on_current: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = {
+            let d = d.clone();
+            Arc::new(move |_ctx: &Ctx| {
+                let v: Value = serde_json::from_str(&d.windows_json()).unwrap_or(Value::Null);
+                let cur = d.cur_desktop();
+                let wins: Vec<Value> = v["windows"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|w| {
+                        let desk = w["desktop"].as_i64().unwrap_or(-2) as i32;
+                        !(desk >= 0 && desk != cur)
+                    })
+                    .collect();
+                Ok(
+                    json!({"desktop": v["desktop"], "desktops": v["desktops"], "windows": wins})
+                        .to_string(),
+                )
+            })
+        };
+        let run = |request: &str| -> (Arc<FakeReporter>, Arc<WdActuator>) {
+            let act = WdActuator::new(d.clone());
+            let rep = FakeReporter::new();
+            let cap: CaptureFn = {
+                let d = d.clone();
+                Arc::new(move |_ctx: &Ctx| Ok(d.screen()))
+            };
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "r3am-ws".to_string(),
+                request: request.to_string(),
+                reporter: Some(rep.clone()),
+                actuator: Some(act.clone()),
+                no_sentinel: true,
+                capture: Some(cap),
+                windows: Some(on_current.clone()),
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(2),
+                retry_delay: Duration::from_millis(1),
+                max_time: Duration::from_secs(60),
+                ..Default::default()
+            });
+            let _ = r.run(&Ctx::background());
+            (rep, act)
+        };
+        let (_rep, _act) = run("move it back to workspace 1");
+        // The named form names the file manager whose window is on workspace 2.
+        let (rep2, act2) = run("move the file manager to workspace 1");
+        set_x11_window_desktops_fn(None);
+        assert_eq!(
+            rep2.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep2.status(),
+            rep2.detail()
+        );
+        let fm = d.by_id(71).expect("file manager window");
+        assert_eq!(
+            fm.desktop,
+            0,
+            "the file manager window's desktop = {}, want 0 (workspace 1); commands={:?} detail={:?}",
+            fm.desktop,
+            act2.commands(),
+            rep2.detail()
+        );
+        assert!(
+            rep2.detail().contains("moved the window"),
+            "detail = {:?}, want the moved window named",
+            rep2.detail()
+        );
+    }
+
+    /// "close the window on the right" when every window is minimized (after
+    /// "show the desktop"): the rightmost window is the one closed, not the
+    /// first in the window manager's list.
+    ///
+    /// Go: `TestR3amCloseWindowOnTheRightAmongMinimized` (r3am_fixes_test.go).
+    #[test]
+    fn test_r3am_close_window_on_the_right_among_minimized() {
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            minimized: true,
+            ..wd_win(
+                31,
+                "Terminal - root@host: /app",
+                "Xfce4-terminal",
+                "xfce4-terminal",
+                Rect::new(947, 29, 1904, 1078),
+            )
+        });
+        d.add(WdWin {
+            minimized: true,
+            ..wd_win(
+                32,
+                "root - Thunar",
+                "Thunar",
+                "Thunar",
+                Rect::new(0, 27, 960, 1080),
+            )
+        });
+        d.add(WdWin {
+            minimized: true,
+            ..wd_win(
+                33,
+                "galculator",
+                "Galculator",
+                "galculator",
+                Rect::new(960, 27, 2070, 1080),
+            )
+        });
+        let s = new_test_space();
+        let (rep, act, _) = r3am_runner(&s, &d, "close the window on the right");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            d.by_id(33).is_none(),
+            "the window on the right (galculator) was not closed: {:?} commands={:?}",
+            rep.detail(),
+            act.commands()
+        );
+        assert!(
+            d.by_id(31).is_some() && d.by_id(32).is_some(),
+            "another window was closed in its place: {:?}",
+            rep.detail()
+        );
+    }
+
+    /// "is the terminal maximized?" is answered from the window manager's
+    /// state, never "Yes. The terminal is running, minimized". "which window
+    /// is active?" names the focused window, or says the desktop has focus.
+    ///
+    /// Go: `TestR3amWindowStateAndActiveQuestions` (r3am_fixes_test.go).
+    #[test]
+    fn test_r3am_window_state_and_active_questions() {
+        let term = |id: u32, rect: Rect| WdWin {
+            id,
+            title: "Terminal - root@host: /app".to_string(),
+            class: "Xfce4-terminal".to_string(),
+            instance: "xfce4-terminal".to_string(),
+            rect,
+            ..WdWin::default()
+        };
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            minimized: true,
+            ..term(41, Rect::new(0, 27, 827, 544))
+        });
+        let s = new_test_space();
+        let (rep, _, _) = r3am_runner(&s, &d, "is the terminal maximized?");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().starts_with("No.") && rep.detail().contains("not maximized"),
+            "detail = {:?}, want No: the minimized terminal is not maximized",
+            rep.detail()
+        );
+        assert!(
+            !(rep.detail().contains("Yes.") && rep.detail().contains("running")),
+            "detail = {:?}, still an existence answer",
+            rep.detail()
+        );
+
+        // Shown, not maximized: still No.
+        let d2 = WdDesktop::new();
+        d2.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d2.add(WdWin {
+            active: true,
+            ..term(42, Rect::new(0, 27, 827, 544))
+        });
+        let (rep, _, _) = r3am_runner(&new_test_space(), &d2, "is the terminal maximized?");
+        assert!(
+            rep.detail().starts_with("No."),
+            "detail = {:?}, want No for an 827x544 terminal",
+            rep.detail()
+        );
+
+        // Maximized: Yes.
+        let d3 = WdDesktop::new();
+        d3.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d3.add(WdWin {
+            maximized: true,
+            active: true,
+            ..term(43, Rect::new(0, 27, 1920, 1053))
+        });
+        let (rep, _, _) = r3am_runner(&new_test_space(), &d3, "is the terminal maximized?");
+        assert!(
+            rep.detail().starts_with("Yes.") && rep.detail().contains("maximized"),
+            "detail = {:?}, want Yes for a maximized terminal",
+            rep.detail()
+        );
+
+        // The active window, by name and title.
+        let (rep, _, _) = r3am_runner(&new_test_space(), &d2, "which window is active?");
+        assert!(
+            rep.detail().contains("terminal")
+                && rep.detail().contains("Terminal - root@host: /app"),
+            "detail = {:?}, want the active terminal window named",
+            rep.detail()
+        );
+
+        // Every window minimized: no window is active (the desktop has focus).
+        let (rep, _, _) = r3am_runner(&new_test_space(), &d, "which window is active?");
+        assert!(
+            rep.detail().contains("No window is active"),
+            "detail = {:?}, want no active window with every window minimized",
+            rep.detail()
+        );
+    }
+
+    /// "is the file manager on this workspace?" is answered from the window
+    /// manager's workspaces: No when the file manager sits on workspace 1
+    /// while workspace 2 is shown, Yes once it is there.
+    ///
+    /// Go: `TestR3amWorkspaceQuestion` (r3am_fixes_test.go).
+    #[test]
+    fn test_r3am_workspace_question() {
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            desktop: 0,
+            ..wd_win(
+                51,
+                "root - Thunar",
+                "Thunar",
+                "Thunar",
+                Rect::new(0, 27, 960, 1053),
+            )
+        });
+        d.set_cur_desktop(1); // workspace 2 shown; the file manager is on workspace 1
+        let (rep, _, _) = r3am_runner(
+            &new_test_space(),
+            &d,
+            "is the file manager on this workspace?",
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().starts_with("No.")
+                && rep.detail().contains("workspace 1")
+                && rep.detail().contains("workspace 2"),
+            "detail = {:?}, want No: on workspace 1 while workspace 2 is shown",
+            rep.detail()
+        );
+        assert!(
+            !rep.detail().to_lowercase().contains("not running"),
+            "detail = {:?}, a running window on another workspace is not 'not running'",
+            rep.detail()
+        );
+        // The same window on the shown workspace: Yes.
+        d.set_cur_desktop(0);
+        let (rep, _, _) = r3am_runner(
+            &new_test_space(),
+            &d,
+            "is the file manager on this workspace?",
+        );
+        assert!(
+            rep.detail().starts_with("Yes.") && rep.detail().contains("workspace 1"),
+            "detail = {:?}, want Yes on workspace 1",
+            rep.detail()
+        );
+    }
+}
+
+#[cfg(test)]
+mod r4h_window_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    fn wd_win(id: u32, title: &str, class: &str, instance: &str, rect: Rect) -> WdWin {
+        WdWin {
+            id,
+            title: title.to_string(),
+            class: class.to_string(),
+            instance: instance.to_string(),
+            rect,
+            ..WdWin::default()
+        }
+    }
+
+    /// "show the desktop" with every window minimized.
+    ///
+    /// Go: `TestR4hShowDesktopOnlyMinimizedWindows` (r4h_fixes_test.go).
+    #[test]
+    fn test_r4h_show_desktop_only_minimized_windows() {
+        let s = new_test_space();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            minimized: true,
+            ..wd_win(
+                41,
+                "root@host: ~",
+                "Xfce4-terminal",
+                "xfce4-terminal",
+                Rect::new(100, 120, 900, 620),
+            )
+        });
+        d.add(WdWin {
+            minimized: true,
+            ..wd_win(
+                42,
+                "root - Thunar",
+                "Thunar",
+                "Thunar",
+                Rect::new(300, 200, 1100, 700),
+            )
+        });
+        let (rep, _, _) = r3am_runner(&s, &d, "show the desktop");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            !rep.detail().contains("nothing was open"),
+            "detail = {:?}: the windows are minimized, not absent",
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("minimized"),
+            "detail = {:?}, want it to say the windows are minimized",
+            rep.detail()
+        );
+        for id in d.ids() {
+            let w = d.by_id(id).expect("window");
+            assert!(
+                w.minimized,
+                "window {:?} was restored: show the desktop must leave it minimized",
+                w.title
+            );
+        }
+    }
+
+    /// "snap it to the left" is a tile action, not the snap tool.
+    ///
+    /// Go: `TestR4hSnapToLeftResolvesToTile` (r4h_fixes_test.go).
+    #[test]
+    fn test_r4h_snap_to_left_resolves_to_tile() {
+        let s = new_test_space();
+        let g = s.graph();
+        for req in [
+            "snap it to the left",
+            "snap the window to the left",
+            "snap the terminal to the left",
+            "open a terminal and snap it to the left",
+            "snap the terminal to the left half",
+        ] {
+            let res = resolve_local(g, req);
+            let Some(res) = res else {
+                panic!("{req:?} resolved to nil")
+            };
+            assert_eq!(
+                res.action_id, "act.tile",
+                "{req:?} resolves to action {:?} ({}), want act.tile",
+                res.action_id, res.reason
+            );
+            assert!(
+                res.act_on != "tool.snap" && res.concept_id != "tool.snap",
+                "{req:?} resolves to the snap tool program: {res:?}"
+            );
+            assert!(
+                param_str(&res, "left") != "tool.snap",
+                "{req:?} tiles the snap tool on the left: {:?}",
+                res.params
+            );
+            assert_eq!(
+                param_str(&res, "side"),
+                "left",
+                "{req:?} side, want left (action {} on {} concept {} params {:?} reason {})",
+                res.action_id,
+                res.act_on,
+                res.concept_id,
+                res.params,
+                res.reason
+            );
+        }
+    }
+
+    /// "snap it to the left" with a terminal open: the terminal (the window
+    /// in front) takes the left half; the other window is left where it is.
+    ///
+    /// Go: `TestR4hSnapItToLeftTilesTheFrontWindow` (r4h_fixes_test.go).
+    #[test]
+    fn test_r4h_snap_it_to_left_tiles_the_front_window() {
+        let s = new_test_space();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(wd_win(
+            51,
+            "galculator",
+            "Galculator",
+            "galculator",
+            Rect::new(1000, 300, 1400, 700),
+        ));
+        d.add(WdWin {
+            active: true,
+            ..wd_win(
+                52,
+                "root@host: ~",
+                "Xfce4-terminal",
+                "xfce4-terminal",
+                Rect::new(200, 100, 900, 500),
+            )
+        });
+        let (rep, act, _) = r3am_runner(&s, &d, "snap it to the left");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({:?}), commands={:?}",
+            rep.status(),
+            rep.detail(),
+            act.commands()
+        );
+        let term = d.by_id(52).expect("terminal window");
+        assert!(
+            term.rect.x1 - term.rect.x0 >= 900 && term.rect.x0 <= 40,
+            "the terminal is at {:?}, want the left half of the screen (detail {:?})",
+            term.rect,
+            rep.detail()
+        );
+        let calc = d.by_id(51).expect("calculator window");
+        assert!(
+            calc.rect.x0 == 1000 && calc.rect.x1 == 1400,
+            "the calculator at {:?} was moved too; only the window in front takes the left half",
+            calc.rect
+        );
+    }
+
+    /// Moving a program to a workspace moves all its windows.
+    ///
+    /// Go: `TestR4hMoveWorkspaceMovesAllProgramWindows` (r4h_fixes_test.go).
+    #[test]
+    fn test_r4h_move_workspace_moves_all_program_windows() {
+        let s = new_test_space();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(wd_win(
+            61,
+            "root@host: ~",
+            "Xfce4-terminal",
+            "xfce4-terminal",
+            Rect::new(100, 120, 900, 620),
+        ));
+        d.add(WdWin {
+            active: true,
+            ..wd_win(
+                62,
+                "root@host: /tmp",
+                "Xfce4-terminal",
+                "xfce4-terminal",
+                Rect::new(200, 180, 1000, 680),
+            )
+        });
+        let (rep, act, _) = r3am_runner(&s, &d, "move the terminal to workspace 2");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({:?}), commands={:?}",
+            rep.status(),
+            rep.detail(),
+            act.commands()
+        );
+        let t1 = d.by_id(61).expect("term1");
+        let t2 = d.by_id(62).expect("term2");
+        assert!(
+            t1.desktop == 1 && t2.desktop == 1,
+            "terminal desktops = {}, {}, want both 1 (workspace 2); commands={:?} detail={:?}",
+            t1.desktop,
+            t2.desktop,
+            act.commands(),
+            rep.detail()
+        );
+    }
+}
+
+#[cfg(test)]
+mod windowgeom_suite_tests {
+    use super::*;
+    use crate::test_support::*;
+    use serde_json::json;
+
+    fn v_win(id: u32, title: &str, class: &str, instance: &str, rect: Rect) -> WdWin {
+        WdWin {
+            id,
+            title: title.to_string(),
+            class: class.to_string(),
+            instance: instance.to_string(),
+            rect,
+            ..WdWin::default()
+        }
+    }
+
+    fn res(action: &str, pairs: &[(&str, Value)]) -> Resolution {
+        let mut params: HashMap<String, Value> = HashMap::new();
+        for (k, v) in pairs {
+            params.insert((*k).to_string(), v.clone());
+        }
+        Resolution {
+            action_id: action.to_string(),
+            params,
+            ..Default::default()
+        }
+    }
+
+    /// The text of a JSON value the way Go's `fmt.Sprint` prints it (the
+    /// window-placement tests compare params that way: 100, "center", 0.5).
+    fn value_text(v: &Value) -> String {
+        match v {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => format!("{n}"),
+            Value::Bool(b) => b.to_string(),
+            Value::Null => "<nil>".to_string(),
+            other => other.to_string(),
+        }
+    }
+
+    /// Go: `TestWorkAreaExcludesPanels` (windowgeom_test.go).
+    #[test]
+    fn test_work_area_excludes_panels() {
+        init_test_scale();
+        let s = new_test_space();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]); // 48 px bottom taskbar
+        d.add(v_win(
+            1,
+            "Browser",
+            "firefox",
+            "Navigator",
+            Rect::new(200, 120, 1200, 800),
+        ));
+        let cap: CaptureFn = {
+            let d = d.clone();
+            Arc::new(move |_ctx: &Ctx| Ok(d.screen()))
+        };
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = {
+            let d = d.clone();
+            Arc::new(move |_ctx: &Ctx| Ok(d.windows_json()))
+        };
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "wa".to_string(),
+            request: "x".to_string(),
+            no_sentinel: true,
+            capture: Some(cap),
+            windows: Some(wins),
+            ..Default::default()
+        });
+        let obs = r.observe(&Ctx::background(), true).expect("observation");
+        let work = desktop_work_area(&obs);
+        assert!(
+            work.x0 == 0
+                && work.y0 >= 26
+                && work.y0 <= 27
+                && work.x1 == 1920
+                && work.y1 <= 1032
+                && work.y1 >= 1028,
+            "work area = {work:?}, want the screen minus the 27px top panel and the 48px bottom taskbar"
+        );
+    }
+
+    /// Go: `TestPlaceTargetCornerStaysInsideWorkArea` (windowgeom_test.go).
+    #[test]
+    fn test_place_target_corner_stays_inside_work_area() {
+        let work = Rect::new(0, 27, 1920, 1032);
+        let cur = Rect::new(700, 400, 1100, 700); // 400x300
+        let rv = res("act.move", &[("corner", json!("bottom-left"))]);
+        let got = place_target(&rv, &Plan::default(), cur, work).expect("placeTarget");
+        assert!(
+            got.w() == cur.w() && got.h() == cur.h(),
+            "move changed the size: {got:?}"
+        );
+        assert!(
+            got.x0 >= work.x0 && got.y0 >= work.y0 && got.x1 <= work.x1 && got.y1 <= work.y1,
+            "bottom-left window {got:?} is not whole inside the work area {work:?}"
+        );
+        assert!(
+            got.x0 <= work.x0 + 40 && got.y1 >= work.y1 - 40,
+            "bottom-left window {got:?} is not near the bottom-left of {work:?}"
+        );
+        // Every corner, edge and the centre keeps the window whole in the work area.
+        for corner in [
+            "top-left",
+            "top-right",
+            "bottom-right",
+            "center",
+            "left-center",
+            "right-center",
+            "top-center",
+            "bottom-center",
+        ] {
+            let rv = res("act.move", &[("corner", json!(corner))]);
+            match place_target(&rv, &Plan::default(), cur, work) {
+                Err(_) if true => continue,
+                Ok(got) => assert!(
+                    got.x0 >= work.x0
+                        && got.y0 >= work.y0
+                        && got.x1 <= work.x1
+                        && got.y1 <= work.y1,
+                    "corner {corner} put the window at {got:?}, outside the work area {work:?}"
+                ),
+                Err(e) => panic!("{corner}: {e}"),
+            }
+        }
+    }
+
+    /// Go: `TestPlaceTargetClampsOversizedWindow` (windowgeom_test.go).
+    #[test]
+    fn test_place_target_clamps_oversized_window() {
+        let work = Rect::new(0, 27, 1920, 1032);
+        let cur = Rect::new(100, 100, 1900, 1000); // 1800x900
+        let rv = res("act.move", &[("corner", json!("bottom-right"))]);
+        let got = place_target(&rv, &Plan::default(), cur, work).expect("placeTarget");
+        // the margin cannot push it past the work area: top-left clamped
+        assert!(
+            got.x1 <= work.x1 && got.y1 <= work.y1,
+            "window {got:?} overflows the work area {work:?}"
+        );
+    }
+
+    /// Go: `TestPlaceTargetCenterAndResize` (windowgeom_test.go).
+    #[test]
+    fn test_place_target_center_and_resize() {
+        let work = Rect::new(0, 27, 1920, 1032);
+        let cur = Rect::new(100, 100, 500, 400); // 400x300
+        let got = place_target(
+            &res("act.center", &[("where", json!("center"))]),
+            &Plan {
+                params: [("corner".to_string(), json!("center"))]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            },
+            cur,
+            work,
+        )
+        .expect("center");
+        assert!(
+            (got.w() - 400).abs() <= 1 && (got.h() - 300).abs() <= 1,
+            "centering changed the size: {got:?}"
+        );
+        let (wx, wy) = (
+            work.x0 + (work.w() - 400) / 2,
+            work.y0 + (work.h() - 300) / 2,
+        );
+        assert!(
+            (got.x0 - wx).abs() <= 2 && (got.y0 - wy).abs() <= 2,
+            "centered at {got:?}, want ({wx},{wy})"
+        );
+        for corner in [
+            "top-left",
+            "top-right",
+            "bottom-left",
+            "bottom-right",
+            "center",
+            "top-center",
+            "bottom-center",
+            "left-center",
+            "right-center",
+        ] {
+            let got = place_target(
+                &res("act.move", &[("corner", json!(corner))]),
+                &Plan::default(),
+                cur,
+                work,
+            )
+            .unwrap_or_else(|e| panic!("{corner}: {e}"));
+            assert!(
+                got.x0 >= work.x0 && got.y0 >= work.y0 && got.x1 <= work.x1 && got.y1 <= work.y1,
+                "{corner} placed the window at {got:?}, outside the work area {work:?}"
+            );
+        }
+        // resize to 100x100: the size asked, at the same place
+        let got = place_target(
+            &res(
+                "act.resize",
+                &[("width", json!(100)), ("height", json!(100))],
+            ),
+            &Plan {
+                params: [("grab".to_string(), json!("bottom-right"))]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            },
+            cur,
+            work,
+        )
+        .expect("resize");
+        assert!(
+            got.w() == 100 && got.h() == 100,
+            "resize target {got:?}, want 100x100"
+        );
+        // one-axis maximize: vertical keeps the width, horizontal keeps the height
+        let got = place_target(
+            &res("act.maximize", &[("axis", json!("vertical"))]),
+            &Plan::default(),
+            cur,
+            work,
+        )
+        .unwrap_or_default();
+        assert!(
+            got.w() == 400 && got.h() == work.h() && got.y0 == work.y0,
+            "vertical maximize target {got:?}, want width 400 and the work area's height at its top"
+        );
+        let got = place_target(
+            &res("act.maximize", &[("axis", json!("horizontal"))]),
+            &Plan::default(),
+            cur,
+            work,
+        )
+        .unwrap_or_default();
+        assert!(
+            got.h() == 300 && got.w() == work.w() && got.x0 == work.x0,
+            "horizontal maximize target {got:?}, want height 300 and the work area's width at its left"
+        );
+        // tiling: the two halves of the work area, not overlapping
+        let left = place_target(
+            &res("act.tile", &[("side", json!("left"))]),
+            &Plan::default(),
+            cur,
+            work,
+        )
+        .unwrap_or_default();
+        let right = place_target(
+            &res("act.tile", &[("side", json!("right"))]),
+            &Plan::default(),
+            cur,
+            work,
+        )
+        .unwrap_or_default();
+        assert!(
+            left.x0 == work.x0
+                && right.x1 == work.x1
+                && left.x1 == right.x0
+                && left.w() == work.w() / 2,
+            "tile halves {left:?} / {right:?} do not split the work area {work:?}"
+        );
+        assert!(
+            !left.overlaps(&right),
+            "tile halves overlap: {left:?} / {right:?}"
+        );
+    }
+
+    /// Go: `TestResolveWindowPlacementRequests` (windowgeom_test.go).
+    #[test]
+    fn test_resolve_window_placement_requests() {
+        let s = new_test_space();
+        let g = s.graph();
+        let cases: Vec<(&str, &str, &str, Vec<(&str, Value)>, bool)> = vec![
+            (
+                "center window",
+                "act.center",
+                C_WINDOW,
+                vec![("where", json!("center"))],
+                true,
+            ),
+            (
+                "move to the bottom left",
+                "act.move",
+                "display",
+                vec![("corner", json!("bottom-left"))],
+                false,
+            ),
+            (
+                "tile windows side by side",
+                "act.tile",
+                C_WINDOW,
+                vec![],
+                true,
+            ),
+            (
+                "place the two windows side by side",
+                "act.tile",
+                C_WINDOW,
+                vec![],
+                true,
+            ),
+            (
+                "move terminal to the left half and calculator to the right half",
+                "act.tile",
+                C_WINDOW,
+                vec![
+                    ("left", json!("desktop.terminal")),
+                    ("right", json!("app.calculator")),
+                ],
+                true,
+            ),
+            (
+                "put the calculator next to the terminal",
+                "act.tile",
+                "app.calculator",
+                vec![("next-to", json!("desktop.terminal"))],
+                true,
+            ),
+            (
+                "cover half of the calculator",
+                "act.cover",
+                "app.calculator",
+                vec![("fraction", json!(0.5))],
+                true,
+            ),
+            (
+                "using its window cover half of the calculator",
+                "act.cover",
+                "app.calculator",
+                vec![("fraction", json!(0.5))],
+                true,
+            ),
+            (
+                "put its window over the calculator",
+                "act.cover",
+                "app.calculator",
+                vec![],
+                true,
+            ),
+            (
+                "put the terminal window over the calculator",
+                "act.cover",
+                "app.calculator",
+                vec![("with", json!("desktop.terminal"))],
+                true,
+            ),
+            (
+                "resize window to 100 by 100 pixels",
+                "act.resize",
+                C_WINDOW,
+                vec![("width", json!(100)), ("height", json!(100))],
+                true,
+            ),
+            (
+                "maximize terminal window vertically",
+                "act.maximize",
+                "desktop.terminal",
+                vec![("axis", json!("vertical"))],
+                true,
+            ),
+            (
+                "maximize terminal window horizontally",
+                "act.maximize",
+                "desktop.terminal",
+                vec![("axis", json!("horizontal"))],
+                true,
+            ),
+            (
+                "maximize horizontally",
+                "act.maximize",
+                C_WINDOW,
+                vec![("axis", json!("horizontal"))],
+                true,
+            ),
+        ];
+        let mut errors: Vec<String> = Vec::new();
+        for (request, action, concept, params, check_plan) in &cases {
+            let Some(r) = resolve_local(g, request) else {
+                errors.push(format!("{request:?} -> nil"));
+                continue;
+            };
+            if r.action_id != *action {
+                errors.push(format!(
+                    "{request:?} -> action {}, want {action}",
+                    r.action_id
+                ));
+            }
+            if !concept.is_empty() && r.concept_id != *concept {
+                errors.push(format!(
+                    "{request:?} -> concept {}, want {concept}",
+                    r.concept_id
+                ));
+            }
+            for (k, want) in params {
+                let got = r.params.get(*k).cloned().unwrap_or(Value::Null);
+                if value_text(&got) != value_text(want) {
+                    errors.push(format!(
+                        "{request:?}: param {k} = {} want {}",
+                        value_text(&got),
+                        value_text(want)
+                    ));
+                }
+            }
+            if *check_plan && s.plans(&r.action_id, &r.act_on).is_empty() {
+                errors.push(format!(
+                    "{request:?}: no way ({} on {}) in the concept space",
+                    r.action_id, r.act_on
+                ));
+            }
+        }
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
+
+    /// Go: `TestCompleteItsWindowClause` (windowgeom_test.go).
+    #[test]
+    fn test_complete_its_window_clause() {
+        // "open terminal and using its window cover half of the calculator":
+        // the second clause's "its window" is the terminal of the first clause.
+        let got = replace_its_window("using its window cover half of the calculator", "terminal");
+        assert_eq!(
+            got, "using terminal window cover half of the calculator",
+            "clause = {got:?}"
+        );
+        let s = new_test_space();
+        let Some(res) = resolve_local(s.graph(), &got) else {
+            panic!("{got:?} did not resolve, want cover of the calculator");
+        };
+        assert!(
+            res.action_id == "act.cover" && res.concept_id == "app.calculator",
+            "resolved {res:?}, want cover of the calculator"
+        );
+        assert_eq!(
+            param_str(&res, "with"),
+            "desktop.terminal",
+            "cover source = {:?}, want the terminal",
+            res.params.get("with")
+        );
+    }
+
+    /// center window: a browser window not at the centre is moved to the
+    /// centre of the work area, whole on screen, through the window manager —
+    /// no window button is clicked.
+    ///
+    /// Go: `TestCenterWindowMovesToTheCentreOfTheWorkArea` (windowgeom_test.go).
+    #[test]
+    fn test_center_window_moves_to_the_centre_of_the_work_area() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            active: true,
+            ..v_win(
+                11,
+                "Mozilla Firefox",
+                "firefox",
+                "Navigator",
+                Rect::new(120, 140, 1120, 840),
+            )
+        });
+        let (rep, act, r) = run_wd(&d, "center window");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let work = Rect::new(0, 27, 1920, 1032);
+        let wr = d.by_id(11).expect("browser window").rect;
+        assert!(
+            (wr.x0 + wr.w() / 2 - (work.x0 + work.w() / 2)).abs() <= 24
+                && (wr.y0 + wr.h() / 2 - (work.y0 + work.h() / 2)).abs() <= 24,
+            "window at {wr:?} is not centred in the work area {work:?} (detail {:?})",
+            rep.detail()
+        );
+        assert!(
+            wr.x0 >= work.x0 && wr.y0 >= work.y0 && wr.x1 <= work.x1 && wr.y1 <= work.y1,
+            "centred window {wr:?} is not whole inside the work area {work:?}"
+        );
+        assert!(
+            act.clicks().is_empty(),
+            "centering clicked the screen ({:?}): it must move the window, never press a window button",
+            act.clicks()
+        );
+        let found = r
+            .episode()
+            .plans
+            .iter()
+            .any(|p| p.goal == "act.center" && p.primitive == "act.drag");
+        assert!(found, "no drag way for act.center: {:?}", r.episode().plans);
+    }
+
+    /// move to the bottom left: the window ends whole inside the work area,
+    /// above the bottom taskbar — not mostly off screen.
+    ///
+    /// Go: `TestMoveBottomLeftStaysInsideWorkArea` (windowgeom_test.go).
+    #[test]
+    fn test_move_bottom_left_stays_inside_work_area() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            active: true,
+            ..v_win(
+                21,
+                "calculator",
+                "Galculator",
+                "galculator",
+                Rect::new(700, 400, 1031, 743),
+            )
+        });
+        let (rep, _, r) = run_wd(&d, "move the calculator window to the bottom left");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let work = Rect::new(0, 27, 1920, 1032);
+        let wr = d.by_id(21).expect("calculator window").rect;
+        assert!(
+            wr.x0 >= work.x0 && wr.y0 >= work.y0 && wr.x1 <= work.x1 && wr.y1 <= work.y1,
+            "bottom-left window {wr:?} is not whole inside the work area {work:?} (detail {:?})",
+            rep.detail()
+        );
+        assert!(
+            wr.x0 <= work.x0 + 40 && wr.y1 >= work.y1 - 40,
+            "window {wr:?} is not near the bottom-left of {work:?}"
+        );
+        assert!(
+            wr.w() == 331 && wr.h() == 343,
+            "moving changed the size: {wr:?}"
+        );
+        for e in &r.episode().expectations {
+            assert_eq!(
+                e.status, "met",
+                "expectation {} is {}, want met",
+                e.concept_name, e.status
+            );
+        }
+    }
+
+    /// A maximized window moved to a corner is restored first (through the
+    /// window manager's state, never by clicking a button) and lands whole in
+    /// the work area.
+    ///
+    /// Go: `TestMoveMaximizedWindowRestoresThenPlaces` (windowgeom_test.go).
+    #[test]
+    fn test_move_maximized_window_restores_then_places() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            maximized: true,
+            saved: Rect::new(700, 400, 1031, 743),
+            active: true,
+            ..v_win(
+                31,
+                "calculator",
+                "Galculator",
+                "galculator",
+                Rect::new(0, 27, 1920, 1056),
+            )
+        });
+        let (rep, act, _) = run_wd(&d, "move the calculator to the bottom left");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let w = d.by_id(31).expect("calculator window");
+        assert!(!w.maximized, "the window is left maximized");
+        let work = Rect::new(0, 27, 1920, 1032);
+        assert!(
+            w.rect.x0 >= work.x0
+                && w.rect.y0 >= work.y0
+                && w.rect.x1 <= work.x1
+                && w.rect.y1 <= work.y1,
+            "window {:?} is not whole inside the work area {work:?}",
+            w.rect
+        );
+        assert!(
+            w.rect.w() == 331 && w.rect.h() == 343,
+            "window size {:?} is not the restored 331x343",
+            w.rect
+        );
+        assert!(
+            act.clicks().is_empty(),
+            "restoring clicked the screen ({:?}): a window button must not be pressed to un-maximize",
+            act.clicks()
+        );
+    }
+
+    /// resize window to 100 by 100 pixels on a maximized window: un-maximized
+    /// and resized to 100x100 (or the window manager's minimum, said
+    /// honestly), never left maximized.
+    ///
+    /// Go: `TestResizeWindowTo100x100OnMaximizedWindow` (windowgeom_test.go).
+    #[test]
+    fn test_resize_window_to100x100_on_maximized_window() {
+        init_test_scale();
+        // window can shrink to 100x100
+        {
+            let d = WdDesktop::new();
+            d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+            d.add(WdWin {
+                maximized: true,
+                saved: Rect::new(300, 200, 1000, 700),
+                active: true,
+                ..v_win(
+                    41,
+                    "Terminal - root@host: ~",
+                    "Xfce4-terminal",
+                    "xfce4-terminal",
+                    Rect::new(0, 27, 1920, 1056),
+                )
+            });
+            let (rep, _, _) = run_wd(&d, "resize window to 100 by 100 pixels");
+            assert_eq!(
+                rep.status(),
+                STATUS_COMPLETED,
+                "status = {:?} ({:?})",
+                rep.status(),
+                rep.detail()
+            );
+            let w = d.by_id(41).expect("terminal window");
+            assert!(!w.maximized, "the window is left maximized");
+            assert!(
+                (w.rect.w() - 100).abs() <= 16 && (w.rect.h() - 100).abs() <= 16,
+                "window is {}x{}, want about 100x100 (detail {:?})",
+                w.rect.w(),
+                w.rect.h(),
+                rep.detail()
+            );
+        }
+        // window manager minimum size is accepted and said
+        {
+            let d = WdDesktop::new();
+            d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+            d.add(WdWin {
+                maximized: true,
+                saved: Rect::new(300, 200, 1000, 700),
+                min_w: 341,
+                min_h: 377,
+                active: true,
+                ..v_win(
+                    42,
+                    "Terminal - root@host: ~",
+                    "Xfce4-terminal",
+                    "xfce4-terminal",
+                    Rect::new(0, 27, 1920, 1056),
+                )
+            });
+            let (rep, _, _) = run_wd(&d, "resize window to 100 by 100 pixels");
+            assert_eq!(
+                rep.status(),
+                STATUS_COMPLETED,
+                "status = {:?} ({:?})",
+                rep.status(),
+                rep.detail()
+            );
+            let w = d.by_id(42).expect("terminal window");
+            assert!(!w.maximized, "the window is left maximized");
+            assert!(
+                w.rect.w() == 341 && w.rect.h() == 377,
+                "window is {}x{}, want the window manager's minimum 341x377",
+                w.rect.w(),
+                w.rect.h()
+            );
+            assert!(
+                rep.detail().contains("341x377") && rep.detail().contains("minimum"),
+                "the minimum size was not reported honestly: {:?}",
+                rep.detail()
+            );
+        }
+    }
+
+    /// maximize vertically: the window takes the work area's height, keeps
+    /// its width, and is not maximized horizontally.
+    ///
+    /// Go: `TestMaximizeTerminalVertically` (windowgeom_test.go).
+    #[test]
+    fn test_maximize_terminal_vertically() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            active: true,
+            ..v_win(
+                51,
+                "Terminal - root@host: ~",
+                "Xfce4-terminal",
+                "xfce4-terminal",
+                Rect::new(200, 160, 900, 660),
+            )
+        });
+        let (rep, _, _) = run_wd(&d, "maximize terminal window vertically");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let work = Rect::new(0, 27, 1920, 1032);
+        let w = d.by_id(51).expect("terminal window");
+        assert!(
+            (w.rect.h() - work.h()).abs() <= 8 && w.rect.y0 == work.y0,
+            "window {:?} is not the work area's height {} from its top {}",
+            w.rect,
+            work.h(),
+            work.y0
+        );
+        assert!(
+            w.rect.w() == 700,
+            "vertical maximize changed the width: {:?} (was 700)",
+            w.rect.w()
+        );
+        assert!(
+            w.rect.x0 == 200,
+            "vertical maximize moved the window horizontally: x={} (was 200)",
+            w.rect.x0
+        );
+        assert!(
+            !(w.maximized || w.fullscreen),
+            "the window is left maximized"
+        );
+        assert!(
+            !(w.rect.x0 <= work.x0 && w.rect.x1 >= work.x1),
+            "vertical maximize made the window full width"
+        );
+    }
+
+    /// maximize horizontally: the window takes the work area's width, keeps
+    /// its height.
+    ///
+    /// Go: `TestMaximizeHorizontally` (windowgeom_test.go).
+    #[test]
+    fn test_maximize_horizontally() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            active: true,
+            ..v_win(
+                52,
+                "Terminal - root@host: ~",
+                "Xfce4-terminal",
+                "xfce4-terminal",
+                Rect::new(200, 160, 900, 660),
+            )
+        });
+        let (rep, _, _) = run_wd(&d, "maximize horizontally");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let work = Rect::new(0, 27, 1920, 1032);
+        let w = d.by_id(52).expect("terminal window");
+        assert!(
+            w.rect.w() == work.w() && w.rect.x0 == work.x0,
+            "window {:?} does not span the work area's width {}",
+            w.rect,
+            work.w()
+        );
+        assert!(
+            w.rect.h() == 500 && w.rect.y0 == 160,
+            "horizontal maximize changed the height/position: {:?} (was 500 at y=160)",
+            w.rect
+        );
+        assert!(!w.maximized, "the window is left maximized");
+    }
+
+    /// tile windows side by side: each window takes half the work-area width,
+    /// left and right, without overlap, verified from the window list.
+    ///
+    /// Go: `TestTileWindowsSideBySide` (windowgeom_test.go).
+    #[test]
+    fn test_tile_windows_side_by_side() {
+        init_test_scale();
+        for req in [
+            "tile windows side by side",
+            "place the two windows side by side",
+        ] {
+            let d = WdDesktop::new();
+            d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+            d.add(WdWin {
+                active: true,
+                ..v_win(
+                    61,
+                    "Terminal - root@host: ~",
+                    "Xfce4-terminal",
+                    "xfce4-terminal",
+                    Rect::new(100, 100, 900, 700),
+                )
+            });
+            d.add(v_win(
+                62,
+                "calculator",
+                "Galculator",
+                "galculator",
+                Rect::new(900, 300, 1250, 680),
+            ));
+            let (rep, _, _) = run_wd(&d, req);
+            assert_eq!(
+                rep.status(),
+                STATUS_COMPLETED,
+                "{req:?}: status = {:?} ({:?})",
+                rep.status(),
+                rep.detail()
+            );
+            let work = Rect::new(0, 27, 1920, 1032);
+            let ra = d.by_id(61).expect("terminal").rect;
+            let rb = d.by_id(62).expect("calculator").rect;
+            assert!(
+                !ra.overlaps(&rb),
+                "{req:?}: tiled windows still overlap: {ra:?} / {rb:?}"
+            );
+            for r in [ra, rb] {
+                assert!(
+                    r.x0 >= work.x0 && r.y0 >= work.y0 && r.x1 <= work.x1 && r.y1 <= work.y1,
+                    "{req:?}: tiled window {r:?} is not whole inside the work area {work:?}"
+                );
+                assert!(
+                    (r.w() - work.w() / 2).abs() <= 8,
+                    "{req:?}: tiled window width {} is not half the work area width {}",
+                    r.w(),
+                    work.w() / 2
+                );
+                assert!(
+                    (r.h() - work.h()).abs() <= 8,
+                    "{req:?}: tiled window height {} is not the work area height {}",
+                    r.h(),
+                    work.h()
+                );
+            }
+            let (lx, rx) = (work.x0, work.x0 + work.w() / 2);
+            let halves = (ra.x0 == lx && rb.x0 == rx) || (rb.x0 == lx && ra.x0 == rx);
+            assert!(
+                halves,
+                "{req:?}: tiled windows are not the left and right halves: {ra:?} / {rb:?}"
+            );
+        }
+    }
+
+    /// "move terminal to the left half and calculator to the right half": the
+    /// terminal takes the left half, the calculator the right half, and they
+    /// do not overlap.
+    ///
+    /// Go: `TestMoveTerminalLeftHalfCalculatorRightHalf` (windowgeom_test.go).
+    #[test]
+    fn test_move_terminal_left_half_calculator_right_half() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            active: true,
+            ..v_win(
+                71,
+                "Terminal - root@host: ~",
+                "Xfce4-terminal",
+                "xfce4-terminal",
+                Rect::new(100, 100, 900, 700),
+            )
+        });
+        d.add(v_win(
+            72,
+            "calculator",
+            "Galculator",
+            "galculator",
+            Rect::new(900, 300, 1250, 680),
+        ));
+        let (rep, _, _) = run_wd(
+            &d,
+            "move terminal to the left half and calculator to the right half",
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let work = Rect::new(0, 27, 1920, 1032);
+        let mid = work.x0 + work.w() / 2;
+        let term = d.by_id(71).expect("terminal").rect;
+        let calc = d.by_id(72).expect("calculator").rect;
+        assert!(
+            term.x0 == work.x0 && term.x1 == mid,
+            "terminal {term:?} is not the left half [{},{}]",
+            work.x0,
+            mid
+        );
+        let work_x1 = work.x1;
+        assert!(
+            calc.x0 == mid && calc.x1 == work_x1,
+            "calculator {calc:?} is not the right half [{mid},{work_x1}]"
+        );
+        assert!(
+            !term.overlaps(&calc),
+            "the two windows overlap: {term:?} / {calc:?}"
+        );
+    }
+
+    /// "put the calculator next to the terminal": the terminal keeps the left
+    /// half, the calculator is placed in the right half beside it.
+    ///
+    /// Go: `TestPutCalculatorNextToTerminal` (windowgeom_test.go).
+    #[test]
+    fn test_put_calculator_next_to_terminal() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            active: true,
+            ..v_win(
+                81,
+                "Terminal - root@host: ~",
+                "Xfce4-terminal",
+                "xfce4-terminal",
+                Rect::new(100, 100, 900, 700),
+            )
+        });
+        d.add(v_win(
+            82,
+            "calculator",
+            "Galculator",
+            "galculator",
+            Rect::new(900, 300, 1250, 680),
+        ));
+        let (rep, _, _) = run_wd(&d, "put the calculator next to the terminal");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let work = Rect::new(0, 27, 1920, 1032);
+        let term = d.by_id(81).expect("terminal").rect;
+        let calc = d.by_id(82).expect("calculator").rect;
+        assert!(
+            !term.overlaps(&calc),
+            "the windows overlap: {term:?} / {calc:?}"
+        );
+        assert!(
+            term.x0 == work.x0 && calc.x1 == work.x1,
+            "terminal {term:?} / calculator {calc:?} are not side by side across {work:?}"
+        );
+    }
+
+    /// "open terminal and using its window cover half of the calculator" —
+    /// the covering window (the newly opened terminal) is placed over half of
+    /// the calculator and the two overlap over about half of the calculator.
+    ///
+    /// Go: `TestCoverHalfOfTheCalculator` (windowgeom_test.go).
+    #[test]
+    fn test_cover_half_of_the_calculator() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            min_w: 200,
+            min_h: 150,
+            stack_rank: 2,
+            ..v_win(
+                91,
+                "calculator",
+                "Galculator",
+                "galculator",
+                Rect::new(700, 350, 1400, 950),
+            )
+        });
+        d.add(WdWin {
+            active: true,
+            stack_rank: 3,
+            ..v_win(
+                92,
+                "Terminal - root@host: ~",
+                "Xfce4-terminal",
+                "xfce4-terminal",
+                Rect::new(100, 100, 800, 500),
+            )
+        });
+        let s = new_test_space();
+        // the previous step ("open terminal") is what "its window" refers to
+        s.memory().set_fact(
+            "last.opened",
+            "desktop.terminal",
+            json!("terminal"),
+            0.95,
+            "action",
+            Duration::ZERO,
+        );
+        let act = WdActuator::new(d.clone());
+        let rep = FakeReporter::new();
+        let cap: CaptureFn = {
+            let d = d.clone();
+            Arc::new(move |_ctx: &Ctx| Ok(d.screen()))
+        };
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = {
+            let d = d.clone();
+            Arc::new(move |_ctx: &Ctx| Ok(d.windows_json()))
+        };
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "cover".to_string(),
+            request: "using its window cover half of the calculator".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(cap),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(120),
+            ..Default::default()
+        });
+        let _ = r.run(&Ctx::background());
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let calc = d.by_id(91).expect("calculator");
+        let term = d.by_id(92).expect("terminal");
+        let overlap = term.rect.intersection(&calc.rect).area();
+        let ratio = overlap as f64 / calc.rect.area() as f64;
+        assert!(
+            (0.35..=0.65).contains(&ratio),
+            "the window covers {:.0}% of the calculator, want about half (terminal {:?}, calculator {:?})",
+            ratio * 100.0,
+            term.rect,
+            calc.rect
+        );
+        assert!(
+            term.rect.w() <= calc.rect.w() / 2 + 40 || term.rect.h() <= calc.rect.h() / 2 + 40,
+            "the covering window {:?} was not resized to half the calculator {:?}",
+            term.rect,
+            calc.rect
+        );
+        assert!(
+            term.active,
+            "the covering window was not raised over the calculator"
+        );
+    }
+
+    /// "close all": an unfocused window whose header buttons are not drawn (a
+    /// theme that hides them when unfocused) and a window mostly off screen
+    /// (only its header visible) are both closed; the window manager's list
+    /// has no application window left.
+    ///
+    /// Go: `TestCloseAllClosesUnfocusedAndMostlyOffscreenWindows` (windowgeom_test.go).
+    #[test]
+    fn test_close_all_closes_unfocused_and_mostly_offscreen_windows() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        d.add(WdWin {
+            active: true,
+            ..v_win(
+                101,
+                "Terminal - root@host: ~",
+                "Xfce4-terminal",
+                "xfce4-terminal",
+                Rect::new(100, 100, 800, 600),
+            )
+        });
+        d.add(WdWin {
+            no_buttons: true,
+            ..v_win(
+                102,
+                "calculator",
+                "Galculator",
+                "galculator",
+                Rect::new(700, 300, 1031, 643),
+            )
+        });
+        // only its header (1056..1080) on screen
+        d.add(WdWin {
+            no_buttons: true,
+            ..v_win(
+                103,
+                "Downloads - Thunar",
+                "Thunar",
+                "thunar",
+                Rect::new(300, 1056, 900, 1356),
+            )
+        });
+        let (rep, _, _) = run_wd(&d, "close all");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        for id in [101u32, 102, 103] {
+            assert!(
+                d.by_id(id).is_none(),
+                "window {id} is still open: {:?} (detail {:?})",
+                d.titles(),
+                rep.detail()
+            );
+        }
+        let left = visible_app_windows_from_json(&d.windows_json()).len();
+        assert_eq!(
+            left, 0,
+            "{left} application window(s) remain in the window manager's list"
+        );
+    }
+
+    /// close all never reports success while an application window remains.
+    ///
+    /// Go: `TestCloseAllFailsWhenAWindowRemains` (windowgeom_test.go).
+    #[test]
+    fn test_close_all_fails_when_a_window_remains() {
+        init_test_scale();
+        let d = WdDesktop::new();
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+        // a normal window, but the fake Actuator fails every command
+        d.add(WdWin {
+            no_buttons: true,
+            ..v_win(
+                111,
+                "calculator",
+                "Galculator",
+                "galculator",
+                Rect::new(700, 300, 1031, 643),
+            )
+        });
+        let s = new_test_space();
+        let act = WdActuator::new(d.clone());
+        let failing = StuckActuator::new(act.clone());
+        let rep = FakeReporter::new();
+        let cap: CaptureFn = {
+            let d = d.clone();
+            Arc::new(move |_ctx: &Ctx| Ok(d.screen()))
+        };
+        let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = {
+            let d = d.clone();
+            Arc::new(move |_ctx: &Ctx| Ok(d.windows_json()))
+        };
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "close-fail".to_string(),
+            request: "close all".to_string(),
+            reporter: Some(rep.clone()),
+            actuator: Some(failing),
+            no_sentinel: true,
+            capture: Some(cap),
+            windows: Some(wins),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(4),
+            ..Default::default()
+        });
+        let _ = r.run(&Ctx::background());
+        assert_ne!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "close all reported completed while a window remained open: {:?}",
+            rep.detail()
+        );
+    }
+
+    /// "close all" after another task is about every window, never scoped to
+    /// the program the previous request named.
+    ///
+    /// Go: `TestWholeDesktopCloseIsNotScopedToThePreviousSubject` (windowgeom_test.go).
+    #[test]
+    fn test_whole_desktop_close_is_not_scoped_to_the_previous_subject() {
+        let s = new_test_space();
+        let g = s.graph();
+        for req in ["close all", "close all windows", "close everything"] {
+            if let Some(eff) = complete_followup(g, req, "open terminal") {
+                panic!("{req:?} was completed to {eff:?} (scoped to the previous subject)");
+            }
+            match resolve_local(g, req) {
+                Some(res)
+                    if (res.action_id == "act.close" || res.action_id == "act.close-all")
+                        && res.act_on == "display" => {}
+                other => panic!("{req:?} resolves to {other:?}, want closing the whole display"),
+            }
+        }
+        match complete_followup(g, "maximize", "open terminal") {
+            Some(eff) if eff.contains("terminal") => {}
+            other => panic!("maximize follow-up = {other:?}, want the terminal"),
+        }
+    }
+
+    /// The window manager's own work area (_NET_WORKAREA) is used when
+    /// published: it already has the desktop's panels/struts excluded.
+    ///
+    /// Go: `TestWorkAreaPrefersTheWindowManagersOwn` (windowgeom_test.go).
+    #[test]
+    fn test_work_area_prefers_the_window_managers_own() {
+        let s = new_test_space();
+        let d = WdDesktop::new();
+        let obs = s.new_observation(
+            Some(d.screen()),
+            r#"{"workArea":{"x":0,"y":40,"width":1920,"height":980},"windows":[]}"#,
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let work = desktop_work_area(&obs);
+        assert_eq!(
+            work,
+            Rect::new(0, 40, 1920, 1020),
+            "work area = {work:?}, want the window manager's own work area {{0 40 1920 1020}}"
+        );
+        let cur = Rect::new(300, 300, 700, 600);
+        let got = place_target(
+            &res("act.move", &[("corner", json!("bottom-left"))]),
+            &Plan::default(),
+            cur,
+            work,
+        )
+        .expect("placeTarget");
+        assert!(
+            got.y1 <= work.y1 && got.x0 >= work.x0 && got.y0 >= work.y0,
+            "window {got:?} placed outside the window manager's work area {work:?}"
+        );
+    }
+}
+
+/// Go: window_restore_test.go and window_stack_test.go.
+#[cfg(test)]
+mod restore_stack_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn dock(d: &Arc<WdDesktop>) {
+        d.set_docks(vec![Rect::new(0, 1032, 1920, 1080)]);
+    }
+
+    /// "unmaximize the window": the maximized window is restored through the
+    /// window manager by its id (Go: TestRestoreWindowUnmaximizesThroughTheWM).
+    #[test]
+    fn restore_window_unmaximizes_through_the_wm() {
+        let d = WdDesktop::new();
+        dock(&d);
+        let id = d.add(WdWin {
+            id: 61,
+            title: "Terminal - root@host: ~".into(),
+            class: "Xfce4-terminal".into(),
+            instance: "xfce4-terminal".into(),
+            rect: Rect::new(0, 27, 1920, 1056),
+            maximized: true,
+            saved: Rect::new(0, 27, 827, 544),
+            active: true,
+            ..Default::default()
+        });
+        let (rep, act, _r) = run_wd(&d, "unmaximize the window");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let w = d.by_id(id).expect("window");
+        assert!(
+            !w.maximized && !w.fullscreen,
+            "the window is still maximized"
+        );
+        assert_eq!(
+            w.rect,
+            Rect::new(0, 27, 827, 544),
+            "window rect, want its restored 827x517 at 0,27"
+        );
+        assert!(
+            act.clicks().is_empty(),
+            "restoring clicked the screen ({:?}): it is a window-manager state change",
+            act.clicks()
+        );
+        assert!(
+            rep.detail().to_lowercase().contains("no longer maximized"),
+            "detail = {:?}, want it to say the window is no longer maximized",
+            rep.detail()
+        );
+    }
+
+    /// "maximize the window" on a window that already fills the screen leaves
+    /// it alone (Go: TestMaximizeAlreadyMaximizedWindowIsNoOp).
+    #[test]
+    fn maximize_already_maximized_window_is_no_op() {
+        let d = WdDesktop::new();
+        dock(&d);
+        let id = d.add(WdWin {
+            id: 62,
+            title: "Terminal - root@host: ~".into(),
+            class: "Xfce4-terminal".into(),
+            instance: "xfce4-terminal".into(),
+            rect: Rect::new(0, 27, 1920, 1056),
+            maximized: true,
+            active: true,
+            ..Default::default()
+        });
+        let (rep, act, _r) = run_wd(&d, "maximize the window");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let w = d.by_id(id).expect("window");
+        assert!(
+            w.maximized,
+            "the maximized window was toggled back to {:?}",
+            w.rect
+        );
+        assert!(
+            act.clicks().is_empty(),
+            "a window already maximized was clicked ({:?})",
+            act.clicks()
+        );
+        assert!(
+            rep.detail().to_lowercase().contains("already maximized"),
+            "detail = {:?}, want it to say the window was already maximized",
+            rep.detail()
+        );
+    }
+
+    /// "maximize the window" on a small window: maximized through the window
+    /// manager by id (Go: TestMaximizeSmallWindowThroughTheWM).
+    #[test]
+    fn maximize_small_window_through_the_wm() {
+        let d = WdDesktop::new();
+        dock(&d);
+        let id = d.add(WdWin {
+            id: 63,
+            title: "Terminal - root@host: ~".into(),
+            class: "Xfce4-terminal".into(),
+            instance: "xfce4-terminal".into(),
+            rect: Rect::new(10, 85, 827, 568),
+            no_buttons: true,
+            active: true,
+            ..Default::default()
+        });
+        let (rep, _act, _r) = run_wd(&d, "maximize the window");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        let w = d.by_id(id).expect("window");
+        assert!(w.maximized, "the window was not maximized: {:?}", w.rect);
+        assert_eq!(
+            w.rect,
+            Rect::new(0, 27, 1920, 1053),
+            "window rect, want the work area (0,27) 1920x1026"
+        );
+    }
+
+    /// The "no longer maximized" expectation follows the window by its
+    /// window-manager id (Go: TestUnmaximizedExpectationCarriesTheWindowID).
+    #[test]
+    fn unmaximized_expectation_carries_the_window_id() {
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s),
+            request: "unmaximize the window".into(),
+            no_sentinel: true,
+            ..Default::default()
+        });
+        let w = X11Window {
+            id: 64,
+            title: "Terminal - root@host: ~".into(),
+            class: "Xfce4-terminal".into(),
+            instance: "xfce4-terminal".into(),
+            type_: "normal".into(),
+            x: 0,
+            y: 27,
+            width: 1920,
+            height: 1053,
+            active: true,
+            ..Default::default()
+        };
+        let inst = x11_instance(&w);
+        let res = Resolution {
+            concept_id: C_WINDOW.into(),
+            concept_name: "window".into(),
+            action_id: "act.restore".into(),
+            action_name: "restore".into(),
+            act_on: C_WINDOW.into(),
+            ..Default::default()
+        };
+        let plan = Plan {
+            goal: "act.restore".into(),
+            primitive: "act.click".into(),
+            target: "desktop.window-button.maximize".into(),
+            scope: C_WINDOW.into(),
+            ..Default::default()
+        };
+        let exps = r.expectations(&res, &plan, &inst);
+        let got = exps.iter().find(|e| e.relation == "unmaximized");
+        let Some(got) = got else {
+            panic!("no unmaximized expectation: {exps:?}");
+        };
+        assert_eq!(
+            got.window_id, 64,
+            "unmaximized expectation window id, want 64 (the restored window is smaller than the old rect)"
+        );
+    }
+
+    /// "close the left terminal window" when that window lies wholly under the
+    /// other one: it is closed through the window manager by its own id
+    /// (Go: TestCloseCoveredNamedWindowClosesItByWMID).
+    #[test]
+    fn close_covered_named_window_closes_it_by_wm_id() {
+        let d = WdDesktop::new();
+        dock(&d);
+        d.add(WdWin {
+            id: 71,
+            title: "Terminal - root@host: ~".into(),
+            class: "Xfce4-terminal".into(),
+            instance: "xfce4-terminal".into(),
+            rect: Rect::new(0, 27, 1920, 1053),
+            active: true,
+            ..Default::default()
+        });
+        d.add(WdWin {
+            id: 72,
+            title: "Terminal - root@host: ~".into(),
+            class: "Xfce4-terminal".into(),
+            instance: "xfce4-terminal".into(),
+            rect: Rect::new(16, 295, 843, 812),
+            ..Default::default()
+        });
+        let (rep, _act, _r) = run_wd(&d, "close the left terminal window");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            d.by_id(72).is_none(),
+            "the covered left terminal window was not closed"
+        );
+        assert!(
+            d.by_id(71).is_some(),
+            "the covering terminal window was closed instead: only the named window may be closed"
+        );
+    }
+
+    /// "close all windows except the terminal": the kept program's windows are
+    /// not counted as ones left to close (Go: TestCloseAllExceptKeepsTheNamedProgram).
+    #[test]
+    fn close_all_except_keeps_the_named_program() {
+        let d = WdDesktop::new();
+        dock(&d);
+        d.add(WdWin {
+            id: 81,
+            title: "Terminal - root@host: ~".into(),
+            class: "Xfce4-terminal".into(),
+            instance: "xfce4-terminal".into(),
+            rect: Rect::new(0, 27, 960, 1053),
+            active: true,
+            ..Default::default()
+        });
+        d.add(WdWin {
+            id: 82,
+            title: "root - Thunar".into(),
+            class: "Thunar".into(),
+            instance: "thunar".into(),
+            rect: Rect::new(960, 27, 1920, 1053),
+            ..Default::default()
+        });
+        let s = new_test_space();
+        let d_cap = d.clone();
+        let d_win = d.clone();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "except".into(),
+            request: "close all windows except the terminal".into(),
+            no_sentinel: true,
+            capture: Some(Arc::new(move |_ctx: &Ctx| Ok(d_cap.screen()))),
+            windows: Some(Arc::new(move |_ctx: &Ctx| Ok(d_win.windows_json()))),
+            ..Default::default()
+        });
+        let obs = r.observe(&Ctx::background(), true).expect("observation");
+        let res = Resolution {
+            concept_id: "desktop.terminal".into(),
+            concept_name: "terminal".into(),
+            action_id: "act.close-all".into(),
+            action_name: "close everything".into(),
+            act_on: "desktop.terminal".into(),
+            ..Default::default()
+        };
+        let n = r.remaining_windows_for(
+            &Ctx::background(),
+            &obs,
+            &res,
+            "",
+            "",
+            "act.close-all",
+            &["desktop.terminal"],
+        );
+        assert_eq!(
+            n, 1,
+            "windows left to close with the terminal kept, want 1 (the file manager only)"
+        );
+        let n =
+            r.remaining_windows_for(&Ctx::background(), &obs, &res, "", "", "act.close-all", &[]);
+        assert_eq!(n, 2, "windows left to close (plain close-all)");
+        assert!(says_except("close all windows except the terminal"));
+        assert!(!says_except("close all windows"));
+    }
+
+    /// Stacked windows that share the same rectangle (maximized windows): the
+    /// rectangle alone cannot say which window an instance is, so the layer
+    /// lookup must use the window manager's id (Go: TestStackedWindowsSameRectOwner).
+    #[test]
+    fn stacked_windows_same_rect_owner() {
+        let img = Frame::filled(800, 600, [0, 0, 0, 255]);
+        let bottom = X11Window {
+            id: 101,
+            title: "Bottom - app".into(),
+            class: "app".into(),
+            type_: "normal".into(),
+            x: 0,
+            y: 27,
+            width: 800,
+            height: 573,
+            stack_rank: 1,
+            desktop: -2,
+            ..Default::default()
+        };
+        let top = X11Window {
+            id: 102,
+            title: "Top - app".into(),
+            class: "app".into(),
+            type_: "normal".into(),
+            x: 0,
+            y: 27,
+            width: 800,
+            height: 573,
+            stack_rank: 2,
+            active: true,
+            desktop: -2,
+            ..Default::default()
+        };
+        let wins = serde_json::json!({"windows": [bottom.clone(), top.clone()], "desktop": 0, "desktops": 1}).to_string();
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &wins,
+            Point::new(10, 10),
+            true,
+            Duration::ZERO,
+        );
+        let lm = obs.layers();
+        assert!(
+            lm.find_window(102).is_some() && lm.find_window(101).is_some(),
+            "window layers missing"
+        );
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        let inst_top = x11_instance(&top);
+        let (_, why, ok) =
+            r.visible_target_point(&obs, &inst_top, None, None, inst_top.rect, 400, 300);
+        assert!(ok, "the top window has no visible point: {why}");
+        let inst_bottom = x11_instance(&bottom);
+        let (_, why, ok) =
+            r.visible_target_point(&obs, &inst_bottom, None, None, inst_bottom.rect, 400, 300);
+        assert!(
+            !ok,
+            "the covered bottom window must not be clickable through the top one ({why})"
         );
     }
 }

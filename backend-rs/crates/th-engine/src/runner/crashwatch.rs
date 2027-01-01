@@ -45,7 +45,11 @@ impl CrashWatch {
     fn new() -> CrashWatch {
         CrashWatch {
             cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            state: Mutex::new(WatchState { sample: Vec::new(), restored: 0, cooldown_until: None }),
+            state: Mutex::new(WatchState {
+                sample: Vec::new(),
+                restored: 0,
+                cooldown_until: None,
+            }),
         }
     }
 
@@ -56,7 +60,10 @@ impl CrashWatch {
 
     /// How many tabs the watcher restored.
     pub fn restored(&self) -> i32 {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).restored
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .restored
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, WatchState> {
@@ -84,7 +91,11 @@ impl CrashWatch {
         let mut st = self.state();
         let mut same = st.sample.len() == cur.len();
         if same {
-            let diff = cur.iter().zip(st.sample.iter()).filter(|(a, b)| dist(**a, **b) > 24).count();
+            let diff = cur
+                .iter()
+                .zip(st.sample.iter())
+                .filter(|(a, b)| dist(**a, **b) > 24)
+                .count();
             same = diff <= 2;
         }
         st.sample = cur;
@@ -96,7 +107,12 @@ impl Space {
     /// Starts the idle crash watcher (idempotent). `capture` and `windows`
     /// are the session's screen and its window list; `actuator` clicks the
     /// restore button (Go's `Space.StartCrashWatch`).
-    pub fn start_crash_watch(self: &Arc<Self>, capture: CaptureFn, windows: WindowsFn, actuator: Option<Arc<dyn Actuator>>) {
+    pub fn start_crash_watch(
+        self: &Arc<Self>,
+        capture: CaptureFn,
+        windows: WindowsFn,
+        actuator: Option<Arc<dyn Actuator>>,
+    ) {
         let Some(actuator) = actuator else {
             return;
         };
@@ -229,4 +245,108 @@ fn tick(
     st.cooldown_until = Some(Instant::now() + CRASH_WATCH_COOLDOWN);
     st.sample.clear();
     let _ = Utc::now();
+}
+
+/// Go: crash_test.go's TestCrashWatcherRestoresWhileIdle.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+
+    fn crash_page_screen() -> Option<Frame> {
+        let raw = crash_page_test_font()?;
+        let mut img = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_window(Rect::new(100, 100, 1100, 800))
+            .img;
+        draw_test_line(&mut img, &raw, 28, "Gah. Your tab just crashed.", 160, 300);
+        draw_test_line(&mut img, &raw, 18, "We can help!", 160, 380);
+        draw_test_line(
+            &mut img,
+            &raw,
+            18,
+            "Choose Restore This Tab to reload the page.",
+            160,
+            430,
+        );
+        draw_test_line(&mut img, &raw, 20, "Close Tab", 160, 520);
+        let _restore = draw_test_line(&mut img, &raw, 20, "Restore This Tab", 360, 520);
+        Some(img)
+    }
+
+    fn crashed_page_loaded() -> Option<Frame> {
+        let mut img = crash_page_screen()?;
+        fill(
+            &mut img,
+            Rect::new(140, 280, 900, 560),
+            [0x20, 0x80, 0xc0, 255],
+        );
+        Some(img)
+    }
+
+    /// While the engine is idle the crash watcher restores a crashed browser
+    /// tab by itself; a running task does its own restoring and the watcher
+    /// stays out of its way (Go: TestCrashWatcherRestoresWhileIdle).
+    #[test]
+    fn crash_watcher_restores_while_idle() {
+        let (Some(crash_img), Some(page_img)) = (crash_page_screen(), crashed_page_loaded()) else {
+            return;
+        };
+        let browser_windows = r#"{"windows":[{"id":7,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","type":"normal","x":100,"y":100,"width":1000,"height":700}]}"#;
+        let s = new_test_space();
+        assert!(
+            s.browser_window_open(browser_windows),
+            "a Firefox window must count as a browser window"
+        );
+        assert!(
+            !s.browser_window_open(
+                r#"{"windows":[{"id":9,"title":"Terminal - root@host: ~","class":"xfce4-terminal","type":"normal","width":700,"height":550}]}"#
+            ),
+            "a terminal window is not a browser window"
+        );
+        let fake = FakeActuator::new();
+        let src = FrameSource::new(vec![Arc::new(crash_img), Arc::new(page_img)]);
+        fake.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let act: Arc<dyn Actuator> = fake.clone();
+        let capture: crate::test_support::CaptureFn = frame_capture(&src);
+        let bw = browser_windows.to_string();
+        let windows: WindowsFn = Arc::new(move |_ctx: &Ctx| Ok(bw.clone()));
+        let w = Arc::new(CrashWatch::new());
+        let ctx = Ctx::background();
+        // A running task restores its own crash page: the idle watcher does
+        // nothing.
+        s.add_tasks_active(1);
+        tick(&w, &s, &capture, &windows, &act, &ctx);
+        s.add_tasks_active(-1);
+        let clicks = fake.clicks();
+        assert!(
+            clicks.is_empty(),
+            "the watcher must not act while a task runs: clicks = {clicks:?}"
+        );
+        // Idle: the crash page is seen and Restore This Tab is clicked.
+        tick(&w, &s, &capture, &windows, &act, &ctx);
+        let clicks = fake.clicks();
+        assert_eq!(
+            clicks.len(),
+            1,
+            "the idle watcher must restore the crashed tab: clicks = {clicks:?}"
+        );
+        // No second look while the page is loading.
+        {
+            let mut st = w.state();
+            st.cooldown_until = Some(Instant::now() + Duration::from_secs(60));
+        }
+        tick(&w, &s, &capture, &windows, &act, &ctx);
+        let clicks = fake.clicks();
+        assert_eq!(
+            clicks.len(),
+            1,
+            "the watcher must wait for the page after a restore: clicks = {clicks:?}"
+        );
+    }
 }

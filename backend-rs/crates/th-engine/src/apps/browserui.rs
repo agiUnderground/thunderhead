@@ -152,9 +152,7 @@ pub fn browser_chrome_rows(
     // The window's own icon at the left end of its title bar is a small
     // picture the text prober may read as a box: it is no tab label and no
     // left mate of the title.
-    let window_icon = |r: Rect| -> bool {
-        in_header(r) && r.x0 <= wr.x0 + 48 && r.w() <= 64
-    };
+    let window_icon = |r: Rect| -> bool { in_header(r) && r.x0 <= wr.x0 + 48 && r.w() <= 64 };
     // The window title: a line centered in the top of the window (the title
     // bar is about 28 px high; a tab label is left-aligned, not centered).
     // A browser that draws its own tab strip at the top of the window has a
@@ -481,7 +479,9 @@ impl Runner {
         let Some(obs) = self.action_observation() else {
             return (0, 0, false);
         };
-        let _ = self.s.ensure_evidence(ctx, &obs, "browser.tab-new-button", 0);
+        let _ = self
+            .s
+            .ensure_evidence(ctx, &obs, "browser.tab-new-button", 0);
         for e in obs.evidence("browser.tab-new-button") {
             let (cx, cy) = e.rect.center();
             if !wr.contains_point(cx, cy) {
@@ -511,8 +511,7 @@ pub fn browser_changed(obs: &Observation, ref_: Option<&Observation>, r: Rect) -
         return (false, String::new());
     }
     let r = r.clamp(obs.w, obs.h);
-    let chrome = Rect::new(r.x0, r.y0, r.x1, r.y0 + 100.min(50.max(r.h() / 6)))
-        .clamp(obs.w, obs.h);
+    let chrome = Rect::new(r.x0, r.y0, r.x1, r.y0 + 100.min(50.max(r.h() / 6))).clamp(obs.w, obs.h);
     let f = changed_fraction(obs, Some(ref_), chrome, 2);
     if f >= 0.02 {
         return (
@@ -574,7 +573,10 @@ pub(crate) fn read_window(
     let _ = s.ensure_evidence(ctx, px.obs(), "desktop.label", 0);
     let vocab = s.words();
     let read_text = |r: Rect| -> String {
-        read_line(px, r.pad(2), Some(&vocab)).text.trim().to_string()
+        read_line(px, r.pad(2), Some(&vocab))
+            .text
+            .trim()
+            .to_string()
     };
     let mut labels: Vec<Arc<Evidence>> = obs.evidence("desktop.label");
     let headers: Vec<Arc<Evidence>> = obs.evidence("desktop.window-header");
@@ -635,8 +637,7 @@ pub(crate) fn read_window(
                 let mut e = (**l).clone();
                 e.rect = r;
                 e.details.insert("text".to_string(), json!(txt));
-                e.details
-                    .insert("contentRect".to_string(), rect_details(r));
+                e.details.insert("contentRect".to_string(), rect_details(r));
                 labels[idx] = Arc::new(e);
                 continue;
             }
@@ -659,7 +660,8 @@ pub(crate) fn read_window(
                 ..Default::default()
             }));
         }
-        let (tb, tl, _, nm) = browser_chrome_rows(&labels, &headers, wr, Some(own), Some(&read_text));
+        let (tb, tl, _, nm) =
+            browser_chrome_rows(&labels, &headers, wr, Some(own), Some(&read_text));
         title_bottom = tb;
         tab_labels = tl;
         new_tab_mark = nm;
@@ -1133,11 +1135,7 @@ pub fn host_like(tok: &str) -> Option<String> {
             return None;
         }
         for r in p.chars() {
-            if !((r >= 'a' && r <= 'z')
-                || (r >= '0' && r <= '9')
-                || r == '-'
-                || r == '_')
-            {
+            if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
                 return None;
             }
         }
@@ -1158,15 +1156,79 @@ pub fn host_like(tok: &str) -> Option<String> {
 fn domain_file_ext(tld: &str) -> bool {
     matches!(
         tld,
-        "txt" | "md" | "json" | "xml" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "log"
-            | "html" | "htm" | "css" | "js" | "ts" | "jsx" | "tsx" | "go" | "py" | "rb" | "rs"
-            | "c" | "h" | "cpp" | "hpp" | "java" | "php" | "sh" | "bash" | "zsh"
-            | "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp" | "ico"
-            | "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp"
+        "txt"
+            | "md"
+            | "json"
+            | "xml"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "log"
+            | "html"
+            | "htm"
+            | "css"
+            | "js"
+            | "ts"
+            | "jsx"
+            | "tsx"
+            | "go"
+            | "py"
+            | "rb"
+            | "rs"
+            | "c"
+            | "h"
+            | "cpp"
+            | "hpp"
+            | "java"
+            | "php"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "svg"
+            | "webp"
+            | "bmp"
+            | "ico"
+            | "pdf"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "odt"
+            | "ods"
+            | "odp"
             | "csv"
-            | "zip" | "tar" | "gz" | "bz2" | "xz" | "7z" | "rar" | "iso" | "deb" | "rpm" | "apk"
-            | "dmg" | "exe" | "msi"
-            | "mp3" | "wav" | "ogg" | "flac" | "mp4" | "mkv" | "avi" | "mov" | "webm"
+            | "zip"
+            | "tar"
+            | "gz"
+            | "bz2"
+            | "xz"
+            | "7z"
+            | "rar"
+            | "iso"
+            | "deb"
+            | "rpm"
+            | "apk"
+            | "dmg"
+            | "exe"
+            | "msi"
+            | "mp3"
+            | "wav"
+            | "ogg"
+            | "flac"
+            | "mp4"
+            | "mkv"
+            | "avi"
+            | "mov"
+            | "webm"
     )
 }
 
@@ -1176,8 +1238,13 @@ fn domain_file_ext(tld: &str) -> bool {
 /// toolbar's paper already is the background).
 pub fn field_fill(px: &Pixels, r: Rect) -> Option<Rgb> {
     let inset = 2.max(r.h() / 6);
-    let inner = Rect::new(r.x0 + r.w() / 8, r.y0 + inset, r.x1 - r.w() / 8, r.y1 - inset)
-        .clamp(px.obs().w, px.obs().h);
+    let inner = Rect::new(
+        r.x0 + r.w() / 8,
+        r.y0 + inset,
+        r.x1 - r.w() / 8,
+        r.y1 - inset,
+    )
+    .clamp(px.obs().w, px.obs().h);
     if inner.w() < 4 || inner.h() < 4 {
         return None;
     }
@@ -1256,7 +1323,10 @@ pub fn read_address_bar_text(obs: &Observation, px: &Pixels, r: Rect, vocab: &Vo
                 return t;
             }
         }
-        read_line(px, ink.pad(2), Some(vocab)).text.trim().to_string()
+        read_line(px, ink.pad(2), Some(vocab))
+            .text
+            .trim()
+            .to_string()
     };
     let mut ink = ink_run(px, r, bg);
     // The label is an address field itself (a focused bar is a filled pill
@@ -1341,13 +1411,7 @@ pub fn text_quality(s: &str) -> i32 {
     for r in s.chars() {
         if is_ascii_letter(r) {
             n += 1;
-        } else if r == ' '
-            || r == '-'
-            || r == '.'
-            || r == ':'
-            || r == '/'
-            || is_ascii_digit(r)
-        {
+        } else if r == ' ' || r == '-' || r == '.' || r == ':' || r == '/' || is_ascii_digit(r) {
             // neutral
         } else {
             n -= 1;
@@ -1429,7 +1493,13 @@ pub fn band_labels_on_own_ground(px: &Pixels, band: Rect, depth: i32) -> Vec<Rec
             continue;
         }
         let mut k = j;
-        let mut s = (band.x0 + j as i32, band.x0 + j as i32, cols[j].1, cols[j].2, cols[j].0);
+        let mut s = (
+            band.x0 + j as i32,
+            band.x0 + j as i32,
+            cols[j].1,
+            cols[j].2,
+            cols[j].0,
+        );
         while k + 1 < cols.len() && cols[k + 1].0 >= 3 {
             k += 1;
             let c = cols[k];
@@ -1575,12 +1645,7 @@ pub fn spans_of_reading(rd: &Reading, scale: i32, off_x: i32, off_y: i32) -> Vec
                 off_y + (r.y1 + scale - 1) / scale,
             );
         } else {
-            r = Rect::new(
-                r.x0 + off_x,
-                r.y0 + off_y,
-                r.x1 + off_x,
-                r.y1 + off_y,
-            );
+            r = Rect::new(r.x0 + off_x, r.y0 + off_y, r.x1 + off_x, r.y1 + off_y);
         }
         out.push(TextSpan { rect: r, text: txt });
     }
@@ -1998,7 +2063,8 @@ pub fn row_has_link_ink(px: &Pixels, r: Rect, bg: Rgb) -> bool {
     let (r_avg, g_avg, b_avg) = (rs / n, gs / n, bs / n);
     // Blue/violet link ink, or the site's own accent colour (freebsd.org's
     // links are a saturated red): a row that carries either holds links.
-    if b_avg >= g_avg + 10 && (b_avg >= r_avg + 14 || (r_avg >= g_avg + 12 && b_avg >= r_avg - 12)) {
+    if b_avg >= g_avg + 10 && (b_avg >= r_avg + 14 || (r_avg >= g_avg + 12 && b_avg >= r_avg - 12))
+    {
         return true;
     }
     r_avg >= g_avg + 14 && r_avg >= b_avg + 14
@@ -2093,7 +2159,9 @@ impl Prober for PageTextProber {
             {
                 break; // the page is long: the top rows and the links are what is looked at
             }
-            read_band_rows(ctx, obs, px, page, *band, bg, false, &vocab, &mut bud, &mut out)?;
+            read_band_rows(
+                ctx, obs, px, page, *band, bg, false, &vocab, &mut bud, &mut out,
+            )?;
         }
         // The page's hero bands — a large coloured block (a hero banner: a big
         // coloured section with the page's heading, a paragraph and its
@@ -2285,10 +2353,7 @@ pub(crate) fn read_band_rows(
                 ("line".to_string(), json!(row_text)),
                 ("words".to_string(), json!(word_boxes.len())),
                 ("contentRect".to_string(), rect_details(row_rect)),
-                (
-                    "note".to_string(),
-                    json!("a row of text on the page"),
-                ),
+                ("note".to_string(), json!("a row of text on the page")),
             ]
             .into_iter()
             .collect(),
@@ -2431,16 +2496,7 @@ pub(crate) fn probe_hero(
             continue;
         }
         if read_band_rows(
-            ctx,
-            obs,
-            px,
-            page,
-            band,
-            hb.fill,
-            true,
-            vocab,
-            &mut bud,
-            out,
+            ctx, obs, px, page, band, hb.fill, true, vocab, &mut bud, out,
         )
         .is_err()
         {
@@ -3113,7 +3169,13 @@ pub fn button_ink_box(px: &Pixels, box_: Rect, fill: Rgb) -> Rect {
 /// that colour on its row, then its height at a column inside the run, then
 /// the run again at the top row (clear of the label's ink) and the height at
 /// its edge.
-pub fn grow_filled_box(px: &Pixels, area: Rect, x: i32, y: i32, same: &dyn Fn(Rgb) -> bool) -> Rect {
+pub fn grow_filled_box(
+    px: &Pixels,
+    area: Rect,
+    x: i32,
+    y: i32,
+    same: &dyn Fn(Rgb) -> bool,
+) -> Rect {
     const MAX_W: i32 = 520;
     const MAX_H: i32 = 140;
     let mut lx = x;
@@ -3863,7 +3925,10 @@ pub fn word_read_as(w: &str, hay: &str) -> bool {
         if hc.contains(w) {
             return true;
         }
-        if w.len() >= 4 && abs64(hc.len() as i32 - w.len() as i32) <= 1 && edit_distance(&hc, w) <= 1 {
+        if w.len() >= 4
+            && abs64(hc.len() as i32 - w.len() as i32) <= 1
+            && edit_distance(&hc, w) <= 1
+        {
             return true;
         }
     }
@@ -3890,7 +3955,9 @@ pub fn downloads_dir() -> String {
     if home.is_empty() {
         return String::new();
     }
-    let cfg = std::path::Path::new(&home).join(".config").join("user-dirs.dirs");
+    let cfg = std::path::Path::new(&home)
+        .join(".config")
+        .join("user-dirs.dirs");
     if let Ok(b) = std::fs::read_to_string(&cfg) {
         for line in b.split('\n') {
             let line = line.trim();
@@ -4339,7 +4406,11 @@ mod tests {
             ("", "example.com", false),
             ("notexample.com", "example.com", false),
         ] {
-            assert_eq!(site_shown_matches(shown, want), ok, "site_shown_matches({shown:?}, {want:?})");
+            assert_eq!(
+                site_shown_matches(shown, want),
+                ok,
+                "site_shown_matches({shown:?}, {want:?})"
+            );
         }
     }
 
@@ -4360,7 +4431,11 @@ mod tests {
             ("python.org", "python.org", true),
             ("example.org", "example.com", false),
         ] {
-            assert_eq!(site_shown_matches(shown, want), matched, "site_shown_matches({shown:?}, {want:?})");
+            assert_eq!(
+                site_shown_matches(shown, want),
+                matched,
+                "site_shown_matches({shown:?}, {want:?})"
+            );
         }
         // The address bar reads an IP host or a host:port as the site.
         for (text, want) in [
@@ -4386,7 +4461,11 @@ mod tests {
             ("notexample.com", "example.com", false),
             ("example.org", "example.com", false),
         ] {
-            assert_eq!(site_shown_matches(shown, want), ok, "site_shown_matches({shown:?}, {want:?})");
+            assert_eq!(
+                site_shown_matches(shown, want),
+                ok,
+                "site_shown_matches({shown:?}, {want:?})"
+            );
         }
     }
 
@@ -4400,15 +4479,25 @@ mod tests {
             ("open example.com in the browser", false),
             ("open a browser and go to example.com", false),
         ] {
-            assert_eq!(browser_new_tab_wanted(text), want, "browser_new_tab_wanted({text:?})");
+            assert_eq!(
+                browser_new_tab_wanted(text),
+                want,
+                "browser_new_tab_wanted({text:?})"
+            );
         }
     }
 
     #[test]
     fn host_in_reading_of_long_urls() {
         for (text, want) in [
-            ("53 duckduckgo.com@q=what+is+vlc&ia=web |- 1:7", "duckduckgo.com"),
-            ("!t;; duckduckgo.corn/i!q=wrhat+is+vlci&ia=wreb", "duckduckgo.corn"),
+            (
+                "53 duckduckgo.com@q=what+is+vlc&ia=web |- 1:7",
+                "duckduckgo.com",
+            ),
+            (
+                "!t;; duckduckgo.corn/i!q=wrhat+is+vlci&ia=wreb",
+                "duckduckgo.corn",
+            ),
             ("kemeI.org", "kemei.org"),
             ("v,ikipedia.org", "vikipedia.org"),
             ("https://www.videolan.org/vlc/", "www.videolan.org"),
@@ -4474,7 +4563,10 @@ mod tests {
     fn plan_key_sequence_reads_the_keys_parameter() {
         let mut params: HashMap<String, Value> = HashMap::new();
         params.insert("keys".to_string(), json!(["ctrl+t", "ctrl+l"]));
-        assert_eq!(plan_key_sequence(&params), vec!["ctrl+t".to_string(), "ctrl+l".to_string()]);
+        assert_eq!(
+            plan_key_sequence(&params),
+            vec!["ctrl+t".to_string(), "ctrl+l".to_string()]
+        );
         params.insert("keys".to_string(), json!(["ctrl+t", " ", 3]));
         assert_eq!(plan_key_sequence(&params), vec!["ctrl+t".to_string()]);
         params.clear();
@@ -4506,12 +4598,12 @@ mod browserchrome_tests {
         let labels = vec![
             label_ev(Rect::new(72, 41, 128, 53), "New Tab"),
             label_ev(Rect::new(228, 39, 398, 55), "x Example Domain"),
-            label_ev(Rect::new(800, 41, 920, 53), "Wikipedia"),     // near the centre: not a window title
-            label_ev(Rect::new(940, 43, 948, 51), "x"),              // the tab's close mark
-            label_ev(Rect::new(1000, 41, 1016, 55), "+"),            // the new-tab button
-            label_ev(Rect::new(1831, 39, 1907, 55), ""),             // the window's own buttons (right of +)
-            label_ev(Rect::new(16, 82, 252, 98), "wikipedia.org"),   // the address bar's text in the toolbar
-            label_ev(Rect::new(870, 168, 1051, 204), "WIKIPEDIA"),   // a page heading
+            label_ev(Rect::new(800, 41, 920, 53), "Wikipedia"), // near the centre: not a window title
+            label_ev(Rect::new(940, 43, 948, 51), "x"),         // the tab's close mark
+            label_ev(Rect::new(1000, 41, 1016, 55), "+"),       // the new-tab button
+            label_ev(Rect::new(1831, 39, 1907, 55), ""), // the window's own buttons (right of +)
+            label_ev(Rect::new(16, 82, 252, 98), "wikipedia.org"), // the address bar's text in the toolbar
+            label_ev(Rect::new(870, 168, 1051, 204), "WIKIPEDIA"), // a page heading
             label_ev(Rect::new(0, 33, 1920, 55), "4-% (;!) New Tab"), // another window's row merged across the screen
         ];
         let headers = vec![Arc::new(Evidence::new(
@@ -4535,7 +4627,11 @@ mod browserchrome_tests {
         };
         let (_, tabs, marks, new_tab) =
             browser_chrome_rows(&labels, &headers, wr, Some(&own), Some(&read_text));
-        assert!(!new_tab.is_empty() && new_tab.x0 >= 900, "the new-tab button was not read: {}", fmt_rect(new_tab));
+        assert!(
+            !new_tab.is_empty() && new_tab.x0 >= 900,
+            "the new-tab button was not read: {}",
+            fmt_rect(new_tab)
+        );
         assert_eq!(
             tabs.len(),
             3,
@@ -4543,8 +4639,16 @@ mod browserchrome_tests {
             tabs.len()
         );
         for tb in &tabs {
-            assert_ne!(tb.rect, Rect::new(16, 82, 252, 98), "the address bar's text was counted as a tab");
-            assert_ne!(tb.rect, Rect::new(870, 168, 1051, 204), "a page heading was counted as a tab");
+            assert_ne!(
+                tb.rect,
+                Rect::new(16, 82, 252, 98),
+                "the address bar's text was counted as a tab"
+            );
+            assert_ne!(
+                tb.rect,
+                Rect::new(870, 168, 1051, 204),
+                "a page heading was counted as a tab"
+            );
             assert!(
                 tb.rect.x0 < new_tab.x0,
                 "the window's controls ({}) lie right of the new-tab + ({})",
@@ -4552,7 +4656,10 @@ mod browserchrome_tests {
                 fmt_rect(new_tab)
             );
         }
-        assert!(!marks.is_empty(), "no small marks (a tab's close x, the new-tab +) were reported");
+        assert!(
+            !marks.is_empty(),
+            "no small marks (a tab's close x, the new-tab +) were reported"
+        );
     }
 
     /// A window with a title bar of its own (Firefox on a window manager): the
@@ -4570,7 +4677,8 @@ mod browserchrome_tests {
         ];
         let own = |r: Rect| -> bool { wr.contains_rect(&r) };
         let read_text = |_: Rect| -> String { String::new() };
-        let (title_bottom, tabs, _, _) = browser_chrome_rows(&labels, &[], wr, Some(&own), Some(&read_text));
+        let (title_bottom, tabs, _, _) =
+            browser_chrome_rows(&labels, &[], wr, Some(&own), Some(&read_text));
         assert!(
             (120..=130).contains(&title_bottom),
             "titleBottom = {title_bottom}, want the title bar's bottom (~125)"
@@ -4592,11 +4700,1664 @@ mod browserchrome_tests {
         ];
         let own = |r: Rect| -> bool { wr.contains_rect(&r) };
         let read_text = |_: Rect| -> String { String::new() };
-        let (title_bottom, tabs, _, _) = browser_chrome_rows(&labels, &[], wr, Some(&own), Some(&read_text));
-        assert_eq!(tabs.len(), 2, "tabs = {}, want 2 (no label is a window title here)", tabs.len());
+        let (title_bottom, tabs, _, _) =
+            browser_chrome_rows(&labels, &[], wr, Some(&own), Some(&read_text));
+        assert_eq!(
+            tabs.len(),
+            2,
+            "tabs = {}, want 2 (no label is a window title here)",
+            tabs.len()
+        );
         assert!(
             title_bottom <= wr.y0 + 30,
             "a title bar was invented (titleBottom={title_bottom}) from a tab label in the middle"
+        );
+    }
+}
+
+/// Go: `search_results_test.go` — picking the nth result in reading order,
+/// the page's links read below the plain-text header, the focused address
+/// pill, a program window on screen, the compound follow-up and the address
+/// field with a covered edge.
+#[cfg(test)]
+mod search_results_tests {
+    use super::*;
+    use crate::test_support::{draw_page_text, fill, new_synth_screen, new_test_space, probe};
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn browser_x11_json(id: u32, title: &str, class: &str, active: bool, w: Rect) -> String {
+        format!(
+            r#"{{"windows":[{{"id":{id},"title":{title:?},"class":{class:?},"instance":{class:?},"type":"normal","x":{},"y":{},"width":{},"height":{},"active":{active},"state":[]}}]}}"#,
+            w.x0,
+            w.y0,
+            w.w(),
+            w.h()
+        )
+    }
+
+    /// `pick_nth_instance` picks the nth result of the page's links: the
+    /// heading-sized titles in reading order (Go:
+    /// `TestPickNthInstanceReadingOrder`).
+    #[test]
+    fn pick_nth_instance_reading_order() {
+        let link = |x: i32, y: i32, line: &str, heading: bool| -> Arc<Instance> {
+            let ev = Evidence {
+                concept_id: "web.page.link".into(),
+                details: std::collections::HashMap::from([
+                    ("heading".to_string(), json!(heading)),
+                    ("line".to_string(), json!(line)),
+                ]),
+                ..Default::default()
+            };
+            Arc::new(Instance {
+                concept_id: "web.page.link".into(),
+                identified: true,
+                rect: Rect::new(x, y, x + 80, y + 16),
+                anchor: Some(Arc::new(ev)),
+                ..Default::default()
+            })
+        };
+        let cands = vec![
+            link(180, 190, "All Images Videos News", false), // the navigation row
+            link(900, 940, "VLC media player - Wikipedia", true), // the second result's title
+            link(170, 580, "VLC media player download", true), // the first result's title
+            link(570, 500, "Read more on Wikipedia", false), // a small sidebar link
+            link(280, 580, "VLC media player download", true), // another word of the first title
+        ];
+        let first = pick_nth_instance(&cands, 1).expect("first");
+        assert!(
+            first.rect.y0 == 580 && first.rect.x0 == 170,
+            "first = {:?}, want the first result's title at (170,580)",
+            first.rect
+        );
+        let second = pick_nth_instance(&cands, 2).expect("second");
+        assert_eq!(
+            second.rect.y0, 940,
+            "second = {:?}, want the second result's title",
+            second.rect
+        );
+        let last = pick_nth_instance(&cands, -1).expect("last");
+        assert_eq!(
+            last.rect.y0, 940,
+            "last = {:?}, want the second result's title",
+            last.rect
+        );
+        // No heading-sized link: the link rows in reading order.
+        let plain = vec![
+            link(300, 400, "about", false),
+            link(100, 200, "contact", false),
+        ];
+        let got = pick_nth_instance(&plain, 1).expect("first plain link");
+        assert_eq!(
+            got.rect.y0, 200,
+            "first plain link = {:?}, want the top one",
+            got.rect
+        );
+        assert!(
+            pick_nth_instance(&cands, 9).is_none(),
+            "nth past the end = {:?}, want none",
+            pick_nth_instance(&cands, 9).map(|i| i.rect)
+        );
+    }
+
+    /// A page whose top is rows of plain text (a search box, tabs, a banner)
+    /// and whose links (a result's title) lie below: the links are read beyond
+    /// the plain text budget and the title link is marked heading-sized (Go:
+    /// `TestPageLinksAreReadBelowThePlainTextHeader`).
+    #[test]
+    fn page_links_are_read_below_the_plain_text_header() {
+        let mut img = new_synth_screen(1920, 1080).img;
+        fill(
+            &mut img,
+            Rect::new(0, 100, 1920, 1080),
+            [255, 255, 255, 255],
+        );
+        // The header: more rows of plain text than the plain-row budget.
+        for i in 0..PAGE_ROW_BUDGET + 4 {
+            draw_page_text(
+                &mut img,
+                "search box tab banner",
+                11.0,
+                [32, 33, 36, 255],
+                170,
+                120 + i * 20,
+            );
+        }
+        // Far below it, a result's title written in the link colour.
+        let title_rect = draw_page_text(
+            &mut img,
+            "VLC media player",
+            24.0,
+            [26, 13, 171, 255],
+            170,
+            750,
+        );
+        // And a paragraph of body text below the title (not a link row).
+        for i in 0..3 {
+            draw_page_text(
+                &mut img,
+                "a paragraph of the page about the player",
+                12.0,
+                [60, 60, 60, 255],
+                170,
+                800 + i * 18,
+            );
+        }
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let page = Rect::new(0, 100, 1920, 1080);
+        let scope = Scope {
+            space: Some(s.clone()),
+            rect: page,
+            concept_id: "web.page.link".into(),
+            ..Default::default()
+        };
+        let evs = probe(&PageTextProber, &obs, scope);
+        let mut found = false;
+        for e in &evs {
+            if e.concept_id != "web.page.link" {
+                continue;
+            }
+            if e.detail_string("line").to_lowercase().contains("vlc") {
+                found = true;
+                assert!(
+                    e.detail_bool("heading"),
+                    "the title link {:?} is not heading-sized: {:?}",
+                    e.detail_string("word"),
+                    e.rect
+                );
+                assert!(
+                    abs64(e.rect.y0 - title_rect.y0) <= 12,
+                    "link at {:?}, want it at the title {:?}",
+                    e.rect,
+                    title_rect
+                );
+            }
+        }
+        assert!(
+            found,
+            "no link read from the result title below the header ({} evidence)",
+            evs.len()
+        );
+        // The paragraph below the title is not a link row.
+        for e in &evs {
+            if e.concept_id == "web.page.link" && e.rect.y0 > title_rect.y1 + 6 {
+                panic!(
+                    "a body-text row was read as a link: {:?} at {:?}",
+                    e.detail_string("word"),
+                    e.rect
+                );
+            }
+        }
+    }
+
+    /// A focused address bar is a filled pill of its own colour on the
+    /// toolbar: its URL is read from the pill's interior, so the site shown is
+    /// known while the bar has the focus (Go: `TestFocusedAddressPillReadsTheSite`).
+    #[test]
+    fn focused_address_pill_reads_the_site() {
+        let mut img = new_synth_screen(1920, 1080).img;
+        fill(&mut img, Rect::new(0, 0, 1920, 1080), [255, 255, 255, 255]);
+        fill(&mut img, Rect::new(0, 27, 1920, 61), [211, 227, 253, 255]); // the tab strip
+        draw_page_text(
+            &mut img,
+            "what is vlc at DuckDuckGo",
+            12.0,
+            [40, 40, 40, 255],
+            72,
+            39,
+        );
+        draw_page_text(&mut img, "New Tab", 12.0, [40, 40, 40, 255], 420, 39);
+        fill(
+            &mut img,
+            Rect::new(135, 73, 1821, 108),
+            [237, 242, 250, 255],
+        ); // the focused pill
+        draw_page_text(&mut img, "duckduckgo.com", 12.0, [32, 33, 36, 255], 170, 78);
+        let s = new_test_space();
+        let wr = Rect::new(0, 27, 1920, 1080);
+        let wj = browser_x11_json(
+            3,
+            "what is vlc at DuckDuckGo - Chromium",
+            "Chromium-browser",
+            true,
+            wr,
+        );
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &wj,
+            Point::new(960, 540),
+            true,
+            Duration::ZERO,
+        );
+        let ctx = Ctx::background();
+        s.ensure_evidence(&ctx, &obs, "web.site", 0)
+            .expect("ensure web.site");
+        let mut found = String::new();
+        for e in obs.evidence("web.site") {
+            if site_shown_matches(&e.detail_string("site"), "duckduckgo.com") {
+                found = e.detail_string("site");
+            }
+        }
+        assert!(
+            !found.is_empty(),
+            "site read from the focused address pill = {:?}, want duckduckgo.com",
+            obs.evidence("web.site")
+                .iter()
+                .map(|e| format!("{} ({})", e.detail_string("site"), e.detail_string("url")))
+                .collect::<Vec<_>>()
+        );
+        // The pill read on its own (the label a text prober gives for a focused
+        // bar is the whole pill): its own fill is the paper, not the toolbar's.
+        let px = Pixels::new(obs.clone(), "pixel.page-text");
+        let txt = read_address_bar_text(&obs, &px, Rect::new(135, 73, 1821, 108), &s.words());
+        let host = host_in_reading(&txt);
+        assert!(
+            site_shown_matches(&host, "duckduckgo.com"),
+            "read_address_bar_text(pill) = {txt:?} (host {host:?}), want duckduckgo.com"
+        );
+    }
+
+    /// A program is on screen when its window is: a word of its name read in a
+    /// web page's text is not the program (it is page content) (Go:
+    /// `TestProgramWindowOnScreen`).
+    #[test]
+    fn program_window_on_screen_reads_windows_not_page_text() {
+        let g = crate::seed_graph();
+        let wj = browser_x11_json(
+            5,
+            "what is vlc at DuckDuckGo - Chromium",
+            "Chromium-browser",
+            true,
+            Rect::new(0, 27, 1920, 1080),
+        );
+        let obs = Observation::new(1, None, None);
+        obs.set_windows(&wj);
+        assert!(
+            program_window_on_screen(&g, &obs, "app.chromium"),
+            "the Chromium window is not its program on screen"
+        );
+        assert!(
+            program_window_on_screen(&g, &obs, "desktop.web-browser"),
+            "the browser window is not a web browser on screen"
+        );
+        assert!(
+            !program_window_on_screen(&g, &obs, "app.vlc"),
+            "VLC reported on screen with no VLC window"
+        );
+        let empty = Observation::new(1, None, None);
+        empty.set_windows(r#"{"windows":[]}"#);
+        assert!(
+            !program_window_on_screen(&g, &empty, "app.vlc"),
+            "VLC reported on screen with no windows at all"
+        );
+    }
+
+    /// A compound follow-up that names its own subject ("search what is gimp,
+    /// open its official website" after another request) is self-contained:
+    /// its "its" is GIMP, not the subject of the previous request (Go:
+    /// `TestCompoundFollowupKeepsItsOwnSubject`).
+    #[test]
+    fn compound_followup_keeps_its_own_subject() {
+        let g = crate::seed_graph();
+        let prev = "search for linux kernel and open the official website";
+        if let Some(eff) =
+            complete_followup(&g, "search what is gimp, open its official website", prev)
+        {
+            panic!("compound follow-up completed as {eff:?}, want it kept as written");
+        }
+        // A bare follow-up still takes the previous request's subject.
+        let eff = complete_followup(&g, "go to its official website", "search what is vlc");
+        assert_eq!(
+            eff.as_deref(),
+            Some("go to VLC's official website"),
+            "follow-up = {eff:?}, want go to VLC's official website"
+        );
+    }
+
+    /// A bubble (Chromium's "Restore pages?") covering the right end of the
+    /// address bar's edge leaves the field's bottom edge shorter than its top:
+    /// the two edges are still one field (Go:
+    /// `TestBrowserAddressFieldWithACoveredEdge`).
+    #[test]
+    fn browser_address_field_with_a_covered_edge() {
+        let mut img = new_synth_screen(1920, 1080).img;
+        fill(&mut img, Rect::new(0, 27, 1920, 1080), [255, 255, 255, 255]);
+        fill(&mut img, Rect::new(0, 27, 1920, 61), [211, 227, 253, 255]);
+        fill(
+            &mut img,
+            Rect::new(135, 73, 1821, 107),
+            [237, 242, 250, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(1600, 100, 1915, 240),
+            [255, 255, 255, 255],
+        ); // the bubble
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let px = Pixels::new(obs.clone(), "debug");
+        let got = browser_address_field(&px, Rect::new(0, 27, 1920, 1080), 61);
+        assert!(
+            !got.is_empty(),
+            "the address field was not found with a bubble over one end of its edge"
+        );
+        assert!(
+            abs64(got.x0 - 135) <= 16
+                && abs64(got.x1 - 1821) <= 16
+                && abs64(got.y0 - 73) <= 6
+                && abs64(got.y1 - 107) <= 8,
+            "field = {got:?}, want about {{135 73 1821 107}}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod site_match_fix_tests {
+    use super::*;
+
+    /// Go `TestSiteShownMatchesSubdomainMisread` (r3ak): the site read off a
+    /// Firefox address bar when the browser shows a subdomain is still the
+    /// site asked for, even when the reader misreads a letter after the
+    /// subdomain label too.
+    #[test]
+    fn site_shown_matches_subdomain_misread() {
+        let cases: &[(&str, &str, bool)] = &[
+            ("warw.vikipedia.org", "wikipedia.org", true),
+            ("warw.videolan.org", "videolan.org", true),
+            ("w1arw.videolan.org", "videolan.org", true),
+            ("warw.freebsd.org", "freebsd.org", true),
+            ("warw.vikipedia.ofg", "wikipedia.org", true),
+            // a subdomain of another site is never the site
+            ("warw.videolan.org", "gimp.org", false),
+            ("docs.example.org", "example.com", false),
+            ("notexample.com", "example.com", false),
+            ("example.org", "example.com", false),
+            ("warw.vikipedia.com", "wikipedia.org", false),
+            ("", "wikipedia.org", false),
+        ];
+        for (shown, want, ok) in cases {
+            assert_eq!(
+                site_shown_matches(shown, want),
+                *ok,
+                "siteShownMatches({shown:?}, {want:?})"
+            );
+        }
+    }
+
+    /// Go `TestSiteShownMatchesReaderLosses` (webpage_test.go): the words the
+    /// letter reader gets wrong on a tiny address bar still name the site: a
+    /// dropped letter on a long host is a misread, another site is not.
+    #[test]
+    fn site_shown_matches_reader_losses() {
+        let cases: &[(&str, &str, bool)] = &[
+            ("fmebsd.org", "freebsd.org", true),
+            ("fmebsd.om", "freebsd.org", false),
+            ("freebsd.com", "freebsd.org", false),
+            ("example.org", "example.com", false),
+            ("notexample.com", "example.com", false),
+        ];
+        for (shown, want, ok) in cases {
+            assert_eq!(
+                site_shown_matches(shown, want),
+                *ok,
+                "siteShownMatches({shown:?}, {want:?})"
+            );
+        }
+    }
+
+    /// Go `TestSiteShownForgivesAGarbledTLD` (webpage_test.go): an address
+    /// bar read with one letter wrong in its TLD ("fmebsd.ofg") still names
+    /// the site when what was read is no TLD anyone uses; another site is not
+    /// matched.
+    #[test]
+    fn site_shown_forgives_a_garbled_tld() {
+        let cases: &[(&str, &str, bool)] = &[
+            ("fmebsd.ofg", "freebsd.org", true),
+            ("exampie.orh", "example.org", true),
+            ("example.com", "example.org", false),
+            ("exampie.ofg", "example.com", false),
+            ("gmail.ofg", "freebsd.org", false),
+        ];
+        for (shown, want, ok) in cases {
+            assert_eq!(
+                site_shown_matches(shown, want),
+                *ok,
+                "siteShownMatches({shown:?}, {want:?})"
+            );
+        }
+    }
+}
+
+/// Go: `r4g_fixes_test.go` — "open a new window" resolves to the browser's
+/// own new window (never the file manager), the follow-up never appends the
+/// file manager, a bare Enter after the address bar is already done, a
+/// download link selects the named link, and the versioned link pick.
+#[cfg(test)]
+mod r4g_fixes_tests {
+    use super::*;
+    use crate::test_support::new_test_space;
+    use serde_json::json;
+
+    fn r4g_browser_on_screen() -> ResolveContext {
+        ResolveContext {
+            on_screen: Some(Arc::new(|id: &str| {
+                matches!(
+                    id,
+                    "browser.tab"
+                        | "browser.tab-bar"
+                        | "browser.tab-new-button"
+                        | "desktop.web-browser"
+                        | "browser.window"
+                        | "web.page"
+                        | "web.site"
+                        | "browser.url-bar"
+                        | "browser.viewport"
+                )
+            })),
+            ..Default::default()
+        }
+    }
+
+    /// "open a new window" in the browser is the browser's own new window
+    /// (act.open-in-new-window), never the file manager (Thunar) (Go:
+    /// `TestR4gNewWindowResolvesToBrowser`).
+    #[test]
+    fn r4g_new_window_resolves_to_browser() {
+        let g = crate::seed_graph();
+        let with_thunar = ResolveContext {
+            on_screen: Some(Arc::new(|id: &str| {
+                matches!(
+                    id,
+                    "browser.tab"
+                        | "browser.tab-bar"
+                        | "desktop.web-browser"
+                        | "browser.window"
+                        | "web.page"
+                        | "web.site"
+                        | "desktop.file-manager"
+                        | "fm.window"
+                        | "desktop.window"
+                        | "window"
+                )
+            })),
+            ..Default::default()
+        };
+        let cases = [
+            ResolveContext::default(),
+            r4g_browser_on_screen(),
+            with_thunar,
+        ];
+        for rc in &cases {
+            for req in [
+                "open a new window",
+                "open new window",
+                "open a new window in the browser",
+            ] {
+                let res = resolve_local_ctx(&g, req, rc);
+                let Some(res) = res else {
+                    panic!("{req:?} -> nil, want act.open-in-new-window");
+                };
+                assert_eq!(
+                    res.action_id, "act.open-in-new-window",
+                    "{req:?} -> {res:?}, want act.open-in-new-window"
+                );
+                assert!(
+                    !g.is_a(&res.concept_id, "desktop.file-manager")
+                        && !g.is_a(&res.act_on, "desktop.file-manager"),
+                    "{req:?} -> target {} (the file manager), want the browser's window",
+                    res.concept_id
+                );
+            }
+        }
+    }
+
+    /// "open a new window" after the file manager was opened is still the
+    /// browser's new window: the follow-up never appends the previous subject
+    /// (Go: `TestR4gNewWindowIsNotTurnedIntoFileManagerFollowup`).
+    #[test]
+    fn r4g_new_window_is_not_turned_into_file_manager_followup() {
+        let g = crate::seed_graph();
+        for prev in [
+            "open file manager",
+            "show the Downloads folder",
+            "go to example.org",
+            "open a browser",
+        ] {
+            if let Some(eff) = complete_followup(&g, "open a new window", prev) {
+                panic!(
+                    "after {prev:?}: CompleteFollowup(\"open a new window\") = {eff:?} (ok), want the request unchanged"
+                );
+            }
+        }
+        if let Some(eff) = complete_followup(&g, "open a new tab", "open file manager") {
+            panic!("open a new tab after the file manager was rewritten as {eff:?}");
+        }
+    }
+
+    /// "type example.org in the address bar and press enter": the address-bar
+    /// way already pressed Enter; the trailing "press enter" clause is
+    /// reported done, never pressed again or reported broken (Go:
+    /// `TestR4gBareEnterAfterAddressBarIsDone`).
+    #[test]
+    fn r4g_bare_enter_after_address_bar_is_done() {
+        let g = crate::seed_graph();
+        for c in ["press enter", "hit enter", "then press enter"] {
+            assert!(
+                clause_is_bare_enter(&g, c),
+                "{c:?} is not read as a bare Enter press"
+            );
+        }
+        for c in ["press escape", "type example.org", "click the link hello"] {
+            assert!(
+                !clause_is_bare_enter(&g, c),
+                "{c:?} was read as a bare Enter press"
+            );
+        }
+        let site = Resolution {
+            action_id: "act.open".into(),
+            concept_id: "web.site".into(),
+            ..Default::default()
+        };
+        assert!(
+            step_submitted_with_enter(&g, Some(&site)),
+            "opening a site in the address bar did not press Enter"
+        );
+        for last in [
+            Some(Resolution {
+                action_id: "act.click".into(),
+                concept_id: "web.page.link".into(),
+                ..Default::default()
+            }),
+            Some(Resolution {
+                action_id: "act.open".into(),
+                concept_id: "desktop.file-manager".into(),
+                ..Default::default()
+            }),
+            Some(Resolution {
+                action_id: "act.key".into(),
+                concept_id: "display".into(),
+                ..Default::default()
+            }),
+            None,
+        ] {
+            assert!(
+                !step_submitted_with_enter(&g, last.as_ref()),
+                "{last:?} was taken as a step that already pressed Enter"
+            );
+        }
+        // Every clause of the compound request still resolves on its own.
+        let cl = clauses("type example.org in the address bar and press enter");
+        assert_eq!(cl.len(), 2, "clauses = {cl:?}, want 2");
+        let rc = r4g_browser_on_screen();
+        let res = resolve_local_ctx(&g, &cl[0], &rc);
+        match res {
+            Some(r) if r.concept_id == "web.site" && r.action_id == "act.open" => {}
+            other => panic!(
+                "clause {:?} -> {other:?}, want the site opened in the browser",
+                cl[0]
+            ),
+        }
+        assert!(
+            clause_is_bare_enter(&g, &cl[1]),
+            "clause {:?} is not a bare Enter press",
+            cl[1]
+        );
+    }
+
+    /// "download the link X" on a page is the page's link named X — whether
+    /// the site is known or not, whether X is written plain, quoted or after
+    /// "named", and whether X is a file name like "download-me.txt" or an
+    /// archive name carrying a program word ("tar") (Go:
+    /// `TestR4gDownloadLinkSelectsTheNamedLink`).
+    #[test]
+    fn r4g_download_link_selects_the_named_link() {
+        let g = crate::seed_graph();
+        let cases = [
+            (
+                "download the link hello-2.12.tar.gz",
+                "download hello 2 12 tar gz",
+                "act.download",
+                "ftp.gnu.org",
+            ),
+            (
+                "download the link hello-2.12.tar.gz",
+                "download hello 2 12 tar gz",
+                "act.download",
+                "",
+            ),
+            (
+                "download link hello-2.12.tar.gz",
+                "download hello 2 12 tar gz",
+                "act.download",
+                "",
+            ),
+            (
+                "download the link named hello-2.12.tar.gz",
+                "hello 2 12 tar gz",
+                "act.download",
+                "",
+            ),
+            (
+                "download the link 'hello-2.12.tar.gz'",
+                "hello 2 12 tar gz",
+                "act.download",
+                "",
+            ),
+            (
+                "download the link `hello-2.12.tar.gz`",
+                "download hello 2 12 tar gz",
+                "act.download",
+                "",
+            ),
+            (
+                "download the hello-2.12.tar.gz link",
+                "download hello 2 12 tar gz",
+                "act.download",
+                "ftp.gnu.org",
+            ),
+            (
+                "click the link hello-2.12.tar.gz",
+                "hello 2 12 tar gz",
+                "act.click",
+                "",
+            ),
+            (
+                "download the link hello-2.12",
+                "download hello 2 12",
+                "act.download",
+                "",
+            ),
+            (
+                "download the link download-me.txt",
+                "download me txt",
+                "act.download",
+                "ftp.gnu.org",
+            ),
+            (
+                "download the link download-me.txt",
+                "download me txt",
+                "act.download",
+                "",
+            ),
+        ];
+        for (req, sel, act, site) in cases {
+            let mut rc = r4g_browser_on_screen();
+            rc.site = site.to_string();
+            let Some(res) = resolve_local_ctx(&g, req, &rc) else {
+                panic!("[{site:?}] {req:?} -> nil");
+            };
+            assert_eq!(
+                res.action_id, act,
+                "[{site:?}] {req:?} -> action {}",
+                res.action_id
+            );
+            assert_eq!(
+                res.concept_id, "web.page.link",
+                "[{site:?}] {req:?} -> target {}, want the page link (not the connection/archive)",
+                res.concept_id
+            );
+            let got = res
+                .params
+                .get("select")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            assert_eq!(got, sel, "[{site:?}] {req:?} -> select {got:?}");
+        }
+        // "download the link" with no name at all is still the page's link
+        // when the page is shown.
+        let mut rc = r4g_browser_on_screen();
+        rc.site = "ftp.gnu.org".into();
+        let res = resolve_local_ctx(&g, "download the link", &rc);
+        match res {
+            Some(r) if r.concept_id == "web.page.link" && r.action_id == "act.download" => {}
+            other => panic!("download the link -> {other:?}, want act.download on the page link"),
+        }
+    }
+
+    /// The named link's text selects the right one on a listing: the
+    /// version's digits must match ("hello-2.12.tar.gz" is not
+    /// "hello-2.10.tar.gz"), and the pick is the phrase match, so a visible
+    /// other version never wins (Go: `TestR4gVersionedLinkPick`).
+    #[test]
+    fn r4g_versioned_link_pick() {
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        let target = Resolution {
+            concept_id: "web.page.link".into(),
+            act_on: "web.page.link".into(),
+            action_id: "act.download".into(),
+            params: std::collections::HashMap::from([(
+                "select".to_string(),
+                json!("hello 2 12 tar gz"),
+            )]),
+            ..Default::default()
+        };
+        let mut ep = Episode::default();
+        ep.target = Some(Box::new(target));
+        r.ep = Some(ep);
+        let link = |text: &str| -> Arc<Instance> {
+            let ev = Evidence {
+                details: std::collections::HashMap::from([
+                    ("text".to_string(), json!(text)),
+                    ("word".to_string(), json!(text)),
+                    ("line".to_string(), json!(text)),
+                    ("file".to_string(), json!(true)),
+                ]),
+                ..Default::default()
+            };
+            Arc::new(Instance {
+                concept_id: "web.page.link".into(),
+                identified: true,
+                anchor: Some(Arc::new(ev)),
+                ..Default::default()
+            })
+        };
+        let want = link("hello-2.12.tar.gz");
+        let other = link("hello-2.10.tar.gz");
+        // A selector that keeps the request's verb word ("download hello 2
+        // 12 tar gz") still finds its link by the phrase after the verb.
+        if let Some(t) = r.ep.as_mut().and_then(|e| e.target.as_mut()) {
+            t.params
+                .insert("select".to_string(), json!("download hello 2 12 tar gz"));
+        }
+        assert!(
+            r.phrase_match(&want) && !r.phrase_match(&other),
+            "verb-worded selector: phrase_match(want)={} phrase_match(other)={}",
+            r.phrase_match(&want),
+            r.phrase_match(&other)
+        );
+        if let Some(t) = r.ep.as_mut().and_then(|e| e.target.as_mut()) {
+            t.params
+                .insert("select".to_string(), json!("hello 2 12 tar gz"));
+        }
+        assert!(
+            r.phrase_match(&want),
+            "the named link hello-2.12.tar.gz is not a phrase match"
+        );
+        assert!(
+            !r.phrase_match(&other),
+            "hello-2.10.tar.gz was taken for the named hello-2.12.tar.gz"
+        );
+        let sw = r.instance_text_match(&want);
+        let so = r.instance_text_match(&other);
+        assert!(
+            sw > so,
+            "instanceTextMatch: named {sw}, other version {so} — the named link must win"
+        );
+        // A selector without a version still matches by its words.
+        if let Some(t) = r.ep.as_mut().and_then(|e| e.target.as_mut()) {
+            t.params.insert("select".to_string(), json!("hello tar gz"));
+        }
+        assert_ne!(
+            r.instance_text_match(&other),
+            0,
+            "hello-2.10.tar.gz does not match the words hello tar gz"
+        );
+        // A version the page does not have is an anchor: another version is
+        // not clicked in its place.
+        let fields: Vec<String> = "hello 2 12 tar gz"
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        assert!(
+            contains_page_anchor(&fields),
+            "a versioned selector is not recognized as anchored"
+        );
+    }
+}
+
+#[cfg(test)]
+mod r4a_browser_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// The resolution context of a browser page on screen at the given site
+    /// (Go: `r4aBrowserCtx`).
+    fn r4a_browser_ctx(site: &str) -> ResolveContext {
+        ResolveContext {
+            site: site.to_string(),
+            on_screen: Some(Arc::new(|id: &str| {
+                id == "desktop.web-browser"
+                    || id == "web.page"
+                    || id == "browser.viewport"
+                    || id == "browser.tab"
+            })),
+            ..Default::default()
+        }
+    }
+
+    fn details(pairs: &[(&str, Value)]) -> HashMap<String, Value> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect()
+    }
+
+    /// A page has its own Download button and Downloads link beside the
+    /// browser's own downloads button: what the request says is clicked on
+    /// the page is the page's element, and "download(s)" is its label —
+    /// act.click with the label as the selector, never the browser's download
+    /// action.
+    ///
+    /// Go: `TestR4aPageDownloadElementIsClicked` (r4a_fixes_test.go).
+    #[test]
+    fn test_r4a_page_download_element_is_clicked() {
+        let g = seed_graph();
+        let cases: &[(&str, &str, &str, &str, &str)] = &[
+            (
+                "python.org",
+                "click on downloads button",
+                "web.page.button",
+                "act.click",
+                "download",
+            ),
+            (
+                "python.org",
+                "click on the download button",
+                "web.page.button",
+                "act.click",
+                "download",
+            ),
+            (
+                "python.org",
+                "open the download page",
+                "web.page.link",
+                "act.click",
+                "download",
+            ),
+            (
+                "python.org",
+                "open download page",
+                "web.page.link",
+                "act.click",
+                "download",
+            ),
+            (
+                "python.org",
+                "open downloads",
+                "web.page.link",
+                "act.click",
+                "download",
+            ),
+            (
+                "python.org",
+                "open the docs page",
+                "web.page.link",
+                "act.click",
+                "doc",
+            ),
+            (
+                "download.freebsd.org",
+                "click on checksum link, sha512 one",
+                "web.page.link",
+                "act.click",
+                "checksum sha512",
+            ),
+            (
+                "download.freebsd.org",
+                "open download page",
+                "web.page.link",
+                "act.click",
+                "download",
+            ),
+            (
+                "kernel.org",
+                "download version 6.1.197",
+                "web.page.link",
+                "act.download",
+                "version 6 1 197",
+            ),
+            (
+                "kernel.org",
+                "download the link hello-2.12.1.tar.gz",
+                "web.page.link",
+                "act.download",
+                "download hello 2 12 1 tar gz",
+            ),
+            (
+                "python.org",
+                "click the sha512 link",
+                "web.page.link",
+                "act.click",
+                "sha512",
+            ),
+            (
+                "python.org",
+                "checksum sha512 link",
+                "web.page.link",
+                "act.click",
+                "checksum sha512",
+            ),
+        ];
+        let mut errors: Vec<String> = Vec::new();
+        for (site, text, concept, action, sel) in cases {
+            let ctx = r4a_browser_ctx(site);
+            let Some(res) = resolve_local_ctx(&g, text, &ctx) else {
+                errors.push(format!("{text:?} ({site}) resolved to nothing"));
+                continue;
+            };
+            if res.concept_id != *concept || res.action_id != *action {
+                errors.push(format!(
+                    "{text:?} -> {}/{}, want {concept}/{action}",
+                    res.concept_id, res.action_id
+                ));
+                continue;
+            }
+            let got = param_str(&res, "select");
+            if got != *sel {
+                errors.push(format!("{text:?} select = {got:?}, want {sel:?}"));
+            }
+        }
+        // The browser's own interface and other programs are not page elements.
+        for req in [
+            "click the address bar",
+            "click the browser's menu button",
+            "open terminal",
+        ] {
+            let ctx = r4a_browser_ctx("python.org");
+            if let Some(res) = resolve_local_ctx(&g, req, &ctx) {
+                if res.concept_id == "web.page.element" {
+                    errors.push(format!("{req:?} resolved to a page element ({res:?})"));
+                }
+            }
+        }
+        // A site address stays a site even with a browser page open.
+        let ctx = r4a_browser_ctx("example.com");
+        match resolve_local_ctx(&g, "open python.org", &ctx) {
+            Some(res) if res.concept_id == "web.site" => {}
+            other => errors.push(format!("open python.org -> {other:?}, want web.site")),
+        }
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
+
+    /// "click 'Dismiss for 7 days'" finds the banner button on the page quoted
+    /// or unquoted: the quoted phrase (or the words after the verb) is the
+    /// selector and the element is a page element whose own reading names it.
+    ///
+    /// Go: `TestR4aQuotedAndUnquotedBannerText` (r4a_fixes_test.go).
+    #[test]
+    fn test_r4a_quoted_and_unquoted_banner_text() {
+        let g = seed_graph();
+        for text in [
+            "click 'Dismiss for 7 days'",
+            r#"click "Dismiss for 7 days""#,
+            "click Dismiss for 7 days",
+        ] {
+            let ctx = r4a_browser_ctx("python.org");
+            let Some(res) = resolve_local_ctx(&g, text, &ctx) else {
+                panic!("{text:?} -> nil, want web.page.element/act.click");
+            };
+            assert!(
+                res.concept_id == "web.page.element" && res.action_id == "act.click",
+                "{text:?} -> {res:?}, want web.page.element/act.click"
+            );
+            let sel = param_str(&res, "select");
+            assert!(
+                sel.contains("dismiss") && sel.contains("7"),
+                "{text:?} select = {sel:?}, want the banner's words (dismiss … 7)"
+            );
+        }
+    }
+
+    /// The anchored match: a digit is read reliably where letters may be
+    /// misread, and the prompt's words keep their lengths on both sides of it.
+    ///
+    /// Go: `TestR4aAnchoredMatch` (r4a_fixes_test.go).
+    #[test]
+    fn test_r4a_anchored_match() {
+        let mine = |sel: &[&str], hay: &str| -> usize {
+            let sel: Vec<String> = sel.iter().map(|s| s.to_string()).collect();
+            let hw: Vec<String> = reader_norm(hay)
+                .split_whitespace()
+                .map(|s| s.to_string())
+                .collect();
+            anchored_tokens(&sel, &hw).len()
+        };
+        for (sel, hay, min) in [
+            (&["dismiss", "7", "days"][..], "Dismiss for 7 days", 3usize),
+            // the letter reader misread "Dismiss" (7 letters, same length): the
+            // anchor 7 and the word lengths (7, 3, 4) still find the row.
+            (&["dismiss", "7", "days"][..], "Dlsniss for 7 days", 3),
+            (
+                &["checksum", "sha512"][..],
+                "CHECKSUM.SHA512-FreeBSD-15.2-RELEASE-amd64",
+                2,
+            ),
+            (
+                &["checksum", "sha512"][..],
+                "CHECKSUM.SHA256-FreeBSD-15.2-RELEASE-amd64",
+                0,
+            ),
+            (&["version", "6", "1", "197"][..], "6.1.197", 1),
+            (&["version", "6", "1", "197"][..], "6.6.100", 0),
+        ] {
+            let got = mine(sel, hay);
+            assert!(
+                got >= min,
+                "anchoredTokens({sel:?}, {hay:?}) = {got}, want >= {min}"
+            );
+        }
+        // The anchored match never matches a row without the anchor: the sha256
+        // row (read right or with the document's font misreads) is not sha512.
+        for hay in [
+            "CHECKSUM.SHA256-FreeBSD-15.2-RELEASE-amd64",
+            "CwHECKsuM.sHm56-Freel] ]:wsD-15.2-RELEAsE-amd6/:",
+        ] {
+            let got = mine(&["checksum", "sha512"], hay);
+            assert_eq!(got, 0, "sha512 matched the sha256 row {hay:?}");
+        }
+        // The misread sha512 row ("SHA512" read as "sHm12") is still chosen: its
+        // digits 12 are the selector's 512 in order, and its word has its length.
+        let got = mine(
+            &["checksum", "sha512"],
+            "CwHECKsuM.sHm12-Freel] ]:wsD-15.2-RELEAsE-amd6/:",
+        );
+        assert!(got >= 1, "the misread sha512 row was not matched ({got})");
+    }
+
+    /// "add to favorite" is the browser's bookmark (Ctrl+D); "open devtools"
+    /// is the browser's developer tools (Ctrl+Shift+I). Both are the browser
+    /// open now, never the GNOME dash or a generic open.
+    ///
+    /// Go: `TestR4aBookmarkAndDevtools` (r4a_fixes_test.go).
+    #[test]
+    fn test_r4a_bookmark_and_devtools() {
+        let g = seed_graph();
+        let sp = new_test_space();
+        let ctx = r4a_browser_ctx("python.org");
+        for (text, act, prim, key) in [
+            ("add to favorite", "act.bookmark", "act.key", "ctrl+d"),
+            ("add to favourites", "act.bookmark", "act.key", "ctrl+d"),
+            ("bookmark this page", "act.bookmark", "act.key", "ctrl+d"),
+            ("open devtools", "act.devtools", "act.key", "ctrl+shift+i"),
+            (
+                "open developer tools",
+                "act.devtools",
+                "act.key",
+                "ctrl+shift+i",
+            ),
+        ] {
+            let Some(res) = resolve_local_ctx(&g, text, &ctx) else {
+                panic!("{text:?} resolved to nothing");
+            };
+            assert!(
+                res.action_id == act && res.concept_id == "desktop.web-browser",
+                "{text:?} -> {}/{}, want desktop.web-browser/{act}",
+                res.concept_id,
+                res.action_id
+            );
+            let plans = sp.plans(&res.action_id, &res.act_on);
+            assert!(
+                !plans.is_empty() && plans[0].primitive == prim,
+                "{text:?} plans = {plans:?}, want {prim}"
+            );
+            let got = plan_param(&plans[0], "key");
+            assert_eq!(got, key, "{text:?} plan key = {got:?}, want {key:?}");
+        }
+    }
+
+    /// A click on a page element that starts a download expects the file in
+    /// Downloads (and the page loading as the other outcome) — not a page
+    /// content change that never comes.
+    ///
+    /// Go: `TestR4aDownloadClickExpectation` (r4a_fixes_test.go).
+    #[test]
+    fn test_r4a_download_click_expectation() {
+        let s = new_test_space();
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        // A page Download button picked by its label.
+        let res = Resolution {
+            act_on: "web.page.button".to_string(),
+            concept_id: "web.page.button".to_string(),
+            action_id: "act.click".to_string(),
+            params: details(&[("select", json!("download"))]),
+            ..Default::default()
+        };
+        r.ep = Some(Episode {
+            target: Some(Box::new(res.clone())),
+            ..Default::default()
+        });
+        let inst = Arc::new(Instance {
+            concept_id: "web.page.button".to_string(),
+            anchor: Some(Arc::new(Evidence {
+                details: details(&[
+                    ("text", json!("Download")),
+                    ("word", json!("Download")),
+                    ("line", json!("Download")),
+                ]),
+                ..Default::default()
+            })),
+            ..Default::default()
+        });
+        assert!(
+            r.is_page_download(&res, Some(&inst)),
+            "click on the page's Download button is not recognized as a download"
+        );
+        let exps = r.expectations(
+            &res,
+            &Plan {
+                goal: "act.click".to_string(),
+                primitive: "act.click".to_string(),
+                ..Default::default()
+            },
+            &inst,
+        );
+        let has_downloaded = exps.iter().any(|e| e.relation == "downloaded");
+        let has_page = exps.iter().any(|e| e.relation == "content-changed");
+        assert!(
+            has_downloaded && has_page,
+            "download click expectations = {exps:?}, want the downloaded file (and the page load)"
+        );
+        // A file link (detail "file") on the page is a download too.
+        let res = Resolution {
+            act_on: "web.page.link".to_string(),
+            concept_id: "web.page.link".to_string(),
+            action_id: "act.click".to_string(),
+            params: details(&[("select", json!("hello"))]),
+            ..Default::default()
+        };
+        r.ep = Some(Episode {
+            target: Some(Box::new(res.clone())),
+            ..Default::default()
+        });
+        let file_inst = Instance {
+            concept_id: "web.page.link".to_string(),
+            anchor: Some(Arc::new(Evidence {
+                details: details(&[
+                    ("word", json!("hello-2.12.1.tar.gz")),
+                    ("file", json!(true)),
+                ]),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        assert!(
+            r.is_page_download(&res, Some(&file_inst)),
+            "click on a file link is not recognized as a download"
+        );
+        // A plain page link that changes the page is not a download.
+        let res = Resolution {
+            act_on: "web.page.link".to_string(),
+            concept_id: "web.page.link".to_string(),
+            action_id: "act.click".to_string(),
+            params: details(&[("select", json!("docs"))]),
+            ..Default::default()
+        };
+        r.ep = Some(Episode {
+            target: Some(Box::new(res.clone())),
+            ..Default::default()
+        });
+        let plain = Instance {
+            concept_id: "web.page.link".to_string(),
+            anchor: Some(Arc::new(Evidence {
+                details: details(&[("text", json!("Docs")), ("line", json!("Docs"))]),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        assert!(
+            !r.is_page_download(&res, Some(&plain)),
+            "a plain page link was taken for a download"
+        );
+    }
+
+    /// newDownloadSince reports a browser download the moment it starts under
+    /// its temporary name, as the finished file name.
+    ///
+    /// Go: `TestR4aNewDownloadDuringTransfer` (r4a_fixes_test.go).
+    #[test]
+    fn test_r4a_new_download_during_transfer() {
+        let dir = TempDir::new("r4a-dl");
+        let old_home = std::env::var_os("HOME");
+        // SAFETY: only this test sets HOME, and it restores it below.
+        unsafe { std::env::set_var("HOME", dir.str()) };
+        std::fs::create_dir_all(dir.join("Downloads")).expect("create Downloads");
+        std::fs::write(
+            dir.join("Downloads/hello-2.12.1.tar.gz.crdownload"),
+            vec![b'x'; 1024],
+        )
+        .expect("write .crdownload");
+        {
+            let mut w = DOWNLOAD_WATCH.lock().unwrap_or_else(|e| e.into_inner());
+            w.size.clear();
+            w.since.clear();
+        }
+        let (p, ok) = new_download_since(chrono::Utc::now() - chrono::Duration::seconds(5));
+        match old_home {
+            Some(v) => unsafe { std::env::set_var("HOME", v) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
+        assert!(
+            ok,
+            "a .crdownload file landing in Downloads was not reported"
+        );
+        let want = format!("{}/Downloads/hello-2.12.1.tar.gz", dir.str());
+        assert_eq!(p, want, "newDownloadSince = {p:?}, want {want:?}");
+    }
+}
+
+/// Go: `page_buttons_test.go` — a browser page on screen is the context of a
+/// request about the page's elements even when the site is not known; the
+/// named button is picked by its words, never the first one; and a described
+/// look takes the colour family before its flavours.
+#[cfg(test)]
+mod page_buttons_tests {
+    use super::*;
+    use crate::test_support::FrameSource;
+    use crate::test_support::{
+        FakeActuator, FakeReporter, draw_page_text, fill, frame_capture, new_synth_screen,
+        new_test_space, probe,
+    };
+    use std::time::Duration;
+
+    fn browser_x11_json(id: u32, title: &str, class: &str, active: bool, w: Rect) -> String {
+        format!(
+            r#"{{"windows":[{{"id":{id},"title":{title:?},"class":{class:?},"instance":{class:?},"type":"normal","x":{},"y":{},"width":{},"height":{},"active":{active},"state":[]}}]}}"#,
+            w.x0,
+            w.y0,
+            w.w(),
+            w.h()
+        )
+    }
+
+    /// Draws a browser window with a tab strip of real-text tab labels and an
+    /// address bar (Go: `paintBrowserScreen`).
+    fn paint_browser_screen(tabs: &[&str], title: &str, url: &str) -> Frame {
+        let mut img = new_synth_screen(1920, 1080).img;
+        let win = Rect::new(200, 100, 1700, 900);
+        fill(&mut img, win, [0xf2, 0xf2, 0xf2, 255]);
+        fill(
+            &mut img,
+            Rect::new(win.x0, win.y0, win.x1, win.y0 + 28),
+            [0xc8, 0xc8, 0xc8, 255],
+        );
+        let _ = draw_page_text(
+            &mut img,
+            title,
+            16.0,
+            [20, 20, 20, 255],
+            win.x0 + win.w() / 2 - 60,
+            win.y0 + 5,
+        );
+        let mut x = win.x0 + 24;
+        for name in tabs {
+            let r = draw_page_text(&mut img, name, 16.0, [20, 20, 20, 255], x, win.y0 + 36);
+            x = r.x1 + 70;
+            let _ = draw_page_text(&mut img, "x", 12.0, [20, 20, 20, 255], x, win.y0 + 40);
+            x += 90;
+        }
+        let _ = draw_page_text(
+            &mut img,
+            url,
+            14.0,
+            [20, 20, 20, 255],
+            win.x0 + 400,
+            win.y0 + 72,
+        );
+        fill(
+            &mut img,
+            Rect::new(win.x0 + 10, win.y0 + 100, win.x1 - 10, win.y1 - 10),
+            [0xfa, 0xfa, 0xfa, 255],
+        );
+        img
+    }
+
+    /// Paints a browser window whose page shows a row of three gold buttons
+    /// with red labels, as freebsd.org does, and returns the image and the
+    /// buttons' boxes (Go: `goldButtonPage`).
+    fn gold_button_page() -> (Frame, Vec<Rect>) {
+        let mut img = paint_browser_screen(
+            &["The FreeBSD Project"],
+            "The FreeBSD Project - Chromium",
+            "download.freebsd.org/releases/arm64/aarch64/ISO-IMAGES/15.2/",
+        );
+        let gold = [250, 204, 46, 255];
+        let label = [153, 0, 0, 255];
+        let mut boxes: Vec<Rect> = Vec::new();
+        let mut x = 480;
+        for (text, w) in [("amd64", 62), ("aarch64", 74), ("other", 56)] {
+            fill(&mut img, Rect::new(x, 420, x + w, 446), gold);
+            let _ = draw_page_text(&mut img, text, 14.0, label, x + 8, 424);
+            boxes.push(Rect::new(x, 420, x + w, 446));
+            x += w + 6;
+        }
+        (img, boxes)
+    }
+
+    fn page_button_runner(s: &Arc<Space>, img: Frame, request: &str) -> Runner {
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "amd64".into(),
+            request: request.to_string(),
+            reporter: Some(rep),
+            actuator: Some(act),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(Arc::new(|_ctx: &Ctx| {
+                Ok(browser_x11_json(
+                    7,
+                    "The FreeBSD Project - Chromium",
+                    "Chromium-browser",
+                    true,
+                    Rect::new(200, 100, 1700, 900),
+                ))
+            })),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        })
+    }
+
+    /// A browser page on screen is the context of a request about the page's
+    /// elements even when the site is not known (Go:
+    /// `TestPageElementResolutionWithABrowserOnly`).
+    #[test]
+    fn page_element_resolution_with_a_browser_only() {
+        let g = crate::seed_graph();
+        let rc = ResolveContext {
+            on_screen: Some(Arc::new(|id: &str| {
+                matches!(
+                    id,
+                    "desktop.web-browser" | "web.page" | "browser.viewport" | "app.chromium"
+                )
+            })),
+            ..Default::default()
+        };
+        for (text, concept, sel) in [
+            ("click on the button amd64", "web.page.button", "amd64"),
+            (
+                "press on the orange button amd64",
+                "web.page.button",
+                "amd64",
+            ),
+            ("click the link amd64", "web.page.link", "amd64"),
+        ] {
+            let Some(res) = resolve_local_ctx(&g, text, &rc) else {
+                panic!("{text:?} resolved to nothing");
+            };
+            assert_eq!(
+                (res.concept_id.as_str(), res.action_id.as_str()),
+                (concept, "act.click"),
+                "{text:?} -> {}/{}, want {concept}/act.click",
+                res.concept_id,
+                res.action_id
+            );
+            let got = res
+                .params
+                .get("select")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            assert_eq!(got, sel, "{text:?} select = {got:?}");
+        }
+        // The browser's own interface, or another program's, is not a page element.
+        for req in [
+            "click the browser's menu button",
+            "click the button in the terminal",
+            "press the calculator's button",
+        ] {
+            if let Some(res) = resolve_local_ctx(&g, req, &rc) {
+                assert_ne!(
+                    res.concept_id, "web.page.button",
+                    "{req:?} resolved to a page button ({res:?})"
+                );
+            }
+        }
+        // Without a browser on screen the words are the desktop's button.
+        let res = resolve_local(&g, "click on the button amd64").unwrap_or_else(|| {
+            panic!("no browser: click on the button amd64 -> nil, want desktop.button")
+        });
+        assert_eq!(res.concept_id, "desktop.button");
+    }
+
+    /// The words of the request pick the page button whose label reads as they
+    /// do: "the button amd64" is the amd64 button, never the first button of
+    /// the row (Go: `TestRecognizePicksTheNamedPageButton`).
+    #[test]
+    fn recognize_picks_the_named_page_button() {
+        let (img, boxes) = gold_button_page();
+        let s = new_test_space();
+        let mut r = page_button_runner(&s, img, "click on the button amd64");
+        let res = resolve_local_ctx(
+            &s.graph().clone(),
+            "click on the button amd64",
+            &ResolveContext {
+                on_screen: Some(Arc::new(|id: &str| {
+                    id == "desktop.web-browser" || id == "web.page"
+                })),
+                ..Default::default()
+            },
+        );
+        let res = res.unwrap_or_else(|| panic!("resolution = nil, want web.page.button"));
+        assert_eq!(res.concept_id, "web.page.button");
+        if let Some(ep) = r.ep.as_mut() {
+            ep.target = Some(Box::new(res));
+        }
+        let inst = r
+            .recognize(&Ctx::background(), "web.page.button")
+            .unwrap_or_else(|| panic!("no page button recognized"));
+        let (cx, cy) = inst.rect.center();
+        assert!(
+            boxes[0].pad(2).contains_point(cx, cy),
+            "the click would land at ({cx},{cy}), want the amd64 button {:?} (read {:?})",
+            boxes[0],
+            inst.anchor
+                .as_ref()
+                .map(|a| a.detail_string("text"))
+                .unwrap_or_default()
+        );
+        let got = inst
+            .anchor
+            .as_ref()
+            .map(|a| a.detail_string("text"))
+            .unwrap_or_default();
+        assert!(
+            got.to_lowercase().contains("amd64"),
+            "button label = {got:?}, want amd64"
+        );
+    }
+
+    /// When the page has buttons and none of them is the one named, the engine
+    /// says so — it does not click another button (Go:
+    /// `TestRecognizeSaysWhenNoPageButtonMatches`).
+    #[test]
+    fn recognize_says_when_no_page_button_matches() {
+        let (img, _) = gold_button_page();
+        let s = new_test_space();
+        let mut r = page_button_runner(&s, img, "click on the button arm");
+        let target = Resolution {
+            concept_id: "web.page.button".into(),
+            concept_name: "page button".into(),
+            action_id: "act.click".into(),
+            act_on: "web.page.button".into(),
+            params: std::collections::HashMap::from([(
+                "select".to_string(),
+                serde_json::json!("arm"),
+            )]),
+            ..Default::default()
+        };
+        if let Some(ep) = r.ep.as_mut() {
+            ep.target = Some(Box::new(target));
+        }
+        if let Some(inst) = r.recognize(&Ctx::background(), "web.page.button") {
+            panic!(
+                "recognized {:?} ({:?}) for the selector 'arm', want nothing",
+                inst.rect,
+                inst.anchor
+                    .as_ref()
+                    .map(|a| a.detail_string("text"))
+                    .unwrap_or_default()
+            );
+        }
+        assert!(
+            r.selector_miss
+                .contains("no button matching \"arm\" on the page"),
+            "selector_miss = {:?}, want the honest answer",
+            r.selector_miss
+        );
+        assert!(
+            r.selector_miss.contains("3 buttons"),
+            "selector_miss = {:?}, want the count of the buttons seen",
+            r.selector_miss
+        );
+    }
+
+    /// A described look finds the things of its own colour family first: on a
+    /// page with gold buttons under a dark red bar, "the orange button" is a
+    /// gold one and never a piece of the bar; the bar's red is taken only when
+    /// nothing orange is there (Go: `TestLookTakesTheFamilyBeforeItsFlavours`).
+    #[test]
+    fn look_takes_the_family_before_its_flavours() {
+        let (mut img, boxes) = gold_button_page();
+        // A dark red bar across the page, above the buttons (the site's nav bar).
+        fill(&mut img, Rect::new(210, 200, 1690, 250), [171, 43, 40, 255]);
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        s.set_visual_hints(parse_visual_hints("press on the orange button amd64"));
+        let page = Rect::new(210, 200, 1690, 890);
+        let scope = Scope {
+            space: Some(s.clone()),
+            rect: page,
+            concept_id: "web.page.button".into(),
+            ..Default::default()
+        };
+        let evs = probe(&LookProber, &obs, scope);
+        assert_eq!(
+            evs.len(),
+            3,
+            "the orange look found {} things ({:?}), want the 3 gold buttons",
+            evs.len(),
+            evs.iter().map(|e| e.rect).collect::<Vec<_>>()
+        );
+        // Each gold button is found, and each is labelled by its own text read
+        // against its fill (the best-fitting first, so not left to right).
+        let mut labels: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for e in &evs {
+            let hit = boxes.iter().any(|b| {
+                let inter = e.rect.intersection(b);
+                b.pad(2).contains_rect(&inter) && inter.area() * 100 >= b.area() * 80
+            });
+            assert!(
+                hit,
+                "look at {:?} is not one of the gold buttons {boxes:?}",
+                e.rect
+            );
+            labels.insert(e.detail_string("text"));
+        }
+        for want in ["amd64", "aarch64", "other"] {
+            assert!(
+                labels.contains(want),
+                "the button labels are {labels:?}, want {want:?} among them"
+            );
+        }
+        // Only a red button on the page: the orange look takes red as its last
+        // resort (a site's "orange" button may be painted a red-orange).
+        let (mut img2, _) = gold_button_page();
+        fill(
+            &mut img2,
+            Rect::new(210, 200, 1690, 250),
+            [171, 43, 40, 255],
+        );
+        fill(
+            &mut img2,
+            Rect::new(470, 410, 720, 456),
+            [250, 250, 250, 255],
+        ); // the gold row away
+        fill(&mut img2, Rect::new(560, 420, 660, 450), [200, 60, 40, 255]); // a red-orange button
+        let obs2 = s.new_observation(
+            Some(Arc::new(img2)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let scope2 = Scope {
+            space: Some(s.clone()),
+            rect: page,
+            concept_id: "web.page.button".into(),
+            ..Default::default()
+        };
+        let evs2 = probe(&LookProber, &obs2, scope2);
+        let found = evs2.iter().any(|e| e.rect.contains_point(610, 435));
+        assert!(
+            found,
+            "with nothing orange, the red bar was not taken as a last resort: {:?}",
+            evs2.iter().map(|e| e.rect).collect::<Vec<_>>()
+        );
+    }
+
+    /// A described look ("the orange button amd64") finds the gold buttons on
+    /// the page: the words of the request still pick which of them is acted
+    /// on (Go: `TestRecognizeLookPicksTheNamedGoldButton`).
+    #[test]
+    fn recognize_look_picks_the_named_gold_button() {
+        let (img, boxes) = gold_button_page();
+        let req = "press on the orange button amd64";
+        let s = new_test_space();
+        let mut r = page_button_runner(&s, img, req);
+        s.set_visual_hints(parse_visual_hints(req));
+        s.set_look_target("web.page.button");
+        let target = Resolution {
+            concept_id: "web.page.button".into(),
+            concept_name: "page button".into(),
+            action_id: "act.click".into(),
+            act_on: "web.page.button".into(),
+            params: std::collections::HashMap::from([
+                ("select".to_string(), serde_json::json!("amd64")),
+                ("site".to_string(), serde_json::json!("")),
+            ]),
+            ..Default::default()
+        };
+        if let Some(ep) = r.ep.as_mut() {
+            ep.target = Some(Box::new(target));
+        }
+        let inst = r
+            .recognize(&Ctx::background(), "web.page.button")
+            .unwrap_or_else(|| {
+                panic!(
+                    "no page button recognized (selector_miss={:?})",
+                    r.selector_miss
+                )
+            });
+        let (cx, cy) = inst.rect.center();
+        assert!(
+            boxes[0].pad(2).contains_point(cx, cy),
+            "the click would land at ({cx},{cy}), want the amd64 button {:?} (label {:?})",
+            boxes[0],
+            inst.anchor
+                .as_ref()
+                .map(|a| a.detail_string("text"))
+                .unwrap_or_default()
         );
     }
 }

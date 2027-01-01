@@ -35,7 +35,10 @@ pub fn tab_labels(obs: &Observation, tabs: &[Rect]) -> Vec<String> {
     let mut evs: Vec<Ev> = Vec::new();
     for e in obs.evidence("browser.tab") {
         if e.prober_id == "pixel.browser" && !e.rect.is_empty() {
-            evs.push(Ev { r: e.rect, t: e.detail_string("text") });
+            evs.push(Ev {
+                r: e.rect,
+                t: e.detail_string("text"),
+            });
         }
     }
     let mut out = vec![String::new(); tabs.len()];
@@ -68,7 +71,13 @@ pub fn tab_labels(obs: &Observation, tabs: &[Rect]) -> Vec<String> {
 pub fn tab_face_light(px: &Pixels, r: Rect, wr: Rect) -> (i32, bool) {
     let mut best = -1;
     let (y0, y1) = (r.y0 - 3, r.y1 + 3);
-    let xs = [r.x0 + 3, r.x0 + r.w() / 4, r.x0 + r.w() / 2, r.x0 + 3 * r.w() / 4, r.x1 - 3];
+    let xs = [
+        r.x0 + 3,
+        r.x0 + r.w() / 4,
+        r.x0 + r.w() / 2,
+        r.x0 + 3 * r.w() / 4,
+        r.x1 - 3,
+    ];
     for y in [y0, y1, (r.y0 + r.y1) / 2] {
         if y < 0 {
             continue;
@@ -90,7 +99,13 @@ pub fn tab_face_light(px: &Pixels, r: Rect, wr: Rect) -> (i32, bool) {
 /// Tells which tab of the strip is the one shown: the tab whose face is the
 /// lightest, clearly lighter than the next one (the active tab's lighter
 /// fill); else the tab whose label the window title names; else -1.
-pub fn active_tab_index(px: &Pixels, wr: Rect, tabs: &[Rect], labels: &[String], title: &str) -> i32 {
+pub fn active_tab_index(
+    px: &Pixels,
+    wr: Rect,
+    tabs: &[Rect],
+    labels: &[String],
+    title: &str,
+) -> i32 {
     if tabs.is_empty() {
         return -1;
     }
@@ -189,7 +204,12 @@ pub fn browser_title_core(title: &str) -> String {
 
 impl Runner {
     /// Reads the tab strip of one browser window from a frame.
-    pub(crate) fn browser_strip_of(&self, ctx: &Ctx, obs: &Arc<Observation>, w: &X11Window) -> Option<BrowserStrip> {
+    pub(crate) fn browser_strip_of(
+        &self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+        w: &X11Window,
+    ) -> Option<BrowserStrip> {
         let wr = w.rect();
         let tabs = self.browser_tab_rects(ctx, obs, wr);
         if tabs.is_empty() {
@@ -198,12 +218,21 @@ impl Runner {
         let labels = tab_labels(obs, &tabs);
         let px = Pixels::new(Arc::clone(obs), "pixel.browser");
         let active = active_tab_index(&px, wr, &tabs, &labels, &w.title);
-        Some(BrowserStrip { w: w.clone(), tabs, labels, active })
+        Some(BrowserStrip {
+            w: w.clone(),
+            tabs,
+            labels,
+            active,
+        })
     }
 
     /// Reads the strip of the browser window the person is looking at: the
     /// active browser window, else the one with the most tabs.
-    pub(crate) fn active_browser_strip(&self, ctx: &Ctx, obs: &Arc<Observation>) -> Option<BrowserStrip> {
+    pub(crate) fn active_browser_strip(
+        &self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+    ) -> Option<BrowserStrip> {
         let wins = self.browser_windows(obs);
         if wins.is_empty() {
             return None;
@@ -263,7 +292,10 @@ impl Runner {
             "act",
             "browser.tab",
             "",
-            &format!("clicked the tab {:?} at ({cx},{cy}) to show it", st.labels[idx]),
+            &format!(
+                "clicked the tab {:?} at ({cx},{cy}) to show it",
+                st.labels[idx]
+            ),
         );
         let title_before = st.w.title.clone();
         let deadline = Utc::now() + scaled_wait(3500);
@@ -311,7 +343,13 @@ impl Runner {
             return (Some(st.clone()), idx, false);
         }
         let words: Vec<String> = sel.split_whitespace().map(|s| s.to_string()).collect();
-        let score = tab_label_matches(st.labels.get(idx as usize).map(|s| s.as_str()).unwrap_or(""), &words);
+        let score = tab_label_matches(
+            st.labels
+                .get(idx as usize)
+                .map(|s| s.as_str())
+                .unwrap_or(""),
+            &words,
+        );
         if score == 0 {
             return (Some(st.clone()), idx, false);
         }
@@ -375,14 +413,25 @@ impl Runner {
     /// one shown (its face is the active one, or the window title names its
     /// page).
     pub(crate) fn switch_browser_tab(&mut self, ctx: &Ctx, res: &Resolution) -> anyhow::Result<()> {
-        let sel = res.params.get("select").and_then(|v| v.as_str()).unwrap_or("");
-        let pos = res.params.get("tabPos").and_then(|v| v.as_str()).unwrap_or("");
+        let sel = res
+            .params
+            .get("select")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let pos = res
+            .params
+            .get("tabPos")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         self.set_phase(PHASE_OBSERVE);
         let Some(obs) = self.observe(ctx, true) else {
             if ctx.is_done() {
                 return Err(self.cancel(ctx));
             }
-            return Err(self.fail(ctx, "switch tab did not succeed: the screen could not be captured"));
+            return Err(self.fail(
+                ctx,
+                "switch tab did not succeed: the screen could not be captured",
+            ));
         };
         self.dismiss_session_dialog(ctx);
         let Some(st) = self.active_browser_strip(ctx, &obs) else {
@@ -422,7 +471,9 @@ impl Runner {
                     cur.tabs.len()
                 );
                 self.event("met", "browser.tab", "pixel.browser", &msg);
-                self.s.memory().record_event("goal-met", "browser.tab", "browser tab", &msg, 0);
+                self.s
+                    .memory()
+                    .record_event("goal-met", "browser.tab", "browser tab", &msg, 0);
                 return self.finish(STATUS_COMPLETED, &msg);
             }
         }
@@ -472,7 +523,12 @@ impl Runner {
                 label_at(&st.labels, idx)
             ),
         );
-        self.subtask(2, &format!("Click the tab {:?} on the strip", label_at(&st.labels, idx)), true, None);
+        self.subtask(
+            2,
+            &format!("Click the tab {:?} on the strip", label_at(&st.labels, idx)),
+            true,
+            None,
+        );
         self.set_phase(PHASE_ACT);
         let (st_after, idx2, by_site) = self.tab_by_site(ctx, &st, idx, sel);
         if ctx.is_done() {
@@ -492,17 +548,19 @@ impl Runner {
             );
         }
         let mut st = st;
-        let (st2, ok): (Option<BrowserStrip>, bool) =
-            match st_after.as_ref().filter(|s| s.w.id == st.w.id && s.active == idx) {
-                Some(s2) => (Some(s2.clone()), true),
-                None => {
-                    if let Some(s2) = st_after.as_ref().filter(|s| s.w.id == st.w.id) {
-                        st = s2.clone();
-                    }
-                    let r = self.show_tab(ctx, &st, idx as usize);
-                    (r.0, r.1)
+        let (st2, ok): (Option<BrowserStrip>, bool) = match st_after
+            .as_ref()
+            .filter(|s| s.w.id == st.w.id && s.active == idx)
+        {
+            Some(s2) => (Some(s2.clone()), true),
+            None => {
+                if let Some(s2) = st_after.as_ref().filter(|s| s.w.id == st.w.id) {
+                    st = s2.clone();
                 }
-            };
+                let r = self.show_tab(ctx, &st, idx as usize);
+                (r.0, r.1)
+            }
+        };
         if ctx.is_done() {
             return Err(self.cancel(ctx));
         }
@@ -513,7 +571,12 @@ impl Runner {
                     shown = format!("; {:?} is shown instead", s2.labels[s2.active as usize]);
                 }
             }
-            self.event("missed", "browser.tab", "", &format!("the tab did not become the one shown{shown}"));
+            self.event(
+                "missed",
+                "browser.tab",
+                "",
+                &format!("the tab did not become the one shown{shown}"),
+            );
             return Err(self.fail(
                 ctx,
                 &format!(
@@ -550,7 +613,9 @@ impl Runner {
                     tabs_now
                 );
                 self.event("met", "browser.tab", "pixel.browser", &msg);
-                self.s.memory().record_event("goal-met", "browser.tab", "browser tab", &msg, 0);
+                self.s
+                    .memory()
+                    .record_event("goal-met", "browser.tab", "browser tab", &msg, 0);
                 return self.finish(STATUS_COMPLETED, &msg);
             }
             let msg = format!(
@@ -559,7 +624,9 @@ impl Runner {
                 label_at(&st.labels, idx),
                 tabs_now
             );
-            self.s.memory().record_event("goal-met", "browser.tab", "browser tab", &msg, 0);
+            self.s
+                .memory()
+                .record_event("goal-met", "browser.tab", "browser tab", &msg, 0);
             return self.finish(STATUS_COMPLETED, &msg);
         }
         self.s.memory().record_event(
@@ -598,7 +665,11 @@ impl Runner {
         if let Err(err) = act.tap_key(ctx, "w", Some(&ctrl)) {
             return (None, false, format!("ctrl+w could not be sent: {err}"));
         }
-        self.s.memory().record_action("browser.tab", "browser tab", "ctrl+w to close the current tab");
+        self.s.memory().record_action(
+            "browser.tab",
+            "browser tab",
+            "ctrl+w to close the current tab",
+        );
         let deadline = Utc::now() + scaled_wait(3500);
         let mut last: Option<BrowserStrip> = None;
         let mut last_title = title_before.to_string();
@@ -609,14 +680,20 @@ impl Runner {
             };
             let Some(w2) = x11_window_in_obs(&o2, w.id) else {
                 return (
-                    Some(BrowserStrip { w: w.clone(), ..Default::default() }),
+                    Some(BrowserStrip {
+                        w: w.clone(),
+                        ..Default::default()
+                    }),
                     true,
                     "the browser window closed with its last tab".to_string(),
                 );
             };
             if w2.minimized {
                 return (
-                    Some(BrowserStrip { w: w.clone(), ..Default::default() }),
+                    Some(BrowserStrip {
+                        w: w.clone(),
+                        ..Default::default()
+                    }),
                     true,
                     "the browser window closed with its last tab".to_string(),
                 );
@@ -626,11 +703,16 @@ impl Runner {
             };
             last = Some(s2.clone());
             last_title = w2.title.clone();
-            if (s2.tabs.len() as i32) < tabs_before || (!w2.title.is_empty() && w2.title != title_before) {
+            if (s2.tabs.len() as i32) < tabs_before
+                || (!w2.title.is_empty() && w2.title != title_before)
+            {
                 return (Some(s2), true, String::new());
             }
         }
-        let now = last.as_ref().map(|l| l.tabs.len() as i32).unwrap_or(tabs_before);
+        let now = last
+            .as_ref()
+            .map(|l| l.tabs.len() as i32)
+            .unwrap_or(tabs_before);
         (
             last,
             false,
@@ -645,9 +727,21 @@ impl Runner {
     /// the last tab"): the tab is shown by a click on its label and then
     /// closed with Ctrl+W like the active tab; the strip shows one tab less
     /// afterwards. The tab shown already is closed directly.
-    pub(crate) fn close_named_browser_tab(&mut self, ctx: &Ctx, res: &Resolution) -> anyhow::Result<()> {
-        let sel = res.params.get("select").and_then(|v| v.as_str()).unwrap_or("");
-        let pos = res.params.get("tabPos").and_then(|v| v.as_str()).unwrap_or("");
+    pub(crate) fn close_named_browser_tab(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+    ) -> anyhow::Result<()> {
+        let sel = res
+            .params
+            .get("select")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let pos = res
+            .params
+            .get("tabPos")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let Some(obs) = self.observe(ctx, true) else {
             if ctx.is_done() {
                 return Err(self.cancel(ctx));
@@ -731,7 +825,10 @@ impl Runner {
         );
         self.subtask(
             2,
-            &format!("Show the tab {:?}, then close it (Ctrl+W)", sel_or_pos(sel, pos)),
+            &format!(
+                "Show the tab {:?}, then close it (Ctrl+W)",
+                sel_or_pos(sel, pos)
+            ),
             true,
             None,
         );
@@ -772,7 +869,10 @@ impl Runner {
                     "act",
                     "browser.tab",
                     "browser.tab-close",
-                    &format!("clicking the close mark of the tab {:?} at ({mx},{my})", name),
+                    &format!(
+                        "clicking the close mark of the tab {:?} at ({mx},{my})",
+                        name
+                    ),
                 );
                 if let Some(act) = self.deps.actuator.clone() {
                     let _ = act.move_to(ctx, mx, my);
@@ -781,9 +881,25 @@ impl Runner {
                         sleep_ctx(ctx, Duration::from_millis(200));
                         let (after, ok, why) = self.close_confirm(ctx, &st.w, before, &st.w.title);
                         if ok {
-                            let msg = format!("closed the tab {:?} by its close mark: {}", name, strip_now(after.as_ref(), before));
-                            self.event_nums("met", "browser.tab", "pixel.browser", &msg, &[150, 3500, 0]);
-                            self.s.memory().record_event("goal-met", "browser.tab", "browser tab", &msg, 0);
+                            let msg = format!(
+                                "closed the tab {:?} by its close mark: {}",
+                                name,
+                                strip_now(after.as_ref(), before)
+                            );
+                            self.event_nums(
+                                "met",
+                                "browser.tab",
+                                "pixel.browser",
+                                &msg,
+                                &[150, 3500, 0],
+                            );
+                            self.s.memory().record_event(
+                                "goal-met",
+                                "browser.tab",
+                                "browser tab",
+                                &msg,
+                                0,
+                            );
                             return self.finish(
                                 STATUS_COMPLETED,
                                 &format!("{}: {}", ep_request(self), msg),
@@ -842,12 +958,27 @@ impl Runner {
         }
         if !ok {
             self.event("missed", "browser.tab", "", &why);
-            return Err(self.fail(ctx, &format!("close browser tab did not succeed: the tab {name} was shown but {why}")));
+            return Err(self.fail(
+                ctx,
+                &format!("close browser tab did not succeed: the tab {name} was shown but {why}"),
+            ));
         }
         let dur = (Utc::now() - act_start).num_milliseconds();
-        let msg = format!("closed the tab {:?}: {}", name, strip_now(after.as_ref(), before));
-        self.event_nums("met", "browser.tab", "pixel.browser", &msg, &[150, 3500, dur]);
-        self.s.memory().record_event("goal-met", "browser.tab", "browser tab", &msg, dur);
+        let msg = format!(
+            "closed the tab {:?}: {}",
+            name,
+            strip_now(after.as_ref(), before)
+        );
+        self.event_nums(
+            "met",
+            "browser.tab",
+            "pixel.browser",
+            &msg,
+            &[150, 3500, dur],
+        );
+        self.s
+            .memory()
+            .record_event("goal-met", "browser.tab", "browser tab", &msg, dur);
         self.subtask(4, &msg, false, None);
         self.finish(STATUS_COMPLETED, &format!("{}: {}", ep_request(self), msg))
     }
@@ -856,7 +987,11 @@ impl Runner {
     /// one", "close other tabs"): the tabs right of it from the right end,
     /// then the tabs left of it from the left end, each shown and closed with
     /// Ctrl+W, the strip measured again after each — one tab stays.
-    pub(crate) fn close_other_browser_tabs(&mut self, ctx: &Ctx, res: &Resolution) -> anyhow::Result<()> {
+    pub(crate) fn close_other_browser_tabs(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+    ) -> anyhow::Result<()> {
         let _ = res;
         let Some(obs) = self.observe(ctx, true) else {
             if ctx.is_done() {
@@ -908,7 +1043,12 @@ impl Runner {
                 before - 1
             ),
         );
-        self.subtask(2, &format!("Close {} tab(s), keeping {:?}", before - 1, kept), true, None);
+        self.subtask(
+            2,
+            &format!("Close {} tab(s), keeping {:?}", before - 1, kept),
+            true,
+            None,
+        );
         let mut closed = 0i32;
         let mut why = String::new();
         let w = st.w.clone();
@@ -977,7 +1117,10 @@ impl Runner {
             return Err(self.fail(ctx, &format!("close the other tabs did not succeed: {why}")));
         }
         let now = cur.tabs.len() as i32;
-        let mut msg = format!("closed {} tab(s), {} left on the strip ({} before)", closed, now, before);
+        let mut msg = format!(
+            "closed {} tab(s), {} left on the strip ({} before)",
+            closed, now, before
+        );
         if now != 1
             || (cur.active >= 0
                 && (cur.active as usize) < cur.labels.len()
@@ -986,9 +1129,14 @@ impl Runner {
             msg.push_str("; ");
             msg.push_str(&why);
             self.event("missed", "browser.tab", "", &msg);
-            return Err(self.fail(ctx, &format!("close the other tabs did not fully succeed: {msg}")));
+            return Err(self.fail(
+                ctx,
+                &format!("close the other tabs did not fully succeed: {msg}"),
+            ));
         }
-        self.s.memory().record_event("goal-met", "browser.tab", "browser tab", &msg, 0);
+        self.s
+            .memory()
+            .record_event("goal-met", "browser.tab", "browser tab", &msg, 0);
         self.finish(
             STATUS_COMPLETED,
             &format!("{}: {} — the tab {:?} stays", ep_request(self), msg, kept),
@@ -1012,7 +1160,10 @@ impl Runner {
         self.dismiss_session_dialog(ctx);
         let wins = self.browser_windows(&obs);
         if wins.is_empty() {
-            return Err(self.fail(ctx, "reopen the closed tab did not succeed: no browser window is open"));
+            return Err(self.fail(
+                ctx,
+                "reopen the closed tab did not succeed: no browser window is open",
+            ));
         }
         let mut best: Option<BrowserStrip> = None;
         let mut best_w = wins[0].clone();
@@ -1049,7 +1200,9 @@ impl Runner {
         if let Err(err) = act.tap_key(ctx, "t", Some(&mods)) {
             return Err(self.fail(
                 ctx,
-                &format!("reopen the closed tab did not succeed: ctrl+shift+t could not be sent: {err}"),
+                &format!(
+                    "reopen the closed tab did not succeed: ctrl+shift+t could not be sent: {err}"
+                ),
             ));
         }
         self.event(
@@ -1061,9 +1214,11 @@ impl Runner {
                 best_w.title, before
             ),
         );
-        self.s
-            .memory()
-            .record_action("browser.tab", "browser tab", "ctrl+shift+t to reopen the tab closed last");
+        self.s.memory().record_action(
+            "browser.tab",
+            "browser tab",
+            "ctrl+shift+t to reopen the tab closed last",
+        );
         let deadline = Utc::now() + scaled_wait(3500);
         while Utc::now() < deadline {
             sleep_ctx(ctx, Duration::from_millis(220));
@@ -1096,7 +1251,11 @@ impl Runner {
                         "goal-met",
                         "browser.tab",
                         "browser tab",
-                        &format!("reopened the closed tab: {} tab(s) now, {} before", s2.tabs.len(), before),
+                        &format!(
+                            "reopened the closed tab: {} tab(s) now, {} before",
+                            s2.tabs.len(),
+                            before
+                        ),
                         dur,
                     );
                     let mut shown = String::new();
@@ -1171,11 +1330,16 @@ impl Runner {
             "act",
             "browser.window",
             "",
-            &format!("sent ctrl+n to {} to open a new window of the browser", best.title),
+            &format!(
+                "sent ctrl+n to {} to open a new window of the browser",
+                best.title
+            ),
         );
-        self.s
-            .memory()
-            .record_action("browser.window", "browser window", "ctrl+n to open a new window of the browser");
+        self.s.memory().record_action(
+            "browser.window",
+            "browser window",
+            "ctrl+n to open a new window of the browser",
+        );
         let deadline = Utc::now() + scaled_wait(4000);
         while Utc::now() < deadline {
             sleep_ctx(ctx, Duration::from_millis(250));
@@ -1210,7 +1374,12 @@ impl Runner {
                 }
             }
         }
-        self.event("missed", "browser.window", "x11.windows", "no new browser window appeared");
+        self.event(
+            "missed",
+            "browser.window",
+            "x11.windows",
+            "no new browser window appeared",
+        );
         Err(self.fail(
             ctx,
             "open a new window did not succeed: ctrl+n was sent but no new browser window appeared",
@@ -1264,7 +1433,11 @@ impl Runner {
             );
         }
         if q.count {
-            return format!("{} tab(s) are open in the browser window{}.", n, active_suffix(&st));
+            return format!(
+                "{} tab(s) are open in the browser window{}.",
+                n,
+                active_suffix(&st)
+            );
         }
         if q.active {
             if st.active < 0 {
@@ -1357,9 +1530,21 @@ impl Runner {
     /// confirmed on the screen (a menu surface by the strip). The tab itself
     /// is not shown; the entries of its menu ("Close tab", "Close other
     /// tabs") are clicked by the menu-entry path afterwards.
-    pub(crate) fn right_click_browser_tab(&mut self, ctx: &Ctx, res: &Resolution) -> anyhow::Result<()> {
-        let sel = res.params.get("select").and_then(|v| v.as_str()).unwrap_or("");
-        let pos = res.params.get("tabPos").and_then(|v| v.as_str()).unwrap_or("");
+    pub(crate) fn right_click_browser_tab(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+    ) -> anyhow::Result<()> {
+        let sel = res
+            .params
+            .get("select")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let pos = res
+            .params
+            .get("tabPos")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         self.set_phase(PHASE_OBSERVE);
         let Some(obs) = self.observe(ctx, true) else {
             if ctx.is_done() {
@@ -1380,7 +1565,10 @@ impl Runner {
         let (idx, why) = st.pick_tab(sel, pos);
         if idx < 0 {
             self.event("missed", "browser.tab", "", &why);
-            return Err(self.fail(ctx, &format!("right click on the tab did not succeed: {why}")));
+            return Err(self.fail(
+                ctx,
+                &format!("right click on the tab did not succeed: {why}"),
+            ));
         }
         let Some(act) = self.deps.actuator.clone() else {
             return Err(self.fail(ctx, "right click on the tab did not succeed: no actuator"));
@@ -1396,7 +1584,15 @@ impl Runner {
                 st.labels[idx as usize]
             ),
         );
-        self.subtask(2, &format!("Right-click the tab {:?} on the strip", st.labels[idx as usize]), true, None);
+        self.subtask(
+            2,
+            &format!(
+                "Right-click the tab {:?} on the strip",
+                st.labels[idx as usize]
+            ),
+            true,
+            None,
+        );
         self.set_phase(PHASE_ACT);
         let (cx, cy) = tab_click_point(st.tabs[idx as usize]);
         let _ = act.move_to(ctx, cx, cy);
@@ -1415,11 +1611,16 @@ impl Runner {
             "act",
             "browser.tab",
             "",
-            &format!("right-clicked the tab {:?} at ({cx},{cy})", st.labels[idx as usize]),
+            &format!(
+                "right-clicked the tab {:?} at ({cx},{cy})",
+                st.labels[idx as usize]
+            ),
         );
-        self.s
-            .memory()
-            .record_action("browser.tab", "browser tab", "right click on a tab of the strip to open its menu");
+        self.s.memory().record_action(
+            "browser.tab",
+            "browser tab",
+            "right click on a tab of the strip to open its menu",
+        );
         let act_start = Utc::now();
         // The window manager lists a menu as soon as it maps (a cheap look);
         // the pixels are read only when the list shows none (a menu the
@@ -1497,7 +1698,9 @@ impl Runner {
                 );
             }
             let elapsed = Utc::now() - act_start;
-            if !retried && elapsed > chrono::Duration::from_std(scaled_wait(1200)).unwrap_or_default() {
+            if !retried
+                && elapsed > chrono::Duration::from_std(scaled_wait(1200)).unwrap_or_default()
+            {
                 retried = true;
                 let _ = act.move_to(ctx, cx + 2, cy);
                 sleep_ctx(ctx, Duration::from_millis(120));
@@ -1545,7 +1748,12 @@ impl Runner {
                 ),
             );
         }
-        self.event("missed", "browser.tab-menu", C_MENU, "no menu opened by the tab");
+        self.event(
+            "missed",
+            "browser.tab-menu",
+            C_MENU,
+            "no menu opened by the tab",
+        );
         Err(self.fail(
             ctx,
             &format!(
@@ -1573,14 +1781,20 @@ impl Runner {
             };
             let Some(w2) = x11_window_in_obs(&o2, w.id) else {
                 return (
-                    Some(BrowserStrip { w: w.clone(), ..Default::default() }),
+                    Some(BrowserStrip {
+                        w: w.clone(),
+                        ..Default::default()
+                    }),
                     true,
                     "the browser window closed with its last tab".to_string(),
                 );
             };
             if w2.minimized {
                 return (
-                    Some(BrowserStrip { w: w.clone(), ..Default::default() }),
+                    Some(BrowserStrip {
+                        w: w.clone(),
+                        ..Default::default()
+                    }),
                     true,
                     "the browser window closed with its last tab".to_string(),
                 );
@@ -1589,11 +1803,16 @@ impl Runner {
                 continue;
             };
             last = Some(s2.clone());
-            if (s2.tabs.len() as i32) < tabs_before || (!w2.title.is_empty() && w2.title != title_before) {
+            if (s2.tabs.len() as i32) < tabs_before
+                || (!w2.title.is_empty() && w2.title != title_before)
+            {
                 return (Some(s2), true, String::new());
             }
         }
-        let now = last.as_ref().map(|l| l.tabs.len() as i32).unwrap_or(tabs_before);
+        let now = last
+            .as_ref()
+            .map(|l| l.tabs.len() as i32)
+            .unwrap_or(tabs_before);
         (last, false, format!("the strip still shows {now} tab(s)"))
     }
 
@@ -1691,8 +1910,16 @@ impl Runner {
                         "clicked the {kind} entry of the tab's menu: the browser window closed with its last tab"
                     );
                     let dur = (Utc::now() - deadline).num_milliseconds() + 4000;
-                    self.event_nums("met", "browser.tab", "browser.tab-menu", &msg, &[150, 4000, dur]);
-                    self.s.memory().record_event("goal-met", "browser.tab", "browser tab", &msg, 0);
+                    self.event_nums(
+                        "met",
+                        "browser.tab",
+                        "browser.tab-menu",
+                        &msg,
+                        &[150, 4000, dur],
+                    );
+                    self.s
+                        .memory()
+                        .record_event("goal-met", "browser.tab", "browser tab", &msg, 0);
                     return (
                         true,
                         self.finish(STATUS_COMPLETED, &format!("{}: {}", ep_request(self), msg)),
@@ -1717,8 +1944,16 @@ impl Runner {
                     "clicked the {kind} entry of the tab's menu: {}",
                     strip_now(Some(&last), before)
                 );
-                self.event_nums("met", "browser.tab", "browser.tab-menu", &msg, &[150, 4000, 0]);
-                self.s.memory().record_event("goal-met", "browser.tab", "browser tab", &msg, 0);
+                self.event_nums(
+                    "met",
+                    "browser.tab",
+                    "browser.tab-menu",
+                    &msg,
+                    &[150, 4000, 0],
+                );
+                self.s
+                    .memory()
+                    .record_event("goal-met", "browser.tab", "browser tab", &msg, 0);
                 return (
                     true,
                     self.finish(STATUS_COMPLETED, &format!("{}: {}", ep_request(self), msg)),
@@ -1730,7 +1965,12 @@ impl Runner {
             "the {kind} entry of the tab's menu did not change the strip ({before} tab(s) before, {now} now)"
         );
         self.event("missed", "browser.tab-menu", "browser.tab-menu", &why);
-        if res.params.get("menuEntry").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if res
+            .params
+            .get("menuEntry")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             return (true, Err(self.fail(ctx, &why)));
         }
         (false, Ok(()))
@@ -1943,7 +2183,11 @@ pub fn tab_close_mark(obs: &Observation, st: &BrowserStrip, idx: i32) -> (Rect, 
 pub fn strip_now(st: Option<&BrowserStrip>, before: i32) -> String {
     match st {
         Some(s) if !s.tabs.is_empty() => {
-            format!("the tab strip shows {} tab(s) now ({} before)", s.tabs.len(), before)
+            format!(
+                "the tab strip shows {} tab(s) now ({} before)",
+                s.tabs.len(),
+                before
+            )
         }
         _ => format!("the tab strip shows no tab now ({before} before)"),
     }
@@ -2072,35 +2316,66 @@ mod tests {
 
     #[test]
     fn tab_named_by_title_and_browser_title_core() {
-        let want: Vec<String> = ["New Tab", "Example Domain", "Example Domain", "Wikipedia", "Kernel", "Python"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(tab_named_by_title(&want, "Welcome to Python.org - Chromium"), 5);
+        let want: Vec<String> = [
+            "New Tab",
+            "Example Domain",
+            "Example Domain",
+            "Wikipedia",
+            "Kernel",
+            "Python",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         assert_eq!(
-            tab_named_by_title(&["Example Domain".to_string(), "New Tab".to_string()], "New Tab - Chromium"),
+            tab_named_by_title(&want, "Welcome to Python.org - Chromium"),
+            5
+        );
+        assert_eq!(
+            tab_named_by_title(
+                &["Example Domain".to_string(), "New Tab".to_string()],
+                "New Tab - Chromium"
+            ),
             1
         );
-        assert_eq!(browser_title_core("Example Domain - Chromium"), "Example Domain");
-        assert_eq!(browser_title_core("Wikipedia — Mozilla Firefox"), "Wikipedia");
+        assert_eq!(
+            browser_title_core("Example Domain - Chromium"),
+            "Example Domain"
+        );
+        assert_eq!(
+            browser_title_core("Wikipedia — Mozilla Firefox"),
+            "Wikipedia"
+        );
     }
 
     #[test]
     fn tab_click_point_is_inside_the_title() {
         let (x, y) = tab_click_point(Rect::new(1262, 42, 1374, 54));
-        assert!(x >= 1262 + 40 && x <= 1374 - 10 && y == 48, "click point ({x},{y}) is not inside the title of the tab");
+        assert!(
+            x >= 1262 + 40 && x <= 1374 - 10 && y == 48,
+            "click point ({x},{y}) is not inside the title of the tab"
+        );
         let (x, _) = tab_click_point(Rect::new(228, 39, 398, 55)); // "x @) Example Domain"
-        assert!(x >= 228 + 60 && x <= 398 - 10, "click point ({x}) is on the close mark / favicon side of the tab");
+        assert!(
+            x >= 228 + 60 && x <= 398 - 10,
+            "click point ({x}) is on the close mark / favicon side of the tab"
+        );
     }
 
     #[test]
     fn pick_tab_by_name_and_place() {
         let mut st = BrowserStrip {
             tabs: vec![Rect::default(); 5],
-            labels: ["New Tab", "Example Domain", "Wikipedia", "kernel.org", "Python"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+            labels: [
+                "New Tab",
+                "Example Domain",
+                "Wikipedia",
+                "kernel.org",
+                "Python",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
             active: 3,
             ..Default::default()
         };
@@ -2121,11 +2396,17 @@ mod tests {
             ("", "previous", 2),
         ] {
             let (i, why) = st.pick_tab(sel, pos);
-            assert_eq!(i, want, "pick_tab({sel:?},{pos:?}) = {i} ({why}), want {want}");
+            assert_eq!(
+                i, want,
+                "pick_tab({sel:?},{pos:?}) = {i} ({why}), want {want}"
+            );
         }
         for (sel, pos) in [("gnome", ""), ("", "nth:9"), ("", "nth:0")] {
             let (i, why) = st.pick_tab(sel, pos);
-            assert!(i == -1 && !why.is_empty(), "pick_tab({sel:?},{pos:?}) = {i} ({why:?}), want -1 with a reason");
+            assert!(
+                i == -1 && !why.is_empty(),
+                "pick_tab({sel:?},{pos:?}) = {i} ({why:?}), want -1 with a reason"
+            );
         }
         // next from the last tab / previous from the first: nothing there.
         let last = BrowserStrip {
@@ -2135,7 +2416,10 @@ mod tests {
             ..Default::default()
         };
         let (i, why) = last.pick_tab("", "next");
-        assert!(i == -1 && why.contains("last"), "next past the last tab: {i} {why:?}");
+        assert!(
+            i == -1 && why.contains("last"),
+            "next past the last tab: {i} {why:?}"
+        );
         let (i, _) = last.pick_tab("", "previous");
         assert_eq!(i, 1, "previous from the last tab");
         // "kernel" also matches a misread "kemel.org" the way the reader writes it.
@@ -2145,11 +2429,1058 @@ mod tests {
 
     #[test]
     fn tab_menu_entry_kind_names_the_entry() {
-        let toks = |s: &str| s.split_whitespace().map(|w| w.to_string()).collect::<Vec<_>>();
-        assert_eq!(tab_menu_entry_kind(&toks("click on close other tabs")), "close-others");
+        let toks = |s: &str| {
+            s.split_whitespace()
+                .map(|w| w.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            tab_menu_entry_kind(&toks("click on close other tabs")),
+            "close-others"
+        );
         assert_eq!(tab_menu_entry_kind(&toks("click close")), "close");
-        assert_eq!(tab_menu_entry_kind(&toks("click reopen closed tab")), "reopen");
+        assert_eq!(
+            tab_menu_entry_kind(&toks("click reopen closed tab")),
+            "reopen"
+        );
         assert_eq!(tab_menu_entry_kind(&toks("close other tabs")), "");
-        assert_eq!(tab_menu_entry_kind(&toks("click on close right")), "close-right");
+        assert_eq!(
+            tab_menu_entry_kind(&toks("click on close right")),
+            "close-right"
+        );
+    }
+}
+
+/// Go: `browserstrip_test.go` — the Chromium tab strip read inside the header
+/// band and the tab requests run on the synthetic strip (switch, close,
+/// close-others, reopen, answer, new window, right click).
+#[cfg(test)]
+mod browserstrip_e2e_tests {
+    use super::*;
+    use crate::test_support::{
+        FakeActuator, FakeReporter, FrameSource, draw_page_text, fill, frame_capture,
+        new_synth_screen, new_test_space,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const CHROMIUM_WIN: Rect = Rect {
+        x0: 0,
+        y0: 27,
+        x1: 1920,
+        y1: 1080,
+    };
+
+    fn chromium_x11(title: &str, active: bool) -> String {
+        format!(
+            r#"{{"windows":[{{"id":31457286,"title":{title:?},"class":"chromium-browser","instance":"chromium-browser","type":"normal","x":0,"y":27,"width":1920,"height":1053,"active":{active},"state":[]}}]}}"#
+        )
+    }
+
+    /// Paints a maximized Chromium window the way Chromium draws it on the
+    /// Xfce desktop: the tab strip at the very top of the window, a tinted
+    /// strip with the active tab as a lighter face on it, one tab per 238 px
+    /// with a favicon, a title and a close mark, the new-tab "+" at the end,
+    /// and a toolbar under it (Go: `chromiumStripScreen`).
+    fn chromium_strip_screen(tabs: &[&str], active: usize, url: &str) -> (Frame, Vec<Rect>) {
+        let mut img = new_synth_screen(1920, 1080).with_panel().img;
+        fill(&mut img, Rect::new(0, 27, 1920, 1080), [255, 255, 255, 255]);
+        // The strip: its top edge a shade darker, the rest tinted.
+        fill(&mut img, Rect::new(0, 27, 1920, 34), [181, 195, 217, 255]);
+        fill(&mut img, Rect::new(0, 34, 1920, 66), [209, 224, 250, 255]);
+        let mut rects: Vec<Rect> = Vec::new();
+        let mut x = 0i32;
+        for (i, name) in tabs.iter().enumerate() {
+            if i == active {
+                fill(
+                    &mut img,
+                    Rect::new(x + 2, 35, x + 236, 66),
+                    [252, 252, 252, 255],
+                );
+            }
+            // the favicon: a small, light globe the reader takes for a mark
+            fill(
+                &mut img,
+                Rect::new(x + 57, 45, x + 67, 53),
+                [0x8a, 0x8a, 0x8a, 255],
+            );
+            let r = draw_page_text(&mut img, name, 13.0, [0x20, 0x20, 0x20, 255], x + 82, 40);
+            rects.push(r);
+            // the close mark (an ×) at the right end of the tab
+            let mark = [0x50, 0x50, 0x50, 255];
+            for d in -4..=4 {
+                img.set(x + 207 + d, 45 + d, mark);
+                img.set(x + 207 + d, 45 - d, mark);
+                img.set(x + 208 + d, 45 + d, mark);
+                img.set(x + 208 + d, 45 - d, mark);
+            }
+            x += 238;
+        }
+        // the new-tab "+"
+        fill(
+            &mut img,
+            Rect::new(x + 10, 43, x + 18, 44),
+            [0x40, 0x40, 0x40, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(x + 14, 39, x + 15, 48),
+            [0x40, 0x40, 0x40, 255],
+        );
+        // the toolbar: the navigation marks at the left, the address pill, the
+        // profile mark at the right.
+        fill(&mut img, Rect::new(0, 66, 1920, 113), [255, 255, 255, 255]);
+        fill(
+            &mut img,
+            Rect::new(14, 80, 34, 100),
+            [0x50, 0x50, 0x50, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(46, 80, 66, 100),
+            [0x50, 0x50, 0x50, 255],
+        );
+        fill(
+            &mut img,
+            Rect::new(120, 73, 1834, 108),
+            [241, 243, 244, 255],
+        );
+        draw_page_text(&mut img, url, 14.0, [0x20, 0x20, 0x20, 255], 160, 82);
+        fill(
+            &mut img,
+            Rect::new(1850, 78, 1872, 100),
+            [0x30, 0x90, 0xd8, 255],
+        );
+        // the page
+        draw_page_text(
+            &mut img,
+            "Example Domain",
+            20.0,
+            [0x10, 0x10, 0x10, 255],
+            760,
+            300,
+        );
+        (img, rects)
+    }
+
+    /// The tab strip of a Chromium window is at the very top of the window,
+    /// inside the header band the header probers find: it is the strip, not a
+    /// title bar — its tabs are read (the active one by its lighter face),
+    /// never the toolbar's labels under it (Go:
+    /// `TestChromiumStripReadInsideHeaderBand`).
+    #[test]
+    fn chromium_strip_read_inside_header_band() {
+        let tabs = [
+            "New Tab",
+            "Example Domain",
+            "Example Domain",
+            "Wikipedia",
+            "Kernel",
+            "Python",
+        ];
+        let title = "Welcome to Python.org - Chromium";
+        let (img, _) = chromium_strip_screen(&tabs, 5, "https://www.python.org/");
+        let s = new_test_space();
+        let wj = chromium_x11(title, true);
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &wj,
+            Point::new(1800, 90),
+            true,
+            Duration::ZERO,
+        );
+        // The window manager's header band, as x11.windows and pixel.header
+        // report it for a maximized window under the panel.
+        obs.add(Evidence {
+            concept_id: "desktop.window-header".into(),
+            prober_id: "x11.windows".into(),
+            conf: 0.85,
+            rect: Rect::new(0, 27, 1920, 61),
+            ..Default::default()
+        });
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        let win = X11Window {
+            id: 31457286,
+            title: title.into(),
+            class: "chromium-browser".into(),
+            x: 0,
+            y: 27,
+            width: 1920,
+            height: 1053,
+            active: true,
+            ..Default::default()
+        };
+        let st = r
+            .browser_strip_of(&Ctx::background(), &obs, &win)
+            .unwrap_or_else(|| {
+                panic!(
+                    "no strip read; tab evidence: {:?}",
+                    obs.evidence("browser.tab")
+                )
+            });
+        assert_eq!(
+            st.tabs.len(),
+            tabs.len(),
+            "tabs read = {} ({:?}), want {}",
+            st.tabs.len(),
+            st.labels,
+            tabs.len()
+        );
+        for (i, tb) in st.tabs.iter().enumerate() {
+            let (cx, _) = tb.center();
+            assert!(
+                cx >= (i as i32) * 238 && cx < ((i as i32) + 1) * 238,
+                "tab {i} at {tb:?} is not the {i}-th tab of the strip"
+            );
+        }
+        for (i, l) in st.labels.iter().enumerate() {
+            if l.trim().eq_ignore_ascii_case(tabs[i]) {
+                continue;
+            }
+            let fields: Vec<String> = tabs[i].split_whitespace().map(str::to_string).collect();
+            assert_ne!(
+                tab_label_matches(l, &fields),
+                0,
+                "tab {i} read {l:?}, want {:?}",
+                tabs[i]
+            );
+        }
+        assert_eq!(
+            st.active,
+            5,
+            "active tab = {} ({:?}), want 5 (the lighter face: Python)",
+            st.active,
+            label_at(&st.labels, st.active)
+        );
+    }
+
+    /// "switch to the tab with wikipedia": the tab is picked on the strip, its
+    /// label clicked, and the switch confirmed by the active face moving onto
+    /// it (Go: `TestSwitchToNamedTabClicksItsLabel`).
+    #[test]
+    fn switch_to_named_tab_clicks_its_label() {
+        let tabs = ["Example Domain", "Wikipedia", "kernel.org", "Python"];
+        let (before, _) = chromium_strip_screen(&tabs, 3, "https://www.python.org/");
+        let (after, _) = chromium_strip_screen(&tabs, 1, "https://www.wikipedia.org/");
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
+        let src_adv = src.clone();
+        let act_c = act.clone();
+        act.set_advance(move || {
+            if !act_c.clicks().is_empty() {
+                src_adv.advance();
+            }
+        });
+        let act_w = act.clone();
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            if act_w.clicks().is_empty() {
+                Ok(chromium_x11("Welcome to Python.org - Chromium", true))
+            } else {
+                Ok(chromium_x11("Wikipedia - Chromium", true))
+            }
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "sw1".into(),
+            request: "switch to the tab with wikipedia".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(10),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("switch tab");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.message()
+        );
+        let clicks = act.clicks();
+        assert_eq!(
+            clicks.len(),
+            1,
+            "clicks = {clicks:?}, want one click on the tab's label"
+        );
+        let (cx, cy) = clicks[0];
+        assert!(
+            (238..476).contains(&cx) && (36..=64).contains(&cy),
+            "the click ({cx},{cy}) is not on the second tab's label (238..476, 36..64)"
+        );
+        assert!(
+            act.keys().is_empty(),
+            "keys = {:?}, want none (a tab is shown by its click)",
+            act.keys()
+        );
+        let detail = rep.detail();
+        assert!(
+            detail.contains("switched to the tab") && detail.to_lowercase().contains("wikipedia"),
+            "detail = {detail:?}"
+        );
+    }
+
+    /// Switching to the tab that is shown already is "already so", with no
+    /// click (Go: `TestSwitchToShownTabIsAlreadySo`).
+    #[test]
+    fn switch_to_shown_tab_is_already_so() {
+        let tabs = ["Example Domain", "Wikipedia", "kernel.org"];
+        let (img, _) = chromium_strip_screen(&tabs, 1, "https://www.wikipedia.org/");
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img.clone()), Arc::new(img)]);
+        let src_adv = src.clone();
+        act.set_advance(move || src_adv.advance());
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            Ok(chromium_x11("Wikipedia - Chromium", true))
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "sw2".into(),
+            request: "switch to the tab with wikipedia".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("switch tab");
+        let detail = rep.detail();
+        assert!(
+            rep.status() == STATUS_COMPLETED && detail.contains("already"),
+            "status = {} ({}), want completed/already so",
+            rep.status(),
+            rep.message()
+        );
+        assert!(
+            act.clicks().is_empty(),
+            "clicks = {:?}, want none for the tab already shown",
+            act.clicks()
+        );
+    }
+
+    /// A tab the request names that is not on the strip is an honest miss: no
+    /// click anywhere (Go: `TestSwitchToUnknownTabFailsHonestly`).
+    #[test]
+    fn switch_to_unknown_tab_fails_honestly() {
+        let tabs = ["Example Domain", "Wikipedia", "kernel.org"];
+        let (img, _) = chromium_strip_screen(&tabs, 1, "https://www.wikipedia.org/");
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img.clone()), Arc::new(img)]);
+        let src_adv = src.clone();
+        act.set_advance(move || src_adv.advance());
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            Ok(chromium_x11("Wikipedia - Chromium", true))
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "sw3".into(),
+            request: "switch to the tab with gnome".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("switch tab");
+        assert_ne!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "reported success for a tab that is not there: {}",
+            rep.message()
+        );
+        assert!(
+            act.clicks().is_empty() && act.keys().is_empty(),
+            "acted on a tab that is not there: clicks={:?} keys={:?}",
+            act.clicks(),
+            act.keys()
+        );
+        assert!(
+            rep.detail().contains("gnome"),
+            "detail = {:?}, want it to name the tab that was not found",
+            rep.message()
+        );
+    }
+
+    /// "close the tab with kernel": a background tab whose close mark is on
+    /// the strip is closed by clicking that mark (the tab shown stays); when
+    /// the strip shows no close mark there, the tab is shown by a click on its
+    /// label and closed with Ctrl+W (Go: `TestCloseNamedTabShowsItThenClosesIt`).
+    #[test]
+    fn close_named_tab_shows_it_then_closes_it() {
+        let tabs = ["Example Domain", "Wikipedia", "kernel.org", "Python"];
+        let (shown, _) = chromium_strip_screen(&tabs, 3, "https://www.python.org/");
+        let (on_kernel, _) = chromium_strip_screen(&tabs, 2, "https://kernel.org/");
+        let (after, _) = chromium_strip_screen(
+            &["Example Domain", "Wikipedia", "Python"],
+            2,
+            "https://www.python.org/",
+        );
+        let run = |frames: Vec<Frame>| -> (Arc<FakeActuator>, Arc<FakeReporter>) {
+            let s = new_test_space();
+            let act = FakeActuator::new();
+            let rep = FakeReporter::new();
+            let nframes = frames.len();
+            let src = FrameSource::new(frames.into_iter().map(Arc::new).collect());
+            let cur = Arc::new(AtomicUsize::new(0));
+            let cur_adv = cur.clone();
+            let src_adv = src.clone();
+            let act_c = act.clone();
+            act.set_advance(move || {
+                if !act_c.keys().is_empty() || !act_c.clicks().is_empty() {
+                    let i = cur_adv.load(Ordering::SeqCst);
+                    if i + 1 < nframes {
+                        cur_adv.store(i + 1, Ordering::SeqCst);
+                    }
+                    src_adv.advance();
+                }
+            });
+            let cur_w = cur.clone();
+            let n = nframes;
+            let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+                if n == 4 && cur_w.load(Ordering::SeqCst) == 2 {
+                    return Ok(chromium_x11("kernel.org - Chromium", true));
+                }
+                Ok(chromium_x11("Welcome to Python.org - Chromium", true))
+            });
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "cl1".into(),
+                request: "close the tab with kernel".into(),
+                reporter: Some(rep.clone()),
+                actuator: Some(act.clone()),
+                no_sentinel: true,
+                capture: Some(frame_capture(&src)),
+                windows: Some(windows),
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(4),
+                retry_delay: Duration::from_millis(1),
+                max_time: Duration::from_secs(12),
+                ..Default::default()
+            });
+            r.run(&Ctx::background())
+                .expect("close the tab with kernel");
+            (act, rep)
+        };
+        // 1. The close mark on the strip: one click on it, no key, no tab switch.
+        let (act, rep) = run(vec![shown.clone(), after.clone()]);
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.message()
+        );
+        let mut click = (0i32, 0i32);
+        for c in act.clicks() {
+            if (36..=64).contains(&c.1) {
+                click = c;
+            }
+        }
+        // kernel.org is the third tab (476..714): its close mark is at its right end.
+        assert!(
+            (620..714).contains(&click.0) && (36..=64).contains(&click.1),
+            "the tab click {:?} is not the close mark of kernel.org's tab (620..714, 36..64); clicks={:?}",
+            click,
+            act.clicks()
+        );
+        assert!(
+            act.keys().is_empty(),
+            "keys = {:?}, want none (the close mark closes it)",
+            act.keys()
+        );
+        let detail = rep.detail();
+        assert!(
+            detail.contains("kernel") && detail.contains("3 tab(s) now (4 before)"),
+            "detail = {detail:?}, want the named tab and the strip count 4 → 3"
+        );
+        // 2. No close mark takes effect: the tab is shown by a click on its
+        // label and closed with Ctrl+W.
+        let (act2, rep2) = run(vec![shown.clone(), shown, on_kernel, after]);
+        assert_eq!(
+            rep2.status(),
+            STATUS_COMPLETED,
+            "fallback: status = {} ({})",
+            rep2.status(),
+            rep2.message()
+        );
+        assert_eq!(act2.keys(), vec!["ctrl+w".to_string()], "fallback keys");
+        let detail = rep2.detail();
+        assert!(
+            detail.contains("kernel") && detail.contains("3 tab(s) now (4 before)"),
+            "fallback detail = {detail:?}, want the named tab and the strip count 4 → 3"
+        );
+    }
+
+    /// "close all tabs except the active one": the tabs right of the active
+    /// one close from the right end, then the ones left of it from the left
+    /// end; the active tab stays and is the only one left (Go:
+    /// `TestCloseOtherTabsKeepsTheActiveOne`).
+    #[test]
+    fn close_other_tabs_keeps_the_active_one() {
+        let tabs = [
+            "New Tab",
+            "Example Domain",
+            "Wikipedia",
+            "Python",
+            "kernel.org",
+        ];
+        // active = 3 (Python): close kernel.org (right), then New Tab,
+        // Example Domain, Wikipedia (left of it, from the left).
+        let frames: Vec<(Vec<&str>, usize)> = vec![
+            (tabs.to_vec(), 3),
+            (tabs.to_vec(), 4), // kernel.org shown
+            (vec!["New Tab", "Example Domain", "Wikipedia", "Python"], 3),
+            (vec!["New Tab", "Example Domain", "Wikipedia", "Python"], 0), // New Tab shown
+            (vec!["Example Domain", "Wikipedia", "Python"], 0),
+            (vec!["Example Domain", "Wikipedia", "Python"], 0), // Example Domain shown
+            (vec!["Wikipedia", "Python"], 0),
+            (vec!["Wikipedia", "Python"], 0), // Wikipedia shown
+            (vec!["Python"], 0),
+        ];
+        let mut imgs: Vec<Arc<Frame>> = Vec::new();
+        let mut titles: Vec<String> = Vec::new();
+        for (ftabs, factive) in &frames {
+            let title = format!("{} - Chromium", ftabs[*factive]);
+            let (img, _) = chromium_strip_screen(ftabs, *factive, "https://example.com/");
+            imgs.push(Arc::new(img));
+            titles.push(title);
+        }
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(imgs);
+        let cur = Arc::new(AtomicUsize::new(0));
+        let cur_adv = cur.clone();
+        let src_adv = src.clone();
+        let act_c = act.clone();
+        let last = Arc::new(AtomicUsize::new(0));
+        let last_adv = last.clone();
+        let n = titles.len();
+        act.set_advance(move || {
+            // Only a click or a key changes the screen (the pointer move does not).
+            let now = act_c.clicks().len() + act_c.keys().len();
+            if now != last_adv.load(Ordering::SeqCst) {
+                last_adv.store(now, Ordering::SeqCst);
+                let i = cur_adv.load(Ordering::SeqCst);
+                if i + 1 < n {
+                    cur_adv.store(i + 1, Ordering::SeqCst);
+                }
+                src_adv.advance();
+            }
+        });
+        let titles_w = titles.clone();
+        let cur_w = cur.clone();
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            let i = cur_w.load(Ordering::SeqCst).min(titles_w.len() - 1);
+            Ok(chromium_x11(&titles_w[i], true))
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "cl2".into(),
+            request: "close all tabs except the active one".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(30),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("close other tabs");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.message()
+        );
+        assert_eq!(
+            act.keys().len(),
+            4,
+            "keys = {:?}, want 4 × ctrl+w (one per other tab)",
+            act.keys()
+        );
+        let detail = rep.detail();
+        assert!(
+            detail.contains("closed 4 tab(s)") && detail.contains("Python"),
+            "detail = {detail:?}, want 4 closed and Python kept"
+        );
+        // The click before each close landed on a tab of the strip, never on
+        // the kept tab (Python's place at the time of the click).
+        for (i, c) in act.clicks().iter().enumerate() {
+            assert!(
+                (36..=64).contains(&c.1),
+                "click {i} at ({},{}) is not on the tab strip",
+                c.0,
+                c.1
+            );
+        }
+    }
+
+    /// "reopen the closed tab": Ctrl+Shift+T, confirmed by the strip showing
+    /// one tab more; the tab still missing is a failure
+    /// (Go: `TestReopenClosedTabConfirmsOnTheStrip`).
+    #[test]
+    fn reopen_closed_tab_confirms_on_the_strip() {
+        let (three, _) = chromium_strip_screen(
+            &["New Tab", "Wikipedia", "Python"],
+            2,
+            "https://www.python.org/",
+        );
+        let (four, _) = chromium_strip_screen(
+            &["New Tab", "Wikipedia", "kernel.org", "Python"],
+            2,
+            "https://kernel.org/",
+        );
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(three.clone()), Arc::new(four)]);
+        let src_adv = src.clone();
+        let act_c = act.clone();
+        act.set_advance(move || {
+            if !act_c.keys().is_empty() {
+                src_adv.advance();
+            }
+        });
+        let act_w = act.clone();
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            if act_w.keys().is_empty() {
+                Ok(chromium_x11("Python - Chromium", true))
+            } else {
+                Ok(chromium_x11("kernel.org - Chromium", true))
+            }
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "re1".into(),
+            request: "reopen the closed tab".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows.clone()),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(10),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("reopen the closed tab");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.message()
+        );
+        assert_eq!(act.keys(), vec!["ctrl+shift+t".to_string()], "keys");
+        assert!(
+            rep.detail().contains("4 tab(s) now (3 before)"),
+            "detail = {:?}",
+            rep.detail()
+        );
+        // Nothing comes back: a failure, never a claimed reopen.
+        let act2 = FakeActuator::new();
+        let rep2 = FakeReporter::new();
+        let src2 = FrameSource::new(vec![Arc::new(three.clone()), Arc::new(three)]);
+        let src2_adv = src2.clone();
+        let act2_c = act2.clone();
+        let act2_w = act2.clone();
+        act2.set_advance(move || {
+            if !act2_c.keys().is_empty() {
+                src2_adv.advance();
+            }
+        });
+        let windows2 = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            if act2_w.keys().is_empty() {
+                Ok(chromium_x11("Python - Chromium", true))
+            } else {
+                Ok(chromium_x11("kernel.org - Chromium", true))
+            }
+        });
+        let mut r2 = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "re2".into(),
+            request: "reopen the closed tab".into(),
+            reporter: Some(rep2.clone()),
+            actuator: Some(act2.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src2)),
+            windows: Some(windows2),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        r2.run(&Ctx::background()).expect("reopen the closed tab");
+        assert_ne!(
+            rep2.status(),
+            STATUS_COMPLETED,
+            "claimed a reopen with no tab back: {}",
+            rep2.message()
+        );
+    }
+
+    /// Questions about the tabs are answered from the strip: which tab is
+    /// active, what tabs are open, how many (Go: `TestTabsAnswerReadsTheStrip`).
+    #[test]
+    fn tabs_answer_reads_the_strip() {
+        let tabs = [
+            "New Tab",
+            "Example Domain",
+            "Wikipedia",
+            "kernel.org",
+            "Python",
+        ];
+        let (img, _) = chromium_strip_screen(&tabs, 4, "https://www.python.org/");
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img.clone()), Arc::new(img)]);
+        let src_adv = src.clone();
+        act.set_advance(move || src_adv.advance());
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            Ok(chromium_x11("Welcome to Python.org - Chromium", true))
+        });
+        let run = |request: &str, task: &str| -> Arc<FakeReporter> {
+            let mut r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: task.into(),
+                request: request.into(),
+                reporter: Some(rep.clone()),
+                actuator: Some(act.clone()),
+                no_sentinel: true,
+                capture: Some(frame_capture(&src)),
+                windows: Some(windows.clone()),
+                poll_base: Duration::from_millis(1),
+                poll_max: Duration::from_millis(4),
+                retry_delay: Duration::from_millis(1),
+                max_time: Duration::from_secs(10),
+                ..Default::default()
+            });
+            r.run(&Ctx::background())
+                .unwrap_or_else(|e| panic!("{request}: {e}"));
+            rep.clone()
+        };
+        let rep1 = run("which tab is active?", "qa1");
+        assert_eq!(
+            rep1.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep1.status(),
+            rep1.message()
+        );
+        let detail = rep1.detail();
+        assert!(
+            detail.contains("The active tab is \"Python\"") && detail.contains("5 tab(s)"),
+            "detail = {detail:?}, want the active tab Python and the tab count"
+        );
+        // "what tabs are open?" lists them.
+        let rep2 = run("what tabs are open?", "qa2");
+        let msg = rep2.message();
+        for w in [
+            "5 tab(s) are open",
+            "New",
+            "ikipedia",
+            "ernel",
+            "Python",
+            "the active one is \"Python\"",
+        ] {
+            assert!(msg.contains(w), "detail = {msg:?}, want {w:?}");
+        }
+        // "how many tabs are open?" counts.
+        let rep3 = run("how many tabs are open?", "qa3");
+        assert!(
+            rep3.message().contains("5 tab(s) are open"),
+            "detail = {:?}, want the count",
+            rep3.message()
+        );
+    }
+
+    /// "open a new window" with a browser on screen: Ctrl+N, confirmed by the
+    /// window manager listing one more browser window (Go:
+    /// `TestNewBrowserWindowConfirmsOnTheWindowList`).
+    #[test]
+    fn new_browser_window_confirms_on_the_window_list() {
+        let (img, _) = chromium_strip_screen(&["Wikipedia"], 0, "https://wikipedia.org/");
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img.clone()), Arc::new(img)]);
+        let src_adv = src.clone();
+        act.set_advance(move || src_adv.advance());
+        let act_w = act.clone();
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            if act_w.keys().is_empty() {
+                Ok(chromium_x11("Wikipedia - Chromium", true))
+            } else {
+                Ok(r#"{"windows":[{"id":31457286,"title":"Wikipedia - Chromium","class":"chromium-browser","instance":"chromium-browser","type":"normal","x":0,"y":27,"width":1920,"height":1053,"active":false,"state":[]},{"id":31457287,"title":"New Tab - Chromium","class":"chromium-browser","instance":"chromium-browser","type":"normal","x":100,"y":80,"width":1200,"height":900,"active":true,"state":[]}]}"#.to_string())
+            }
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "nw1".into(),
+            request: "open a new window".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(10),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("open a new window");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.message()
+        );
+        assert_eq!(act.keys(), vec!["ctrl+n".to_string()], "keys");
+    }
+
+    /// "right click on the tab with wikipedia": a right click on that tab's
+    /// label opens its context menu — confirmed by the window manager listing
+    /// the menu window; no left click, no key, and the tab shown is not
+    /// changed (Go: `TestRightClickTabOpensItsMenu`).
+    #[test]
+    fn right_click_tab_opens_its_menu() {
+        let tabs = ["Example Domain", "Wikipedia", "kernel.org"];
+        let (img, _) = chromium_strip_screen(&tabs, 2, "https://kernel.org/");
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img.clone()), Arc::new(img.clone())]);
+        let src_adv = src.clone();
+        act.set_advance(move || src_adv.advance());
+        let act_w = act.clone();
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            let ws = chromium_x11("kernel.org - Chromium", true);
+            if !act_w.right_clicks().is_empty() {
+                let base = ws.trim_end_matches("]}").to_string();
+                return Ok(format!(
+                    r#"{base},{{"id":31457365,"title":"","class":"chromium-browser","instance":"chromium-browser","type":"menu","x":478,"y":39,"width":410,"height":578,"overrideRedirect":true,"state":[]}}]}}"#
+                ));
+            }
+            Ok(ws)
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "rc1".into(),
+            request: "right click on the tab with wikipedia".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows.clone()),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(10),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("right click on the tab");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.message()
+        );
+        let rc = act.right_clicks();
+        assert!(
+            rc.len() == 1 && act.clicks().is_empty() && act.keys().is_empty(),
+            "right-clicks={:?} clicks={:?} keys={:?}, want one right click only",
+            rc,
+            act.clicks(),
+            act.keys()
+        );
+        let (cx, cy) = rc[0];
+        assert!(
+            (238..476).contains(&cx) && (36..=64).contains(&cy),
+            "the right click ({cx},{cy}) is not on the second tab's label (238..476, 36..64)"
+        );
+        let detail = rep.detail();
+        assert!(
+            detail.contains("opened the menu of the tab")
+                && detail.to_lowercase().contains("wikipedia"),
+            "detail = {detail:?}"
+        );
+        // Without a menu appearing, the right click is not claimed as a success.
+        let act2 = FakeActuator::new();
+        let rep2 = FakeReporter::new();
+        let src2 = FrameSource::new(vec![Arc::new(img.clone()), Arc::new(img)]);
+        let src2_adv = src2.clone();
+        act2.set_advance(move || src2_adv.advance());
+        let windows2 = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            Ok(chromium_x11("kernel.org - Chromium", true))
+        });
+        let mut r2 = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "rc2".into(),
+            request: "right click on the tab with wikipedia".into(),
+            reporter: Some(rep2.clone()),
+            actuator: Some(act2.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src2)),
+            windows: Some(windows2),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        r2.run(&Ctx::background()).expect("right click on the tab");
+        assert_ne!(
+            rep2.status(),
+            STATUS_COMPLETED,
+            "claimed the menu opened without one: {}",
+            rep2.message()
+        );
+    }
+
+    /// Live frames of a maximized Chromium window (read off the desktop): the
+    /// strip is read tab by tab and the active tab is the one with the lighter
+    /// face (Go: `TestLiveChromiumStrips`, needs the recorded screenshots in
+    /// `testdata/`; ignored by default).
+    #[test]
+    #[ignore]
+    fn live_chromium_strips() {
+        let cases = [
+            (
+                "testdata/chromium-strip1.png",
+                "Example Domain - Chromium",
+                1,
+                0,
+                "Example",
+                "Example",
+            ),
+            (
+                "testdata/chromium-strip6.png",
+                "Example Domain - Chromium",
+                6,
+                5,
+                "New Tab",
+                "Example Domain",
+            ),
+            (
+                "testdata/chromium-strip12.png",
+                "Wikipedia - Chromium",
+                12,
+                11,
+                "New Tab",
+                "viki wiki",
+            ),
+        ];
+        for (file, title, ntabs, active, first, active_label) in cases {
+            let Ok(raw) = std::fs::read(file) else {
+                eprintln!("skip {file}: {file} not found");
+                continue;
+            };
+            let Ok(img) = image::load_from_memory(&raw) else {
+                panic!("{file}: cannot decode");
+            };
+            let img = Frame::from_rgba(
+                img.to_rgba8().width(),
+                img.to_rgba8().height(),
+                img.to_rgba8().into_raw(),
+            );
+            let s = new_test_space();
+            let wj = chromium_x11(title, true);
+            let obs = s.new_observation(
+                Some(Arc::new(img)),
+                &wj,
+                Point::new(1768, 87),
+                true,
+                Duration::ZERO,
+            );
+            let r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                ..Default::default()
+            });
+            let win = X11Window {
+                id: 31457286,
+                title: title.into(),
+                class: "chromium-browser".into(),
+                x: 0,
+                y: 27,
+                width: 1920,
+                height: 1053,
+                active: true,
+                ..Default::default()
+            };
+            let Some(st) = r.browser_strip_of(&Ctx::background(), &obs, &win) else {
+                panic!("{file}: no strip read");
+            };
+            assert_eq!(
+                st.tabs.len(),
+                ntabs,
+                "{file}: tabs read = {} ({:?})",
+                st.tabs.len(),
+                st.labels
+            );
+            assert_eq!(
+                st.active,
+                active,
+                "{file}: active = {} ({:?}), want {active}",
+                st.active,
+                label_at(&st.labels, st.active)
+            );
+            let f: Vec<String> = first.split_whitespace().map(str::to_string).collect();
+            assert_ne!(
+                tab_label_matches(&st.labels[0], &f),
+                0,
+                "{file}: first tab reads {:?}",
+                st.labels[0]
+            );
+            let al: Vec<String> = active_label
+                .split_whitespace()
+                .map(str::to_string)
+                .collect();
+            assert_ne!(
+                tab_label_matches(&st.labels[st.active as usize], &al),
+                0,
+                "{file}: the active tab reads {:?}",
+                st.labels[st.active as usize]
+            );
+            for (i, tb) in st.tabs.iter().enumerate() {
+                assert!(
+                    tb.y0 <= 66 && tb.y1 >= 36 && (i == 0 || tb.x0 > st.tabs[i - 1].x0),
+                    "{file}: tab {i} at {tb:?} is not in the strip row, in order"
+                );
+            }
+        }
     }
 }

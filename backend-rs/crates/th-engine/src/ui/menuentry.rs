@@ -1560,10 +1560,10 @@ mod tests {
         let set = |v: &[&str]| -> HashSet<String> { v.iter().map(|s| s.to_string()).collect() };
         let before = set(&["run program", "terminal emulator", "file manager", "settings"]);
         let noise = set(&["run program", "terrninal emulator", "file manager", "settings"]);
-        assert!(!submenu_texts_changed(&before, &noise), "one line read differently is not a submenu");
+        assert!(!super::submenu_texts_changed(&before, &noise), "one line read differently is not a submenu");
         let sub = set(&["general", "privacy", "about"]);
-        assert!(submenu_texts_changed(&before, &sub), "a replaced list is a submenu");
-        assert!(!submenu_texts_changed(&before, &before), "an unchanged menu is not a submenu");
+        assert!(super::submenu_texts_changed(&before, &sub), "a replaced list is a submenu");
+        assert!(!super::submenu_texts_changed(&before, &before), "an unchanged menu is not a submenu");
     }
 
     /// A request picking a browser tab by its name or place on the strip is the
@@ -2101,5 +2101,125 @@ mod menuentry_suite_tests {
         ];
         meet_alternatives(&mut other);
         assert_eq!(other[1].status, "waiting", "an unrelated expectation was marked met");
+    }
+}
+
+#[cfg(test)]
+mod menuentry_fix_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    /// Go `TestWordSimilarForMenuEntries`: the letter reader's misreads of a
+    /// menu entry ("Terrninal Emulator") still name the program; a different
+    /// word does not.
+    #[test]
+    fn word_similar_for_menu_entries() {
+        let cases: &[(&str, &str, bool)] = &[
+            ("Terrninal", "terminal", true),
+            ("tbrrninal", "terminal", true),
+            ("terminal", "terminal", true),
+            ("Fi1e", "file", true),
+            ("Manager", "manager", true),
+            ("help", "terminal", false),
+            ("log", "terminal", false),
+        ];
+        for (read, want, ok) in cases {
+            assert_eq!(word_similar(read, want), *ok, "wordSimilar({read:?}, {want:?})");
+        }
+        assert!(
+            contains_similar_phrase(&["run", "Terrninal", "Emulator"], &["terminal"]),
+            "a misread two-word entry should still name the terminal"
+        );
+        assert!(
+            !contains_similar_phrase(&["log", "out"], &["terminal"]),
+            "an unrelated entry must not name the terminal"
+        );
+    }
+
+    /// Go `TestSubmenuTextsChanged`: the menu's read texts drifting by a line
+    /// between two frames is the letter reader's noise, not a submenu: only a
+    /// replaced list counts as one.
+    #[test]
+    fn submenu_texts_changed() {
+        let set = |names: &[&str]| -> HashSet<String> { names.iter().map(|s| s.to_string()).collect() };
+        let before = set(&["run program", "terminal emulator", "file manager", "settings"]);
+        let noise = set(&["run program", "terrninal emulator", "file manager", "settings"]);
+        assert!(!super::submenu_texts_changed(&before, &noise), "one line read differently is not a submenu");
+        let sub = set(&["general", "privacy", "about"]);
+        assert!(super::submenu_texts_changed(&before, &sub), "a replaced list is a submenu");
+        assert!(!super::submenu_texts_changed(&before, &before), "an unchanged menu is not a submenu");
+    }
+
+    /// Go `TestR4iMenuEntryLabelUsesTheRequestNameNotTheDisplayPlaceholder`.
+    #[test]
+    fn r4i_menu_entry_label_uses_the_request_name_not_the_display_placeholder() {
+        let res = Resolution {
+            concept_id: "display".to_string(),
+            concept_name: "display".to_string(),
+            action_id: "act.move".to_string(),
+            tokens: vec!["hover".into(), "over".into(), "system".into()],
+            ..Default::default()
+        };
+        assert_eq!(menu_entry_label(&res), "system", "want the entry named by the request (system)");
+        let res = Resolution {
+            concept_id: "display".to_string(),
+            concept_name: "display".to_string(),
+            action_id: "act.open".to_string(),
+            tokens: vec!["open".into(), "multimedia".into()],
+            ..Default::default()
+        };
+        assert_eq!(menu_entry_label(&res), "multimedia", "want multimedia");
+        // A real concept keeps its own name.
+        let res = Resolution {
+            concept_id: "desktop.settings-manager".to_string(),
+            concept_name: "Settings".to_string(),
+            action_id: "act.open".to_string(),
+            tokens: vec!["open".into(), "settings".into()],
+            ..Default::default()
+        };
+        assert_eq!(menu_entry_label(&res), "Settings");
+        assert_eq!(menu_entry_label(&Resolution::default()), "");
+    }
+
+    /// Go `TestR4iHoverFailureMessageUsesTheNamedEntry`.
+    #[test]
+    fn r4i_hover_failure_message_uses_the_named_entry() {
+        let res = Resolution {
+            concept_id: "display".to_string(),
+            concept_name: "display".to_string(),
+            action_id: "act.move".to_string(),
+            tokens: vec!["hover".into(), "over".into(), "system".into()],
+            ..Default::default()
+        };
+        assert!(
+            menu_entry_label(&res).contains("system"),
+            "hover over system must name system: {:?}",
+            menu_entry_label(&res)
+        );
+    }
+}
+
+#[cfg(test)]
+mod r5b_menuentry_tests {
+    use super::*;
+
+    /// Go `TestR5bMenuEntryScorePrefersExactLabel`: the entry named is the
+    /// line that IS the name ("Settings"), not a longer label that only
+    /// starts with it ("Settings Manager"/"Settings Editor").
+    #[test]
+    fn r5b_menu_entry_score_prefers_exact_label() {
+        let got = menu_entry_score("Settings", "settings", &[]);
+        let want = menu_entry_score("Settings Manager", "settings", &[]);
+        assert!(got > want, "literal score: Settings {got} vs Settings Manager {want}, want the exact line higher");
+        let got = menu_entry_score("Settings Manager", "settings manager", &[]);
+        let want = menu_entry_score("Settings", "settings manager", &[]);
+        assert!(got > want, "literal score for 'settings manager': {got} vs {want}, want the exact line higher");
+        let names = vec!["settings".to_string(), "settings manager".to_string()];
+        let got = menu_entry_score("Settings Editor", "settings", &names);
+        let want = menu_entry_score("Settings Manager", "settings", &names);
+        assert!(
+            got < want,
+            "with a submenu open: Settings Editor {got} vs Settings Manager {want}, want the exact alias higher"
+        );
     }
 }

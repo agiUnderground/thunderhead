@@ -42,7 +42,13 @@ impl Runner {
                 // editor") is not done because the program is already open:
                 // the file named has to be opened in it, so the program is
                 // run with the path.
-                if res.params.get("path").and_then(|v| v.as_str()).map(|p| !p.is_empty()).unwrap_or(false) {
+                if res
+                    .params
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(|p| !p.is_empty())
+                    .unwrap_or(false)
+                {
                     return false;
                 }
                 // A program is open when the window manager lists one of its
@@ -64,12 +70,23 @@ impl Runner {
                                     "judge",
                                     thing,
                                     "desktop.output",
-                                    &format!("{} is on screen already in the terminal: {}", res.concept_name, ev),
+                                    &format!(
+                                        "{} is on screen already in the terminal: {}",
+                                        res.concept_name, ev
+                                    ),
                                 );
                                 return true;
                             }
                         }
-                        self.event("judge", thing, "", &format!("{} is not on screen in any terminal window", res.concept_name));
+                        self.event(
+                            "judge",
+                            thing,
+                            "",
+                            &format!(
+                                "{} is not on screen in any terminal window",
+                                res.concept_name
+                            ),
+                        );
                         return false;
                     }
                     let mut open = 0;
@@ -82,7 +99,9 @@ impl Runner {
                             continue;
                         }
                         let named = program_named_by(self.s.graph(), &w);
-                        if !named.is_empty() && (named == **thing || self.s.graph().is_a(&named, thing)) {
+                        if !named.is_empty()
+                            && (named == **thing || self.s.graph().is_a(&named, thing))
+                        {
                             open += 1;
                         }
                     }
@@ -93,7 +112,10 @@ impl Runner {
                         "judge",
                         thing,
                         "x11.windows",
-                        &format!("{} is on screen already ({} window(s))", res.concept_name, open),
+                        &format!(
+                            "{} is on screen already ({} window(s))",
+                            res.concept_name, open
+                        ),
                     );
                     return true;
                 }
@@ -104,7 +126,12 @@ impl Runner {
                 // A website: on screen only when the site the request names
                 // is the one shown (the browser may be showing another site).
                 if thing == "web.site" {
-                    if let Some(want) = res.params.get("domain").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    if let Some(want) = res
+                        .params
+                        .get("domain")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
                         let mut shown = String::new();
                         if let Some(anchor) = &inst.anchor {
                             shown = anchor.detail_string("site");
@@ -114,13 +141,18 @@ impl Runner {
                                 "judge",
                                 thing,
                                 "",
-                                &format!("the browser shows {:?}, not {}: the site named is opened", shown, want),
+                                &format!(
+                                    "the browser shows {:?}, not {}: the site named is opened",
+                                    shown, want
+                                ),
                             );
                             return false;
                         }
                     }
                 }
-                if self.s.graph().has_part_to(thing, C_WINDOW) && !self.s.graph().is_a(thing, C_WINDOW) {
+                if self.s.graph().has_part_to(thing, C_WINDOW)
+                    && !self.s.graph().is_a(thing, C_WINDOW)
+                {
                     // A program is open when its window is on screen, not
                     // when an icon or a menu entry stands for it — and not
                     // when some other window merely shows the word.
@@ -135,7 +167,9 @@ impl Runner {
                                 break;
                             }
                             let named = program_named_by(self.s.graph(), &w);
-                            if !named.is_empty() && (named == **thing || self.s.graph().is_a(&named, thing)) {
+                            if !named.is_empty()
+                                && (named == **thing || self.s.graph().is_a(&named, thing))
+                            {
                                 open = true;
                                 break;
                             }
@@ -145,7 +179,15 @@ impl Runner {
                         return false;
                     }
                 }
-                self.event("judge", thing, "", &format!("{} is on screen already (p={:.2})", res.concept_name, inst.posterior));
+                self.event(
+                    "judge",
+                    thing,
+                    "",
+                    &format!(
+                        "{} is on screen already (p={:.2})",
+                        res.concept_name, inst.posterior
+                    ),
+                );
                 true
             }
             "act.close" | "act.close-all" | "act.minimize-all" | "act.show-desktop" => {
@@ -157,7 +199,10 @@ impl Runner {
                         "judge",
                         act_on,
                         "",
-                        &format!("no {} on screen: nothing to {}", res.concept_name, res.action_name),
+                        &format!(
+                            "no {} on screen: nothing to {}",
+                            res.concept_name, res.action_name
+                        ),
                     );
                     return true;
                 }
@@ -254,7 +299,13 @@ impl Runner {
     /// Closes every window and menu on screen (or, for one program, only its
     /// windows) through each thing's own way of being closed, confirming each
     /// is gone.
-    pub fn close_all(&mut self, ctx: &Ctx, res: &Resolution, minimize: bool, others: bool) -> anyhow::Result<()> {
+    pub fn close_all(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        minimize: bool,
+        others: bool,
+    ) -> anyhow::Result<()> {
         self.close_windows(ctx, res, 0, minimize, others)
     }
 }
@@ -274,7 +325,18 @@ pub fn critical_rank(level: &str) -> i32 {
 /// twice, or said so in so many words).
 pub fn confirmed(request: &str) -> bool {
     let t = request.to_lowercase();
-    for w in ["yes", "confirm", "confirmed", "i am sure", "i'm sure", "really", "definitely", "please do", "do it", "force"] {
+    for w in [
+        "yes",
+        "confirm",
+        "confirmed",
+        "i am sure",
+        "i'm sure",
+        "really",
+        "definitely",
+        "please do",
+        "do it",
+        "force",
+    ] {
         if t.contains(w) {
             return true;
         }
@@ -327,15 +389,36 @@ impl Runner {
     /// Closes up to `count` windows (0 = all windows and menus) on screen,
     /// confirming each is gone. When a window's close button is not found
     /// visually, it focuses that specific window's header and sends Alt+F4.
-    pub fn close_windows(&mut self, ctx: &Ctx, res: &Resolution, count: i32, minimize: bool, others: bool) -> anyhow::Result<()> {
-        let deadline: Option<Instant> = if !self.deps.max_time.is_zero() { Some(Instant::now() + self.deps.max_time) } else { None };
+    pub fn close_windows(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        count: i32,
+        minimize: bool,
+        others: bool,
+    ) -> anyhow::Result<()> {
+        let deadline: Option<Instant> = if !self.deps.max_time.is_zero() {
+            Some(Instant::now() + self.deps.max_time)
+        } else {
+            None
+        };
         let timed_out = || deadline.map(|d| Instant::now() > d).unwrap_or(false);
         let screen = obs_rect_size(self);
-        let where_ = res.params.get("where").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let where_ = res
+            .params
+            .get("where")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         // "the bigger terminal window", "the smallest one": the size picks
         // which window is meant (its area on screen — a maximized window is
         // the biggest there is), like a side or a corner does.
-        let size = res.params.get("size").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let size = res
+            .params
+            .get("size")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let mut program_id = self.close_program_scope(res);
         // "close the clock popup", "close the calendar", "close that menu":
         // only popups are candidates — never the windows of programs.
@@ -358,8 +441,16 @@ impl Runner {
         let mut unclosed: Vec<X11Window> = Vec::new();
         let mut blocked_notes: HashSet<String> = HashSet::new();
         let mut closed = 0i32;
-        let close_action = if minimize { "act.minimize" } else { "act.close" };
-        let (verb, verb_fail) = if minimize { ("minimized", "be minimized") } else { ("closed", "be closed") };
+        let close_action = if minimize {
+            "act.minimize"
+        } else {
+            "act.close"
+        };
+        let (verb, verb_fail) = if minimize {
+            ("minimized", "be minimized")
+        } else {
+            ("closed", "be closed")
+        };
         let max_rounds = if count > 0 { 6.max(count * 2 + 2) } else { 6 };
         for round in 0..max_rounds {
             if timed_out() {
@@ -370,7 +461,7 @@ impl Runner {
             }
             let mut obs = self.observe(ctx, true);
             if obs.is_none() && ctx.is_done() {
-                return self.cancel(ctx);
+                return Err(self.cancel(ctx));
             }
             // A program whose window was asked to close may put up its own
             // confirmation dialog: it is answered first — and it is never
@@ -381,7 +472,12 @@ impl Runner {
                     if let Some(d) = dlg {
                         let mut cid = 0u32;
                         for w in x11_windows_of(o) {
-                            if w.id != d.win.id && w.app() && !w.minimized && !confirm_dialog_window(&w) && self.same_program_window(&w, &d.win) {
+                            if w.id != d.win.id
+                                && w.app()
+                                && !w.minimized
+                                && !confirm_dialog_window(&w)
+                                && self.same_program_window(&w, &d.win)
+                            {
                                 cid = w.id;
                                 break;
                             }
@@ -414,7 +510,7 @@ impl Runner {
                             // a "Save changes?" dialog on an untitled
                             // document: Cancel was clicked, nothing is lost
                             let note = self.save_dialog_note.clone();
-                            return self.fail(ctx, &note);
+                            return Err(self.fail(ctx, &note));
                         }
                     }
                 }
@@ -443,7 +539,11 @@ impl Runner {
                         "recognize",
                         &program_id,
                         "x11.windows",
-                        &format!("{} {} window(s) exactly as the window manager lists them", targets.len(), res.concept_name),
+                        &format!(
+                            "{} {} window(s) exactly as the window manager lists them",
+                            targets.len(),
+                            res.concept_name
+                        ),
                     );
                 } else {
                     // The pixels know the program's windows: only those, and
@@ -511,7 +611,11 @@ impl Runner {
                     }
                     return self.finish(
                         STATUS_COMPLETED,
-                        &format!("close {}: no {} is open — nothing to close", ep_request(self), what),
+                        &format!(
+                            "close {}: no {} is open — nothing to close",
+                            ep_request(self),
+                            what
+                        ),
                     );
                 }
             }
@@ -529,7 +633,11 @@ impl Runner {
                 // Only what lies in the named region: for "everything on the
                 // left" strictly; for one named window ("the right one") the
                 // region may name a side among the candidates.
-                let in_region_targets: Vec<Arc<Instance>> = targets.iter().filter(|t| in_region(t.rect)).cloned().collect();
+                let in_region_targets: Vec<Arc<Instance>> = targets
+                    .iter()
+                    .filter(|t| in_region(t.rect))
+                    .cloned()
+                    .collect();
                 if !in_region_targets.is_empty() || count == 0 {
                     targets = in_region_targets;
                 } else if round > 0 || closed > 0 {
@@ -595,7 +703,10 @@ impl Runner {
                                     if !cname.is_empty() {
                                         what = format!("the {}", cname);
                                     }
-                                    let note = format!("kept {} open — you asked me not to close it ({:?})", what, c.text);
+                                    let note = format!(
+                                        "kept {} open — you asked me not to close it ({:?})",
+                                        what, c.text
+                                    );
                                     self.event("judge", &res.concept_id, "", &note);
                                     report.push(note);
                                 }
@@ -623,7 +734,10 @@ impl Runner {
                         let (gone, left_min) = self.close_minimized(ctx, &mins);
                         closed += gone;
                         if gone > 0 {
-                            report.push(format!("{} minimized window(s) closed through the window manager", gone));
+                            report.push(format!(
+                                "{} minimized window(s) closed through the window manager",
+                                gone
+                            ));
                         }
                         if !left_min.is_empty() {
                             report.push(format!(
@@ -651,7 +765,11 @@ impl Runner {
                             "judge",
                             &res.concept_id,
                             "x11.windows",
-                            &format!("{} window(s) are minimized already ({}): the desktop is shown", mins.len(), x11_titles(&mins)),
+                            &format!(
+                                "{} window(s) are minimized already ({}): the desktop is shown",
+                                mins.len(),
+                                x11_titles(&mins)
+                            ),
                         );
                         return self.finish(
                             STATUS_COMPLETED,
@@ -669,7 +787,12 @@ impl Runner {
             // One thing once: a window seen as a window and as a dialog is one.
             // Two windows the window manager lists with different ids are two
             // windows however exactly they lie on one another.
-            let is_x11 = |i: &Arc<Instance>| i.anchor.as_ref().map(|a| a.prober_id == "x11.windows").unwrap_or(false);
+            let is_x11 = |i: &Arc<Instance>| {
+                i.anchor
+                    .as_ref()
+                    .map(|a| a.prober_id == "x11.windows")
+                    .unwrap_or(false)
+            };
             let mut uniq: Vec<Arc<Instance>> = Vec::new();
             for t in targets {
                 let mut dup: Option<usize> = None;
@@ -683,7 +806,10 @@ impl Runner {
                         }
                         continue;
                     }
-                    if u.rect.iou(&t.rect) >= 0.5 || u.rect.contains_rect(&t.rect) || t.rect.contains_rect(&u.rect) {
+                    if u.rect.iou(&t.rect) >= 0.5
+                        || u.rect.contains_rect(&t.rect)
+                        || t.rect.contains_rect(&u.rect)
+                    {
                         dup = Some(i);
                         break;
                     }
@@ -710,7 +836,10 @@ impl Runner {
                             if tid != 0 && d.win.id == tid {
                                 return false;
                             }
-                            if tid == 0 && (d.win.rect().contains_rect(&t.rect) || d.win.rect().iou(&t.rect) >= 0.5) {
+                            if tid == 0
+                                && (d.win.rect().contains_rect(&t.rect)
+                                    || d.win.rect().iou(&t.rect) >= 0.5)
+                            {
                                 return false;
                             }
                         }
@@ -732,17 +861,26 @@ impl Runner {
                     "recognize",
                     C_WINDOW,
                     "",
-                    &format!("round {}: {} thing(s) to act on ({})", round, targets.len(), named.join("; ")),
+                    &format!(
+                        "round {}: {} thing(s) to act on ({})",
+                        round,
+                        targets.len(),
+                        named.join("; ")
+                    ),
                 );
             }
             for t in targets.clone() {
                 if ctx.is_done() {
-                    return self.cancel(ctx);
+                    return Err(self.cancel(ctx));
                 }
                 if timed_out() || (count > 0 && closed >= count) {
                     break;
                 }
-                let goal = if minimize && t.concept_id == C_WINDOW { "act.minimize" } else { "act.close" };
+                let goal = if minimize && t.concept_id == C_WINDOW {
+                    "act.minimize"
+                } else {
+                    "act.close"
+                };
                 let ways = self.s.plans(goal, &t.concept_id);
                 let mut done = false;
                 let mut retry_after_obstruction = false;
@@ -785,19 +923,25 @@ impl Runner {
                             done = true;
                         } else if !self.save_dialog_note.is_empty() {
                             let note = self.save_dialog_note.clone();
-                            return self.fail(ctx, &note);
+                            return Err(self.fail(ctx, &note));
                         }
                     }
                 }
                 if !dialog_open && !minimize {
                     if let Some(anchor) = &t.anchor {
                         if anchor.prober_id == "x11.windows" {
-                            let self_id = anchor.details.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                            let self_id = anchor
+                                .details
+                                .get("id")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0) as u32;
                             let all = x11_windows_of(&obs_now);
                             // Stacked instances of one program lie at the same
                             // place: the window manager closes this one by its
                             // id — exactly this window and no other.
-                            if stacked_x11_window(t.rect, &all, self_id) && self.deps.actuator.is_some() {
+                            if stacked_x11_window(t.rect, &all, self_id)
+                                && self.deps.actuator.is_some()
+                            {
                                 if let Some(w) = x11_window_by_id(&all, self_id) {
                                     self.event(
                                         "act",
@@ -829,10 +973,15 @@ impl Runner {
                             // covers focuses it, and Alt+F4 closes the focused
                             // window.
                             let (px, py, uncovered) = uncovered_point(t.rect, &all, self_id);
-                            let on_screen = t.rect.intersection(&Rect::new(0, 0, obs_now.w, obs_now.h));
+                            let on_screen =
+                                t.rect.intersection(&Rect::new(0, 0, obs_now.w, obs_now.h));
                             if done {
                                 // closed above through the window manager by its id
-                            } else if uncovered && count == 1 && !where_.is_empty() && on_screen.area() * 10 >= t.rect.area() * 6 {
+                            } else if uncovered
+                                && count == 1
+                                && !where_.is_empty()
+                                && on_screen.area() * 10 >= t.rect.area() * 6
+                            {
                                 self.event(
                                     "act",
                                     &t.concept_id,
@@ -849,12 +998,15 @@ impl Runner {
                                 let key_way = Plan {
                                     goal: goal.to_string(),
                                     primitive: "act.key".into(),
-                                    params: HashMap::from([("key".to_string(), Value::from("alt+f4"))]),
+                                    params: HashMap::from([(
+                                        "key".to_string(),
+                                        Value::from("alt+f4"),
+                                    )]),
                                     p: 0.5,
                                     scope: C_WINDOW.into(),
                                     ..Default::default()
                                 };
-                                self.plan = Some(key_way.clone());
+                                self.plan = key_way.clone();
                                 let sub_res = Resolution {
                                     concept_id: t.concept_id.clone(),
                                     concept_name: t.concept_name.clone(),
@@ -863,8 +1015,15 @@ impl Runner {
                                     act_on: t.concept_id.clone(),
                                     ..Default::default()
                                 };
-                                let wait_way = Plan { goal: goal.to_string(), primitive: "act.wait".into(), p: 0.5, scope: C_WINDOW.into(), ..Default::default() };
-                                let (ok, _att) = self.act_and_verify(ctx, &sub_res, &wait_way, &t, 0);
+                                let wait_way = Plan {
+                                    goal: goal.to_string(),
+                                    primitive: "act.wait".into(),
+                                    p: 0.5,
+                                    scope: C_WINDOW.into(),
+                                    ..Default::default()
+                                };
+                                let (ok, _att) =
+                                    self.act_and_verify(ctx, &sub_res, &wait_way, &t, 0);
                                 if ok {
                                     closed += 1;
                                     report.push(format!(
@@ -896,7 +1055,8 @@ impl Runner {
                 // pointer and the keyboard: a click on the window's close
                 // button only dismisses the menu. A person first clicks the
                 // menu away, then presses the button again.
-                if !done && !dialog_open && !minimize && !popup_only && self.deps.actuator.is_some() {
+                if !done && !dialog_open && !minimize && !popup_only && self.deps.actuator.is_some()
+                {
                     let obss: Vec<ScreenObstruction> = self
                         .screen_obstructions(&obs_now, t.rect, x11_window_id_of(&t))
                         .into_iter()
@@ -936,7 +1096,7 @@ impl Runner {
                     if way.primitive == "act.key" {
                         continue;
                     }
-                    self.plan = Some(way.clone());
+                    self.plan = way.clone();
                     let sub_res = Resolution {
                         concept_id: t.concept_id.clone(),
                         concept_name: t.concept_name.clone(),
@@ -964,7 +1124,8 @@ impl Runner {
                 // investigate the screen for something unusual standing in the
                 // way — get rid of it, then try the close again on the clean
                 // frame.
-                if !done && !dialog_open && !minimize && !popup_only && self.deps.actuator.is_some() {
+                if !done && !dialog_open && !minimize && !popup_only && self.deps.actuator.is_some()
+                {
                     let (cleared, note) = self.clear_window_obstructions(
                         ctx,
                         t.rect,
@@ -986,7 +1147,11 @@ impl Runner {
                     let mut wid = 0u32;
                     if let Some(anchor) = &t.anchor {
                         if anchor.prober_id == "x11.windows" {
-                            wid = anchor.details.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                            wid = anchor
+                                .details
+                                .get("id")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0) as u32;
                         }
                     }
                     if wid == 0 {
@@ -1007,11 +1172,20 @@ impl Runner {
                 // a safe point of its frame to focus it, verify the focus went
                 // there, send Alt+F4; and when it cannot be focused or is off
                 // the screen, close it through the window manager by its id.
-                if !done && !dialog_open && !minimize && t.concept_id == C_WINDOW && self.deps.actuator.is_some() {
+                if !done
+                    && !dialog_open
+                    && !minimize
+                    && t.concept_id == C_WINDOW
+                    && self.deps.actuator.is_some()
+                {
                     let mut wid = 0u32;
                     if let Some(anchor) = &t.anchor {
                         if anchor.prober_id == "x11.windows" {
-                            wid = anchor.details.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                            wid = anchor
+                                .details
+                                .get("id")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0) as u32;
                         }
                     }
                     if wid == 0 {
@@ -1029,12 +1203,15 @@ impl Runner {
                                 let key_way = Plan {
                                     goal: goal.to_string(),
                                     primitive: "act.key".into(),
-                                    params: HashMap::from([("key".to_string(), Value::from("alt+f4"))]),
+                                    params: HashMap::from([(
+                                        "key".to_string(),
+                                        Value::from("alt+f4"),
+                                    )]),
                                     p: 0.5,
                                     scope: C_WINDOW.into(),
                                     ..Default::default()
                                 };
-                                self.plan = Some(key_way.clone());
+                                self.plan = key_way.clone();
                                 let sub_res = Resolution {
                                     concept_id: t.concept_id.clone(),
                                     concept_name: t.concept_name.clone(),
@@ -1043,7 +1220,8 @@ impl Runner {
                                     act_on: t.concept_id.clone(),
                                     ..Default::default()
                                 };
-                                let (ok, _att) = self.act_and_verify(ctx, &sub_res, &key_way, &t, 0);
+                                let (ok, _att) =
+                                    self.act_and_verify(ctx, &sub_res, &key_way, &t, 0);
                                 if ok {
                                     closed += 1;
                                     report.push(format!(
@@ -1069,7 +1247,9 @@ impl Runner {
                 // window closes.
                 if !done && !minimize && self.deps.actuator.is_some() {
                     if let Some(fresh) = self.observe(ctx, true) {
-                        if let Some(d) = self.close_confirm_dialog_for(ctx, &fresh, Some(&t), &program_id) {
+                        if let Some(d) =
+                            self.close_confirm_dialog_for(ctx, &fresh, Some(&t), &program_id)
+                        {
                             let mut tid = x11_window_id_of(&t);
                             if tid == 0 {
                                 if let Some(w) = self.x11_window_for(&fresh, &t) {
@@ -1089,7 +1269,7 @@ impl Runner {
                                 done = true;
                             } else if !self.save_dialog_note.is_empty() {
                                 let note = self.save_dialog_note.clone();
-                                return self.fail(ctx, &note);
+                                return Err(self.fail(ctx, &note));
                             }
                         }
                     }
@@ -1100,7 +1280,10 @@ impl Runner {
                     break;
                 }
                 if !done {
-                    report.push(format!("{} at ({},{}) could not {}", t.concept_name, t.rect.x0, t.rect.y0, verb_fail));
+                    report.push(format!(
+                        "{} at ({},{}) could not {}",
+                        t.concept_name, t.rect.x0, t.rect.y0, verb_fail
+                    ));
                 } else if count == 0 || closed < count {
                     // Re-observe fresh frame immediately after closing a window
                     // so any stacked window uncovered underneath is detected.
@@ -1109,7 +1292,7 @@ impl Runner {
             }
         }
         if !unclosed.is_empty() && (count == 0 || closed < count) {
-            return self.fail(
+            return Err(self.fail(
                 ctx,
                 &format!(
                     "did not succeed: {} minimized window(s) could not {} ({})",
@@ -1117,19 +1300,33 @@ impl Runner {
                     verb_fail,
                     x11_titles(&unclosed)
                 ),
-            );
+            ));
         }
         if count > 0 {
             if closed >= count {
                 return self.finish(
                     STATUS_COMPLETED,
-                    &format!("{}: {} {} window(s) ({})", ep_request(self), verb, closed, report.join("; ")),
+                    &format!(
+                        "{}: {} {} window(s) ({})",
+                        ep_request(self),
+                        verb,
+                        closed,
+                        report.join("; ")
+                    ),
                 );
             }
             // Check if any windows still remain; if none remain, we closed
             // every open window.
             if let Some(obs) = self.observe(ctx, true) {
-                let left = self.remaining_windows_for(ctx, &obs, res, &program_id, &where_, close_action, &[keep_id.as_str()]);
+                let left = self.remaining_windows_for(
+                    ctx,
+                    &obs,
+                    res,
+                    &program_id,
+                    &where_,
+                    close_action,
+                    &[keep_id.as_str()],
+                );
                 if left == 0 {
                     if closed == 0 {
                         if !program_id.is_empty() && !report.is_empty() {
@@ -1138,7 +1335,12 @@ impl Runner {
                             // confirmation was missed.
                             return self.finish(
                                 STATUS_COMPLETED,
-                                &format!("{}: closed the {} ({})", ep_request(self), res.concept_name, report.join("; ")),
+                                &format!(
+                                    "{}: closed the {} ({})",
+                                    ep_request(self),
+                                    res.concept_name,
+                                    report.join("; ")
+                                ),
                             );
                         }
                         if !program_id.is_empty() {
@@ -1149,21 +1351,36 @@ impl Runner {
                                 "judge",
                                 &res.concept_id,
                                 "",
-                                &format!("nothing to {} — no {} is on screen", res.action_name, res.concept_name),
+                                &format!(
+                                    "nothing to {} — no {} is on screen",
+                                    res.action_name, res.concept_name
+                                ),
                             );
                             return self.finish(
                                 STATUS_COMPLETED,
-                                &format!("{}: nothing to close — no {} is on screen", ep_request(self), res.concept_name),
+                                &format!(
+                                    "{}: nothing to close — no {} is on screen",
+                                    ep_request(self),
+                                    res.concept_name
+                                ),
                             );
                         }
-                        return self.finish(STATUS_COMPLETED, &format!("{}: no windows were open", ep_request(self)));
+                        return self.finish(
+                            STATUS_COMPLETED,
+                            &format!("{}: no windows were open", ep_request(self)),
+                        );
                     }
                     return self.finish(
                         STATUS_COMPLETED,
-                        &format!("{}: {} {} window(s) (no more windows were open)", ep_request(self), verb, closed),
+                        &format!(
+                            "{}: {} {} window(s) (no more windows were open)",
+                            ep_request(self),
+                            verb,
+                            closed
+                        ),
                     );
                 }
-                return self.fail(
+                return Err(self.fail(
                     ctx,
                     &format!(
                         "did not succeed: {} {} of {} requested window(s), {} still open ({})",
@@ -1173,19 +1390,30 @@ impl Runner {
                         left,
                         report.join("; ")
                     ),
-                );
+                ));
             }
         }
         // Look once more: nothing the request targets (in the requested
         // region) should remain. For one program only its own windows count.
         if let Some(obs) = self.observe(ctx, true) {
-            let left = self.remaining_windows_for(ctx, &obs, res, &program_id, &where_, close_action, &[keep_id.as_str()]);
+            let left = self.remaining_windows_for(
+                ctx,
+                &obs,
+                res,
+                &program_id,
+                &where_,
+                close_action,
+                &[keep_id.as_str()],
+            );
             if left > 0 {
                 let mut notes = report.join("; ");
                 if notes.is_empty() {
                     notes = "nothing to close".to_string();
                 }
-                return self.fail(ctx, &format!("did not succeed: {} window(s) still open ({})", left, notes));
+                return Err(self.fail(
+                    ctx,
+                    &format!("did not succeed: {} window(s) still open ({})", left, notes),
+                ));
             }
         }
         if report.is_empty() && closed == 0 && !program_id.is_empty() {
@@ -1195,11 +1423,18 @@ impl Runner {
                 "judge",
                 &res.concept_id,
                 "",
-                &format!("nothing to {} — no {} is on screen", res.action_name, res.concept_name),
+                &format!(
+                    "nothing to {} — no {} is on screen",
+                    res.action_name, res.concept_name
+                ),
             );
             return self.finish(
                 STATUS_COMPLETED,
-                &format!("{}: nothing to close — no {} is on screen", ep_request(self), res.concept_name),
+                &format!(
+                    "{}: nothing to close — no {} is on screen",
+                    ep_request(self),
+                    res.concept_name
+                ),
             );
         }
         if report.is_empty() {
@@ -1210,10 +1445,19 @@ impl Runner {
             // not a list that leaves the reader to count it.
             return self.finish(
                 STATUS_COMPLETED,
-                &format!("{}: {} {} window(s) ({})", ep_request(self), verb, closed, report.join("; ")),
+                &format!(
+                    "{}: {} {} window(s) ({})",
+                    ep_request(self),
+                    verb,
+                    closed,
+                    report.join("; ")
+                ),
             );
         }
-        self.finish(STATUS_COMPLETED, &format!("{}: {}", ep_request(self), report.join("; ")))
+        self.finish(
+            STATUS_COMPLETED,
+            &format!("{}: {}", ep_request(self), report.join("; ")),
+        )
     }
 
     /// Reports whether a "window" is really a panel strip (the panel runs the
@@ -1233,7 +1477,13 @@ fn token_in(tokens: &[String], words: &[&str]) -> bool {
     tokens.iter().any(|t| words.contains(&t.as_str()))
 }
 
-fn sort_close_targets(targets: &mut [Arc<Instance>], size: &str, where_: &str, screen: Rect, obs: &Observation) {
+fn sort_close_targets(
+    targets: &mut [Arc<Instance>],
+    size: &str,
+    where_: &str,
+    screen: Rect,
+    obs: &Observation,
+) {
     targets.sort_by(|a, b| {
         let (ra, rb) = (a.rect, b.rect);
         if size == "bigger" || size == "smaller" {
@@ -1268,8 +1518,14 @@ fn sort_close_targets(targets: &mut [Arc<Instance>], size: &str, where_: &str, s
 
 /// The request of the episode being run ("close" when there is none).
 pub fn ep_request(r: &Runner) -> String {
-    if r.ep.as_ref().map(|e| !e.request.is_empty()).unwrap_or(false) {
-        r.ep.as_ref().map(|e| e.request.clone()).unwrap_or_else(|| "close".to_string())
+    if r.ep
+        .as_ref()
+        .map(|e| !e.request.is_empty())
+        .unwrap_or(false)
+    {
+        r.ep.as_ref()
+            .map(|e| e.request.clone())
+            .unwrap_or_else(|| "close".to_string())
     } else {
         "close".to_string()
     }
@@ -1280,14 +1536,22 @@ impl Runner {
     /// run, but nothing of them is on screen except — where the desktop has
     /// one — their panel entry. `concept_id` "" or "program" means any
     /// program; `where_` names a screen region as the request does.
-    pub fn minimized_windows(&self, obs: &Observation, concept_id: &str, where_: &str) -> Vec<X11Window> {
+    pub fn minimized_windows(
+        &self,
+        obs: &Observation,
+        concept_id: &str,
+        where_: &str,
+    ) -> Vec<X11Window> {
         let screen = obs_rect_size(self);
         let mut out: Vec<X11Window> = Vec::new();
         for w in x11_windows_of(obs) {
             if !w.app() || !w.minimized || w.width <= 0 || w.height <= 0 {
                 continue;
             }
-            if !concept_id.is_empty() && concept_id != "program" && !self.window_names_program(&w, concept_id) {
+            if !concept_id.is_empty()
+                && concept_id != "program"
+                && !self.window_names_program(&w, concept_id)
+            {
                 continue;
             }
             if !in_screen_region(w.rect(), where_, screen) {
@@ -1392,7 +1656,11 @@ impl Runner {
         for cid in cids {
             for e in g.out(&cid, REL_DONE_BY) {
                 let cmd = e.meta_string("cmd");
-                if cmd.is_empty() || cmd.contains('{') || cmd.contains('}') || !e.meta_string("action").is_empty() {
+                if cmd.is_empty()
+                    || cmd.contains('{')
+                    || cmd.contains('}')
+                    || !e.meta_string("action").is_empty()
+                {
                     continue;
                 }
                 let b = command_binary(&cmd);
@@ -1409,7 +1677,12 @@ impl Runner {
     /// list is looked at every half second up to the timeout. It reports
     /// whether a window of the program is on screen now (one more than the
     /// baseline before the open).
-    pub fn wait_for_program_window(&mut self, ctx: &Ctx, concept_id: &str, timeout: Duration) -> bool {
+    pub fn wait_for_program_window(
+        &mut self,
+        ctx: &Ctx,
+        concept_id: &str,
+        timeout: Duration,
+    ) -> bool {
         let deadline = Instant::now() + scaled_dur(timeout);
         loop {
             if self.program_window_count_now(ctx, concept_id) > self.open_baseline {
@@ -1424,7 +1697,10 @@ impl Runner {
 
     /// The program's windows on screen (not minimized).
     pub fn visible_program_windows(&self, obs: &Observation, concept_id: &str) -> Vec<X11Window> {
-        self.x11_program_windows(obs, concept_id).into_iter().filter(|w| !w.minimized).collect()
+        self.x11_program_windows(obs, concept_id)
+            .into_iter()
+            .filter(|w| !w.minimized)
+            .collect()
     }
 
     /// Raises a window that is on screen but covered by another one: "open a
@@ -1474,7 +1750,10 @@ impl Runner {
         if let Some(act) = self.deps.actuator.clone() {
             let _ = act.run_sync(
                 ctx,
-                &format!("wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {} 2>/dev/null", best.id, best.id),
+                &format!(
+                    "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {} 2>/dev/null",
+                    best.id, best.id
+                ),
             );
         }
         sleep_ctx(ctx, Duration::from_millis(400));
@@ -1493,9 +1772,18 @@ impl Runner {
                         "act",
                         concept_id,
                         "x11.windows",
-                        &format!("{} was open but covered by {:?}: its window is brought to the front", name, cover),
+                        &format!(
+                            "{} was open but covered by {:?}: its window is brought to the front",
+                            name, cover
+                        ),
                     );
-                    return (true, format!("its window is brought to the front (it was covered by {:?})", cover));
+                    return (
+                        true,
+                        format!(
+                            "its window is brought to the front (it was covered by {:?})",
+                            cover
+                        ),
+                    );
                 }
             }
         }
@@ -1504,7 +1792,12 @@ impl Runner {
 
     /// Shows a minimized window again through the window manager by its id
     /// (wmctrl -a de-iconifies and activates it).
-    pub fn restore_minimized_window(&mut self, ctx: &Ctx, w: &X11Window, name: &str) -> (bool, String) {
+    pub fn restore_minimized_window(
+        &mut self,
+        ctx: &Ctx,
+        w: &X11Window,
+        name: &str,
+    ) -> (bool, String) {
         if self.deps.actuator.is_none() || w.id == 0 {
             return (false, String::new());
         }
@@ -1512,7 +1805,10 @@ impl Runner {
             "act",
             C_WINDOW,
             "x11.windows",
-            &format!("restore the minimized {} window (id {}) through the window manager", name, w.id),
+            &format!(
+                "restore the minimized {} window (id {}) through the window manager",
+                name, w.id
+            ),
         );
         let cmd = format!(
             "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowmap {} 2>/dev/null || xdotool windowactivate {} 2>/dev/null",
@@ -1539,7 +1835,10 @@ impl Runner {
                         // wmctrl -a de-iconified the window but the window
                         // manager did not focus it: xdotool activates it.
                         if let Some(act) = self.deps.actuator.clone() {
-                            let _ = act.run_sync(ctx, &format!("xdotool windowactivate {} 2>/dev/null", w.id));
+                            let _ = act.run_sync(
+                                ctx,
+                                &format!("xdotool windowactivate {} 2>/dev/null", w.id),
+                            );
                         }
                         activated = true;
                         break;
@@ -1548,7 +1847,10 @@ impl Runner {
                 }
             }
             if restored {
-                return (true, "its window is shown again (restored from minimized)".to_string());
+                return (
+                    true,
+                    "its window is shown again (restored from minimized)".to_string(),
+                );
             }
         }
         (false, String::new())
@@ -1572,12 +1874,24 @@ impl Runner {
         if !mins.is_empty() {
             let (cur, _) = x11_desktops(&obs);
             for w in &mins {
-                let via = format!("brought back through the window manager (wmctrl -i -a 0x{:x})", w.id);
+                let via = format!(
+                    "brought back through the window manager (wmctrl -i -a 0x{:x})",
+                    w.id
+                );
                 let mut where_ = String::new();
                 if w.desktop >= 0 && cur >= 0 && w.desktop != cur {
-                    where_ = format!(" on workspace {} (now on workspace {})", w.desktop + 1, cur + 1);
+                    where_ = format!(
+                        " on workspace {} (now on workspace {})",
+                        w.desktop + 1,
+                        cur + 1
+                    );
                 }
-                self.event("act", concept_id, "x11.windows", &format!("the {} is minimized{}: {}", name, where_, via));
+                self.event(
+                    "act",
+                    concept_id,
+                    "x11.windows",
+                    &format!("the {} is minimized{}: {}", name, where_, via),
+                );
                 if let Some(act) = self.deps.actuator.clone() {
                     let _ = act.run_sync(
                         ctx,
@@ -1598,7 +1912,10 @@ impl Runner {
                         if !v.app() || v.minimized {
                             continue;
                         }
-                        if concept_id.is_empty() || concept_id == "program" || self.window_names_program(&v, concept_id) {
+                        if concept_id.is_empty()
+                            || concept_id == "program"
+                            || self.window_names_program(&v, concept_id)
+                        {
                             return (true, via);
                         }
                     }
@@ -1609,13 +1926,26 @@ impl Runner {
         if let Some(entry) = panel_entry(&obs, concept_id) {
             let (cx, cy) = entry.rect.center();
             via = format!("its panel entry at ({},{})", cx, cy);
-            self.event("act", concept_id, "pixel.letters", &format!("click the panel entry of the minimized {}", name));
+            self.event(
+                "act",
+                concept_id,
+                "pixel.letters",
+                &format!("click the panel entry of the minimized {}", name),
+            );
             if let Some(act) = self.deps.actuator.clone() {
                 let _ = act.click(ctx, cx, cy);
             }
         } else {
             via = "Alt+Tab".to_string();
-            self.event("act", concept_id, "", &format!("no panel entry names the minimized {}: switch windows with Alt+Tab", name));
+            self.event(
+                "act",
+                concept_id,
+                "",
+                &format!(
+                    "no panel entry names the minimized {}: switch windows with Alt+Tab",
+                    name
+                ),
+            );
             if let Some(act) = self.deps.actuator.clone() {
                 let _ = act.tap_key(ctx, "tab", Some(&["alt".to_string()]));
             }
@@ -1634,7 +1964,10 @@ impl Runner {
                 if !w.app() || w.minimized {
                     continue;
                 }
-                if concept_id.is_empty() || concept_id == "program" || self.window_names_program(&w, concept_id) {
+                if concept_id.is_empty()
+                    || concept_id == "program"
+                    || self.window_names_program(&w, concept_id)
+                {
                     return (true, via);
                 }
             }
@@ -1646,7 +1979,13 @@ impl Runner {
     /// its own evidence (its window's class/title from the window manager,
     /// its label, its taught pattern), never by the generic "program" anchor
     /// every application window carries.
-    pub fn program_instances(&self, ctx: &Ctx, obs: &Observation, concept_id: &str, max_anchors: i32) -> Vec<Arc<Instance>> {
+    pub fn program_instances(
+        &self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+        concept_id: &str,
+        max_anchors: i32,
+    ) -> Vec<Arc<Instance>> {
         if concept_id.is_empty() {
             return Vec::new();
         }
@@ -1658,7 +1997,12 @@ impl Runner {
             // with its whole frame: it stands beside what the pixels proposed.
             let mut seen: HashSet<u32> = HashSet::new();
             for w in x11_windows_of(obs) {
-                if !w.app() || w.minimized || w.width <= 20 || w.height <= 20 || seen.contains(&w.id) {
+                if !w.app()
+                    || w.minimized
+                    || w.width <= 20
+                    || w.height <= 20
+                    || seen.contains(&w.id)
+                {
                     continue;
                 }
                 seen.insert(w.id);
@@ -1695,7 +2039,8 @@ impl Runner {
     /// firefox"), or "" when the request is about the desktop's windows in
     /// general.
     pub fn close_program_scope(&self, res: &Resolution) -> String {
-        if res.concept_id == "desktop" || res.concept_id == "display" || res.concept_id == C_WINDOW {
+        if res.concept_id == "desktop" || res.concept_id == "display" || res.concept_id == C_WINDOW
+        {
             return String::new();
         }
         if !self.s.graph().is_a(&res.concept_id, "program") {
@@ -1711,7 +2056,12 @@ impl Runner {
     /// The remembered constraint that forbids an action (act.close,
     /// act.minimize) on a window target, with the name of the thing it
     /// protects ("terminal").
-    pub fn constraint_blocking_window(&self, action_id: &str, obs: &Observation, t: &Instance) -> (Option<SemanticElement>, String) {
+    pub fn constraint_blocking_window(
+        &self,
+        action_id: &str,
+        obs: &Observation,
+        t: &Instance,
+    ) -> (Option<SemanticElement>, String) {
         if self.deps.undo || self.s.memory().constraints_for_action(action_id).is_empty() {
             return (None, String::new());
         }
@@ -1744,7 +2094,11 @@ impl Runner {
 
     /// `constraint_blocking_window` for a window the window manager listed (a
     /// minimized window has no pixel instance).
-    pub fn constraint_blocking_x11_window(&self, action_id: &str, w: &X11Window) -> (Option<SemanticElement>, String) {
+    pub fn constraint_blocking_x11_window(
+        &self,
+        action_id: &str,
+        w: &X11Window,
+    ) -> (Option<SemanticElement>, String) {
         if self.deps.undo {
             return (None, String::new());
         }
@@ -1768,14 +2122,21 @@ impl Runner {
 
     /// Counts the windows the request targets that are still on screen in the
     /// named region.
-    pub fn remaining_windows(&mut self, ctx: &Ctx, obs: &Observation, res: &Resolution, program_id: &str, where_: &str) -> i32 {
+    pub fn remaining_windows(
+        &mut self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+        res: &Resolution,
+        program_id: &str,
+        where_: &str,
+    ) -> i32 {
         self.remaining_windows_for(ctx, obs, res, program_id, where_, "act.close", &[])
     }
 
     pub fn remaining_windows_for(
         &mut self,
         ctx: &Ctx,
-        obs: &Observation,
+        obs: &Arc<Observation>,
         res: &Resolution,
         program_id: &str,
         where_: &str,
@@ -1794,7 +2155,11 @@ impl Runner {
                 for w in wins {
                     // A window a remembered constraint protects is not one
                     // left to close: it stays open by the user's own wish.
-                    if self.constraint_blocking_x11_window(action_id, &w).0.is_some() {
+                    if self
+                        .constraint_blocking_x11_window(action_id, &w)
+                        .0
+                        .is_some()
+                    {
                         continue;
                     }
                     if !w.minimized && in_screen_region(w.rect(), where_, screen) {
@@ -1829,7 +2194,11 @@ impl Runner {
         if !ws.is_empty() {
             let mut rem: Vec<X11Window> = Vec::new();
             for w in ws {
-                if self.constraint_blocking_x11_window(action_id, &w).0.is_some() {
+                if self
+                    .constraint_blocking_x11_window(action_id, &w)
+                    .0
+                    .is_some()
+                {
                     continue;
                 }
                 // A window the request keeps open ("close all except the
@@ -1874,9 +2243,15 @@ impl Runner {
                 "act",
                 "",
                 "x11.windows",
-                &format!("close the window {:?} (id {}) through the window manager", w.title, w.id),
+                &format!(
+                    "close the window {:?} (id {}) through the window manager",
+                    w.title, w.id
+                ),
             );
-            let cmd = format!("wmctrl -i -c 0x{:x} 2>/dev/null || xdotool windowclose {}", w.id, w.id);
+            let cmd = format!(
+                "wmctrl -i -c 0x{:x} 2>/dev/null || xdotool windowclose {}",
+                w.id, w.id
+            );
             if let Some(act) = self.deps.actuator.clone() {
                 let _ = act.run_sync(ctx, &cmd);
             }
@@ -1907,7 +2282,10 @@ impl Runner {
         let left: Vec<X11Window>;
         match self.observe(ctx, false) {
             Some(obs) => {
-                left = x11_windows_of(&obs).into_iter().filter(|w| w.app() && ids.contains(&w.id)).collect();
+                left = x11_windows_of(&obs)
+                    .into_iter()
+                    .filter(|w| w.app() && ids.contains(&w.id))
+                    .collect();
             }
             None => left = ws.to_vec(),
         }
@@ -1917,7 +2295,13 @@ impl Runner {
     /// Reconciles the pixel window targets with the window manager's list:
     /// splits a pixel target that spans several of the window manager's
     /// windows into those windows, and adds windows the pixels did not find.
-    pub fn reconcile_with_x11(&self, targets: Vec<Arc<Instance>>, obs: &Observation, res: &Resolution, program_id: &str) -> Vec<Arc<Instance>> {
+    pub fn reconcile_with_x11(
+        &self,
+        targets: Vec<Arc<Instance>>,
+        obs: &Arc<Observation>,
+        res: &Resolution,
+        program_id: &str,
+    ) -> Vec<Arc<Instance>> {
         let _ = res;
         let xw = x11_windows_of(obs);
         if xw.is_empty() {
@@ -2040,7 +2424,8 @@ impl Runner {
         if vis.is_empty() || vis.w() < 10 || vis.h() < 4 {
             return None;
         }
-        let mut band = Rect::new(rct.x0, rct.y0, rct.x1, rct.y1.min(rct.y0 + 30)).intersection(&screen);
+        let mut band =
+            Rect::new(rct.x0, rct.y0, rct.x1, rct.y1.min(rct.y0 + 30)).intersection(&screen);
         if band.is_empty() || band.h() < 4 {
             band = vis;
         }
@@ -2061,8 +2446,16 @@ impl Runner {
         if self.deps.actuator.is_none() || id == 0 {
             return false;
         }
-        self.event("act", C_WINDOW, "x11.windows", &format!("close the window (id {}) through the window manager", id));
-        let cmd = format!("wmctrl -i -c 0x{:x} 2>/dev/null || xdotool windowclose {}", id, id);
+        self.event(
+            "act",
+            C_WINDOW,
+            "x11.windows",
+            &format!("close the window (id {}) through the window manager", id),
+        );
+        let cmd = format!(
+            "wmctrl -i -c 0x{:x} 2>/dev/null || xdotool windowclose {}",
+            id, id
+        );
         if let Some(act) = self.deps.actuator.clone() {
             if act.run_sync(ctx, &cmd).is_err() {
                 return false;
@@ -2129,8 +2522,16 @@ impl Runner {
         if self.deps.actuator.is_none() || id == 0 {
             return false;
         }
-        self.event("act", C_WINDOW, "x11.windows", &format!("minimize the window (id {}) through the window manager", id));
-        let cmd = format!("xdotool windowminimize {} 2>/dev/null || wmctrl -i -r 0x{:x} -b add,hidden", id, id);
+        self.event(
+            "act",
+            C_WINDOW,
+            "x11.windows",
+            &format!("minimize the window (id {}) through the window manager", id),
+        );
+        let cmd = format!(
+            "xdotool windowminimize {} 2>/dev/null || wmctrl -i -r 0x{:x} -b add,hidden",
+            id, id
+        );
         if let Some(act) = self.deps.actuator.clone() {
             if act.run_sync(ctx, &cmd).is_err() {
                 return false;
@@ -2159,8 +2560,8 @@ impl Runner {
     /// names the kind itself: an installed program that is that kind first;
     /// otherwise one that fits this desktop and has the most known ways to be
     /// installed.
-    pub fn realize_kind(&self, kind: &str) -> String {
-        let g = self.s.graph();
+    pub fn realize_kind(&mut self, kind: &str) -> String {
+        let g = Arc::clone(self.s.graph());
         if kind.is_empty() || kind == "program" {
             return String::new();
         }
@@ -2180,7 +2581,11 @@ impl Runner {
                     continue;
                 }
                 let req = ce.meta_string("requires").to_lowercase();
-                if req.is_empty() || req == "none" || (!de.is_empty() && req == de) || self.on_screen(&req) {
+                if req.is_empty()
+                    || req == "none"
+                    || (!de.is_empty() && req == de)
+                    || self.on_screen(&req)
+                {
                     fits = true;
                 }
                 if ce.meta_string("action") == "act.install" || cmd.contains("{installer}") {
@@ -2215,8 +2620,17 @@ impl Runner {
         let mut ways: Vec<String> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
         let cmds = self.commands_for(
-            &Resolution { concept_id: act_on.to_string(), act_on: act_on.to_string(), action_id: "act.install".into(), concept_name: res.concept_name.clone(), ..Default::default() },
-            &Plan { command: true, ..Default::default() },
+            &Resolution {
+                concept_id: act_on.to_string(),
+                act_on: act_on.to_string(),
+                action_id: "act.install".into(),
+                concept_name: res.concept_name.clone(),
+                ..Default::default()
+            },
+            &Plan {
+                command: true,
+                ..Default::default()
+            },
         );
         let mut installs: Vec<String> = Vec::new();
         for raw in cmds {
@@ -2233,7 +2647,9 @@ impl Runner {
                 raw
             );
             self.event("plan", act_on, "", &msg);
-            self.s.memory().record_event("plan", act_on, &res.concept_name, &msg, 0);
+            self.s
+                .memory()
+                .record_event("plan", act_on, &res.concept_name, &msg, 0);
             notes.push("the distribution's package is only a snap wrapper".to_string());
         }
         ways.extend(w);
@@ -2264,10 +2680,18 @@ impl Runner {
 
     /// Reports whether at least one candidate command for a known program
     /// concept exists on this computer (or matches a .desktop entry).
-    pub fn any_command_installed(&self, concept_id: &str) -> bool {
+    pub fn any_command_installed(&mut self, concept_id: &str) -> bool {
         let cmds = self.commands_for(
-            &Resolution { concept_id: concept_id.to_string(), act_on: concept_id.to_string(), action_id: "act.open".into(), ..Default::default() },
-            &Plan { command: true, ..Default::default() },
+            &Resolution {
+                concept_id: concept_id.to_string(),
+                act_on: concept_id.to_string(),
+                action_id: "act.open".into(),
+                ..Default::default()
+            },
+            &Plan {
+                command: true,
+                ..Default::default()
+            },
         );
         for c in cmds {
             if self.command_delegates(concept_id, &c) {
@@ -2284,7 +2708,9 @@ impl Runner {
             // A desktop entry named after the concept may only run the
             // desktop's generic launcher: that is not a browser installed.
             let real = |cmd: &str| -> bool {
-                !cmd.is_empty() && !self.command_delegates(concept_id, cmd) && command_works_cached(&command_binary(cmd))
+                !cmd.is_empty()
+                    && !self.command_delegates(concept_id, cmd)
+                    && command_works_cached(&command_binary(cmd))
             };
             let (cmd, found) = find_installed_app(&c.name);
             if found && real(&cmd) {
@@ -2304,7 +2730,13 @@ impl Runner {
     /// in the graph: probes locally whether it is installed, launches it if
     /// found, or fails immediately with a clear explanation if not.
     pub fn handle_unknown_program(&mut self, ctx: &Ctx, res: &Resolution) -> anyhow::Result<()> {
-        let name = res.params.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let name = res
+            .params
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
         if name.is_empty() {
             return Ok(());
         }
@@ -2323,56 +2755,129 @@ impl Runner {
             cmd = c;
             installed = ok;
             if installed {
-                self.s.memory().set_fact(&fact_key, "program", serde_json::json!(cmd), 1.0, "probe", Duration::from_secs(120));
+                self.s.memory().set_fact(
+                    &fact_key,
+                    "program",
+                    serde_json::json!(cmd),
+                    1.0,
+                    "probe",
+                    Duration::from_secs(120),
+                );
             } else {
-                self.s.memory().set_fact(&fact_key, "program", Value::Bool(false), 1.0, "probe", Duration::from_secs(120));
+                self.s.memory().set_fact(
+                    &fact_key,
+                    "program",
+                    Value::Bool(false),
+                    1.0,
+                    "probe",
+                    Duration::from_secs(120),
+                );
             }
         }
         if !installed {
-            let msg = format!("{:?} is not installed on this computer (checked PATH and desktop applications)", name);
+            let msg = format!(
+                "{:?} is not installed on this computer (checked PATH and desktop applications)",
+                name
+            );
             self.event("judge", "program", "env.installed", &msg);
-            return self.fail(ctx, &msg);
+            return Err(self.fail(ctx, &msg));
         }
-        self.event("plan", "program", "env.installed", &format!("found {:?} installed ({}): launching", name, cmd));
+        self.event(
+            "plan",
+            "program",
+            "env.installed",
+            &format!("found {:?} installed ({}): launching", name, cmd),
+        );
         if self.deps.actuator.is_none() {
-            return self.fail(ctx, &format!("found {:?} ({}) but no actuator is available", name, cmd));
+            return Err(self.fail(
+                ctx,
+                &format!("found {:?} ({}) but no actuator is available", name, cmd),
+            ));
         }
         self.before = self.windows_before();
-        self.s.memory().record_action("program", &name, &format!("launch {}", cmd));
+        self.s
+            .memory()
+            .record_action("program", &name, &format!("launch {}", cmd));
         if let Some(act) = self.deps.actuator.clone() {
             if let Err(err) = act.run(ctx, &cmd) {
-                return self.fail(ctx, &format!("could not launch {:?} ({}): {}", name, cmd, err));
+                return Err(self.fail(
+                    ctx,
+                    &format!("could not launch {:?} ({}): {}", name, cmd, err),
+                ));
             }
         }
         // Confirm a new window appears (best-effort short wait).
-        let exp = Arc::new(ExpectationState { concept_id: C_WINDOW.into(), concept_name: format!("{} window", name), min_ms: 250, max_ms: 4000, ..Default::default() });
+        let exp = Arc::new(ExpectationState {
+            concept_id: C_WINDOW.into(),
+            concept_name: format!("{} window", name),
+            min_ms: 250,
+            max_ms: 4000,
+            ..Default::default()
+        });
         if let Some(ep) = self.ep.as_mut() {
             ep.expectations = vec![exp.clone()];
         }
-        let inst = Arc::new(Instance { concept_id: "program".into(), concept_name: name.clone(), ..Default::default() });
-        if self.verify(ctx, res, &[exp], &inst, Utc::now()) {
-            self.s.memory().set_fact("last.opened", "program", serde_json::json!(name), 0.95, "action", Duration::ZERO);
+        let inst = Arc::new(Instance {
+            concept_id: "program".into(),
+            concept_name: name.clone(),
+            ..Default::default()
+        });
+        let mut exps = vec![exp.clone()];
+        if self.verify(ctx, res, &mut exps, &inst, Utc::now()) {
+            self.s.memory().set_fact(
+                "last.opened",
+                "program",
+                serde_json::json!(name),
+                0.95,
+                "action",
+                Duration::ZERO,
+            );
             return self.finish(STATUS_COMPLETED, &format!("launched {} ({})", name, cmd));
         }
-        self.fail(ctx, &format!("started {} ({}), but no window appeared within 4s", name, cmd))
+        Err(        self.fail(
+            ctx,
+            &format!(
+                "started {} ({}), but no window appeared within 4s",
+                name, cmd
+            ),
+        ))
     }
 
     /// Performs a fast, bounded local filesystem search without invoking an
     /// LLM or hanging on virtual filesystems.
     pub fn find_in_filesystem(&mut self, ctx: &Ctx, res: &Resolution) -> anyhow::Result<()> {
-        let query = res.params.get("query").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let query = res
+            .params
+            .get("query")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
         if query.is_empty() {
-            return self.fail(ctx, "no file or pattern name was given to search for");
+            return Err(self.fail(ctx, "no file or pattern name was given to search for"));
         }
-        let raw_path = res.params.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let raw_path = res
+            .params
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let root = expand_path(raw_path);
-        self.event("plan", &res.concept_id, "env.fs-find", &format!("searching for {:?} under {}", query, root));
+        self.event(
+            "plan",
+            &res.concept_id,
+            "env.fs-find",
+            &format!("searching for {:?} under {}", query, root),
+        );
         self.subtask(2, &format!("Search {} for {:?}", root, query), true, None);
         let search_start = Instant::now();
         let low_query = query.to_lowercase();
         let is_glob = query.contains('*') || query.contains('?') || query.contains('[');
-        let skip_dirs: HashSet<&str> = ["/proc", "/sys", "/dev", "/run", "/snap"].into_iter().collect();
-        let skip_names: HashSet<&str> = [".git", "node_modules", ".cache", "__pycache__"].into_iter().collect();
+        let skip_dirs: HashSet<&str> = ["/proc", "/sys", "/dev", "/run", "/snap"]
+            .into_iter()
+            .collect();
+        let skip_names: HashSet<&str> = [".git", "node_modules", ".cache", "__pycache__"]
+            .into_iter()
+            .collect();
         let root_depth = path_depth(&root);
         let max_depth = if root == "/" { 6 } else { 8 };
         const MAX_MATCHES: usize = 20;
@@ -2380,7 +2885,10 @@ impl Runner {
         let mut stack: Vec<(PathBuf, i32)> = vec![(PathBuf::from(&root), 0)];
         let mut visited = 0usize;
         while let Some((dir, depth)) = stack.pop() {
-            if ctx.is_done() || search_start.elapsed() > Duration::from_secs(5) || matches.len() >= MAX_MATCHES {
+            if ctx.is_done()
+                || search_start.elapsed() > Duration::from_secs(5)
+                || matches.len() >= MAX_MATCHES
+            {
                 break;
             }
             visited += 1;
@@ -2392,7 +2900,10 @@ impl Runner {
                 Err(_) => continue,
             };
             for entry in entries.flatten() {
-                if ctx.is_done() || search_start.elapsed() > Duration::from_secs(5) || matches.len() >= MAX_MATCHES {
+                if ctx.is_done()
+                    || search_start.elapsed() > Duration::from_secs(5)
+                    || matches.len() >= MAX_MATCHES
+                {
                     break;
                 }
                 let p = entry.path();
@@ -2425,12 +2936,41 @@ impl Runner {
             }
         }
         let dur_ms = search_start.elapsed().as_millis() as i64;
-        self.s.memory().set_fact("last.found.query", &res.concept_id, serde_json::json!(query), 1.0, "probe", Duration::from_secs(300));
-        self.s.memory().set_fact("last.found", &res.concept_id, serde_json::json!(matches), 1.0, "probe", Duration::from_secs(300));
+        self.s.memory().set_fact(
+            "last.found.query",
+            &res.concept_id,
+            serde_json::json!(query),
+            1.0,
+            "probe",
+            Duration::from_secs(300),
+        );
+        self.s.memory().set_fact(
+            "last.found",
+            &res.concept_id,
+            serde_json::json!(matches),
+            1.0,
+            "probe",
+            Duration::from_secs(300),
+        );
         if matches.is_empty() {
-            let msg = format!("no files matching {:?} found in {} ({}ms)", query, root, dur_ms);
-            self.event_nums("met", &res.concept_id, "env.fs-find", &msg, &[0, 5000, dur_ms]);
-            self.s.memory().record_event("goal-met", &res.concept_id, &res.concept_name, &msg, dur_ms);
+            let msg = format!(
+                "no files matching {:?} found in {} ({}ms)",
+                query, root, dur_ms
+            );
+            self.event_nums(
+                "met",
+                &res.concept_id,
+                "env.fs-find",
+                &msg,
+                &[0, 5000, dur_ms],
+            );
+            self.s.memory().record_event(
+                "goal-met",
+                &res.concept_id,
+                &res.concept_name,
+                &msg,
+                dur_ms,
+            );
             return self.finish(STATUS_COMPLETED, &msg);
         }
         let mut shown = matches.clone();
@@ -2448,8 +2988,16 @@ impl Runner {
             shown.join(", "),
             more
         );
-        self.event_nums("met", &res.concept_id, "env.fs-find", &msg, &[0, 5000, dur_ms]);
-        self.s.memory().record_event("goal-met", &res.concept_id, &res.concept_name, &msg, dur_ms);
+        self.event_nums(
+            "met",
+            &res.concept_id,
+            "env.fs-find",
+            &msg,
+            &[0, 5000, dur_ms],
+        );
+        self.s
+            .memory()
+            .record_event("goal-met", &res.concept_id, &res.concept_name, &msg, dur_ms);
         self.finish(STATUS_COMPLETED, &msg)
     }
 
@@ -2457,10 +3005,15 @@ impl Runner {
     /// terminal window") to the front: the window manager is asked to
     /// activate it, and the window manager's own list is read to confirm the
     /// window is the active one.
-    pub fn switch_to_window(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str) -> anyhow::Result<()> {
+    pub fn switch_to_window(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        act_on: &str,
+    ) -> anyhow::Result<()> {
         let obs = match self.observe(ctx, true) {
             Some(o) => o,
-            None => return self.cancel(ctx),
+            None => return Err(self.cancel(ctx)),
         };
         let mut cands: Vec<X11Window> = Vec::new();
         for w in self.x11_program_windows(&obs, act_on) {
@@ -2468,7 +3021,12 @@ impl Runner {
                 cands.push(w);
             }
         }
-        if cands.is_empty() && (act_on == C_WINDOW || act_on == "desktop" || act_on == "display" || act_on.is_empty()) {
+        if cands.is_empty()
+            && (act_on == C_WINDOW
+                || act_on == "desktop"
+                || act_on == "display"
+                || act_on.is_empty())
+        {
             for w in x11_windows_of(&obs) {
                 if w.app() && w.width > 60 && w.height > 40 {
                     cands.push(w);
@@ -2476,20 +3034,42 @@ impl Runner {
             }
         }
         if cands.is_empty() {
-            return self.fail(ctx, &format!("no window of the {} is on screen to switch to", res.concept_name));
+            return Err(self.fail(
+                ctx,
+                &format!(
+                    "no window of the {} is on screen to switch to",
+                    res.concept_name
+                ),
+            ));
         }
         // The frontmost window of the program (highest stacking rank).
         cands.sort_by(|a, b| tag_rank(b.stack_rank).cmp(&tag_rank(a.stack_rank)));
         let w = cands[0].clone();
-        self.event("act", act_on, "", &format!("switch to the {} window ({:?}): the window manager activates it", res.concept_name, w.title));
-        self.subtask(3, &format!("Switch to the {} window", res.concept_name), true, None);
+        self.event(
+            "act",
+            act_on,
+            "",
+            &format!(
+                "switch to the {} window ({:?}): the window manager activates it",
+                res.concept_name, w.title
+            ),
+        );
+        self.subtask(
+            3,
+            &format!("Switch to the {} window", res.concept_name),
+            true,
+            None,
+        );
         if self.deps.actuator.is_none() {
-            return self.fail(ctx, "no way to switch windows here");
+            return Err(self.fail(ctx, "no way to switch windows here"));
         }
         if let Some(act) = self.deps.actuator.clone() {
             let _ = act.run_sync(
                 ctx,
-                &format!("wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {} 2>/dev/null", w.id, w.id),
+                &format!(
+                    "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {} 2>/dev/null",
+                    w.id, w.id
+                ),
             );
         }
         let deadline = scaled_deadline(Duration::from_secs(4));
@@ -2519,9 +3099,18 @@ impl Runner {
             }
         }
         if !active {
-            return self.fail(ctx, &format!("the {} window could not be made the active window", res.concept_name));
+            return Err(self.fail(
+                ctx,
+                &format!(
+                    "the {} window could not be made the active window",
+                    res.concept_name
+                ),
+            ));
         }
-        self.finish(STATUS_COMPLETED, &format!("switched to the {} window ({})", res.concept_name, w.title))
+        self.finish(
+            STATUS_COMPLETED,
+            &format!("switched to the {} window ({})", res.concept_name, w.title),
+        )
     }
 
     /// The program a workspace-move request moves ("move the calculator to
@@ -2537,17 +3126,21 @@ impl Runner {
         if !moving {
             return String::new();
         }
-        let same = |id: &str| matches!(id, "" | "workspace" | "desktop" | "display" | "window" | "background") || id == C_WINDOW;
+        let same = |id: &str| {
+            matches!(
+                id,
+                "" | "workspace" | "desktop" | "display" | "window" | "background"
+            ) || id == C_WINDOW
+        };
         if !same(&res.act_on) {
             return res.act_on.clone();
         }
         if !same(&res.concept_id) {
             return res.concept_id.clone();
         }
-        if let Some(id) = window_concept_in_text(self.s.graph(), text) {
-            if !id.is_empty() {
-                return id;
-            }
+        let (wid, _) = window_concept_in_text(self.s.graph(), text);
+        if !wid.is_empty() {
+            return wid;
         }
         if text.contains("window") || text.contains(" it ") {
             return "active".to_string();
@@ -2559,7 +3152,13 @@ impl Runner {
     /// virtual desktop (0-based) through the window manager (_NET_WM_DESKTOP)
     /// and verifies the window manager now lists each of them on that
     /// desktop.
-    pub fn move_window_to_workspace(&mut self, ctx: &Ctx, prog: &str, target: i32, n: i32) -> (String, bool) {
+    pub fn move_window_to_workspace(
+        &mut self,
+        ctx: &Ctx,
+        prog: &str,
+        target: i32,
+        n: i32,
+    ) -> (String, bool) {
         let obs = match self.observe(ctx, false) {
             Some(o) if self.deps.actuator.is_some() => o,
             _ => return (String::new(), false),
@@ -2571,12 +3170,16 @@ impl Runner {
         }
         let mut wins: Vec<MoveTarget> = Vec::new();
         let mut seen: HashSet<u32> = HashSet::new();
-        let mut add = |wins: &mut Vec<MoveTarget>, seen: &mut HashSet<u32>, id: u32, title: &str| {
-            if id == 0 || !seen.insert(id) {
-                return;
-            }
-            wins.push(MoveTarget { id, title: title.to_string() });
-        };
+        let mut add =
+            |wins: &mut Vec<MoveTarget>, seen: &mut HashSet<u32>, id: u32, title: &str| {
+                if id == 0 || !seen.insert(id) {
+                    return;
+                }
+                wins.push(MoveTarget {
+                    id,
+                    title: title.to_string(),
+                });
+            };
         let all = x11_windows_of(&obs);
         if prog == "active" || prog.is_empty() {
             let mut pick: Option<X11Window> = None;
@@ -2635,7 +3238,11 @@ impl Runner {
                 "judge",
                 "workspace",
                 "x11.windows",
-                &format!("no window of {} on the desktop to move to workspace {}", prog, target + 1),
+                &format!(
+                    "no window of {} on the desktop to move to workspace {}",
+                    prog,
+                    target + 1
+                ),
             );
             return (String::new(), false);
         }
@@ -2646,16 +3253,30 @@ impl Runner {
                 "act",
                 "workspace",
                 "x11.windows",
-                &format!("move the window {:?} (id {}) to workspace {} of {} through the window manager", w.title, w.id, target + 1, n),
+                &format!(
+                    "move the window {:?} (id {}) to workspace {} of {} through the window manager",
+                    w.title,
+                    w.id,
+                    target + 1,
+                    n
+                ),
             );
-            let cmd = format!("wmctrl -i -r 0x{:x} -t {} 2>/dev/null || xdotool set_desktop_for_window {} {}", w.id, target, w.id, target);
+            let cmd = format!(
+                "wmctrl -i -r 0x{:x} -t {} 2>/dev/null || xdotool set_desktop_for_window {} {}",
+                w.id, target, w.id, target
+            );
             let res = match (&raw, &actuator) {
                 (Some(r), _) => r.run_sync(ctx, &cmd),
                 (None, Some(a)) => a.run_sync(ctx, &cmd),
                 _ => Ok(()),
             };
             if let Err(err) = res {
-                self.event("judge", "workspace", "", &format!("the window manager could not move the window: {}", err));
+                self.event(
+                    "judge",
+                    "workspace",
+                    "",
+                    &format!("the window manager could not move the window: {}", err),
+                );
             }
         }
         // Verify: every window of the program is on the target workspace as
@@ -2679,7 +3300,13 @@ impl Runner {
                 "judge",
                 "workspace",
                 "x11.windows",
-                &format!("{} of {} window(s) did not reach workspace {} of {}", left.len(), wins.len(), target + 1, n),
+                &format!(
+                    "{} of {} window(s) did not reach workspace {} of {}",
+                    left.len(),
+                    wins.len(),
+                    target + 1,
+                    n
+                ),
             );
             return (String::new(), false);
         }
@@ -2691,7 +3318,15 @@ impl Runner {
                 &format!("the window manager put the window {:?} on workspace {} of {} (its _NET_WM_DESKTOP changed)", wins[0].title, target + 1, n),
                 &[100, 2500, 0],
             );
-            return (format!("moved the window {:?} to workspace {} of {}", wins[0].title, target + 1, n), true);
+            return (
+                format!(
+                    "moved the window {:?} to workspace {} of {}",
+                    wins[0].title,
+                    target + 1,
+                    n
+                ),
+                true,
+            );
         }
         let titles: Vec<String> = wins.iter().map(|w| w.title.clone()).collect();
         self.event_nums(
@@ -2706,7 +3341,16 @@ impl Runner {
             ),
             &[100, 2500, 0],
         );
-        (format!("moved the {} windows ({}) to workspace {} of {}", wins.len(), titles.join(", "), target + 1, n), true)
+        (
+            format!(
+                "moved the {} windows ({}) to workspace {} of {}",
+                wins.len(),
+                titles.join(", "),
+                target + 1,
+                n
+            ),
+            true,
+        )
     }
 
     fn windows_left_off_workspace(&mut self, ctx: &Ctx, ids: &[u32], target: i32) -> Vec<u32> {
@@ -2757,7 +3401,10 @@ impl Runner {
                             "met",
                             "workspace",
                             "pixel.pager",
-                            &format!("the switcher shades cell {} as the current workspace now", target + 1),
+                            &format!(
+                                "the switcher shades cell {} as the current workspace now",
+                                target + 1
+                            ),
                             &[100, 2000, 0],
                         );
                         return true;
@@ -2772,7 +3419,7 @@ impl Runner {
     /// Finds the panel clock and confirms it is on a real panel: the clock
     /// whose text was read as a time (pixel.panel-clock), or a clock instance
     /// lying on a full-width panel along a screen edge.
-    pub fn panel_clock_on_panel(&mut self, ctx: &Ctx, obs: &Observation) -> Option<Arc<Instance>> {
+    pub fn panel_clock_on_panel(&mut self, ctx: &Ctx, obs: &Arc<Observation>) -> Option<Arc<Instance>> {
         // The clock's own prober is run here: on a frame that did not change
         // the concepts are kept and their probers are not run again, and the
         // clock's text may have been unreadable on the frame that did.
@@ -2780,7 +3427,11 @@ impl Runner {
         let mut panels: Vec<Rect> = Vec::new();
         for pn in obs.evidence(C_PANEL) {
             let pr = pn.rect.clamp(obs.w, obs.h);
-            if pr.w() < 200.max(obs.w / 2) || pr.h() < 14 || pr.h() > obs.h / 6 || strip_in_window(obs, pr) {
+            if pr.w() < 200.max(obs.w / 2)
+                || pr.h() < 14
+                || pr.h() > obs.h / 6
+                || strip_in_window(obs, pr)
+            {
                 continue;
             }
             if pr.y0 > 4 && pr.y1 < obs.h - 4 && pr.x0 > 4 && pr.x1 < obs.w - 4 {
@@ -2805,7 +3456,12 @@ impl Runner {
             if anchor.prober_id == "pixel.panel-clock" && (panels.is_empty() || on_panel(&inst)) {
                 return Some(inst);
             }
-            if on_panel(&inst) && best.as_ref().map(|b| inst.posterior > b.posterior).unwrap_or(true) {
+            if on_panel(&inst)
+                && best
+                    .as_ref()
+                    .map(|b| inst.posterior > b.posterior)
+                    .unwrap_or(true)
+            {
                 best = Some(inst);
             }
         }
@@ -2813,12 +3469,12 @@ impl Runner {
     }
 }
 
-
-
-
 /// The window manager's titles of a list of windows, quoted and joined.
 pub fn x11_titles(ws: &[X11Window]) -> String {
-    ws.iter().map(|w| format!("{:?}", w.title)).collect::<Vec<_>>().join(", ")
+    ws.iter()
+        .map(|w| format!("{:?}", w.title))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Reports whether a concept is a program (or a kind of one): its instances
@@ -2845,7 +3501,11 @@ pub fn wants_all_windows(request: &str) -> bool {
 /// another window's pixels may occupy.
 pub fn instance_minimized(inst: &Instance) -> bool {
     match &inst.anchor {
-        Some(a) if a.prober_id == "x11.windows" => a.details.get("minimized").and_then(|v| v.as_bool()).unwrap_or(false),
+        Some(a) if a.prober_id == "x11.windows" => a
+            .details
+            .get("minimized")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         _ => false,
     }
 }
@@ -2953,7 +3613,9 @@ pub fn x11_instance(w: &X11Window) -> Arc<Instance> {
 /// an instance found only by the pixels).
 pub fn x11_window_id_of(inst: &Instance) -> u32 {
     match &inst.anchor {
-        Some(a) if a.prober_id == "x11.windows" => a.details.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+        Some(a) if a.prober_id == "x11.windows" => {
+            a.details.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32
+        }
         _ => 0,
     }
 }
@@ -3056,7 +3718,7 @@ pub fn popup_like_window(w: &X11Window) -> bool {
     if w.minimized || w.width <= 0 || w.height <= 0 {
         return false;
     }
-    let t = w.r#type.to_lowercase();
+    let t = w.type_.to_lowercase();
     if t.contains("desktop") || t.contains("dock") || t.contains("panel") {
         return false;
     }
@@ -3081,7 +3743,7 @@ pub fn clock_popup_window(w: &X11Window) -> bool {
     if w.app() {
         return true;
     }
-    let t = w.r#type.to_lowercase();
+    let t = w.type_.to_lowercase();
     if t.contains("desktop") {
         return false;
     }
@@ -3136,7 +3798,10 @@ pub fn command_works(name: &str) -> bool {
         return true; // a script, but not a snap wrapper
     }
     // A snap wrapper only works when the snap is installed.
-    let mut base = Path::new(&exe).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut base = Path::new(&exe)
+        .file_name()
+        .map(|x| x.to_string_lossy().into_owned())
+        .unwrap_or_default();
     if let Some(stripped) = base.strip_suffix(".wrapper") {
         base = stripped.to_string();
     }
@@ -3147,7 +3812,11 @@ pub fn command_works(name: &str) -> bool {
 pub fn which(name: &str) -> Option<String> {
     if name.contains('/') {
         let p = Path::new(name);
-        return if p.is_file() { Some(name.to_string()) } else { None };
+        return if p.is_file() {
+            Some(name.to_string())
+        } else {
+            None
+        };
     }
     let path = std::env::var("PATH").ok()?;
     for dir in path.split(':') {
@@ -3173,7 +3842,9 @@ fn command_works_cache() -> &'static Mutex<CommandWorksCache> {
 pub fn command_works_cached(name: &str) -> bool {
     let key = name.split_whitespace().next().unwrap_or("").to_string();
     {
-        let cache = command_works_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let cache = command_works_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some((at, good)) = cache.get(&key) {
             if at.elapsed() < COMMAND_WORKS_TTL {
                 return *good;
@@ -3181,14 +3852,23 @@ pub fn command_works_cached(name: &str) -> bool {
         }
     }
     let good = command_works(name);
-    command_works_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), good));
+    command_works_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, (Instant::now(), good));
     good
 }
 
 /// Drops the cached answers: an install just changed what the computer has.
 pub fn forget_command_works() {
-    command_works_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
-    find_app_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    command_works_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    find_app_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
 /// Returns the first of the candidate tools that is installed here.
@@ -3232,7 +3912,10 @@ fn find_app_cache() -> &'static Mutex<FindAppCache> {
 
 /// The desktop-entry directories `find_installed_app` scans.
 fn xdg_app_dirs() -> Vec<String> {
-    let mut dirs = vec!["/usr/share/applications".to_string(), "/usr/local/share/applications".to_string()];
+    let mut dirs = vec![
+        "/usr/share/applications".to_string(),
+        "/usr/local/share/applications".to_string(),
+    ];
     if let Some(h) = home_dir() {
         dirs.push(format!("{}/.local/share/applications", h));
     }
@@ -3255,7 +3938,10 @@ pub fn find_installed_app(name: &str) -> (String, bool) {
         }
     }
     let (cmd, ok) = find_installed_app_uncached(name);
-    find_app_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), cmd.clone(), ok));
+    find_app_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, (Instant::now(), cmd.clone(), ok));
     (cmd, ok)
 }
 
@@ -3273,7 +3959,11 @@ fn find_installed_app_uncached(name: &str) -> (String, bool) {
     ];
     let mut seen: HashSet<String> = HashSet::new();
     for c in candidates {
-        if c.is_empty() || c.contains('/') || c.chars().any(|ch| " \t\n;&|$`".contains(ch)) || !seen.insert(c.clone()) {
+        if c.is_empty()
+            || c.contains('/')
+            || c.chars().any(|ch| " \t\n;&|$`".contains(ch))
+            || !seen.insert(c.clone())
+        {
             continue;
         }
         if which(&c).is_some() {
@@ -3321,9 +4011,15 @@ fn find_installed_app_uncached(name: &str) -> (String, bool) {
             if exec_line.is_empty() {
                 continue;
             }
-            if base == low || entry_name.to_lowercase() == low || base.ends_with(&format!(".{}", low)) {
+            if base == low
+                || entry_name.to_lowercase() == low
+                || base.ends_with(&format!(".{}", low))
+            {
                 // Strip %u/%f/%F field codes and verify binary exists.
-                let clean: Vec<&str> = exec_line.split_whitespace().filter(|f| !f.starts_with('%')).collect();
+                let clean: Vec<&str> = exec_line
+                    .split_whitespace()
+                    .filter(|f| !f.starts_with('%'))
+                    .collect();
                 if clean.is_empty() {
                     continue;
                 }
@@ -3355,7 +4051,11 @@ pub fn prefer_archive_installs(ways: &[String]) -> Vec<String> {
 
 /// Leaves out the package manager's install of a program's distribution
 /// package when that package is only a snap wrapper (`is_stub` reports it).
-pub fn filter_snap_stub_installs(ways: &[String], pkg: &str, is_stub: fn(&str) -> bool) -> (Vec<String>, Vec<String>) {
+pub fn filter_snap_stub_installs(
+    ways: &[String],
+    pkg: &str,
+    is_stub: fn(&str) -> bool,
+) -> (Vec<String>, Vec<String>) {
     let mut kept: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     for w in ways {
@@ -3381,16 +4081,26 @@ pub fn snap_stub_package(pkg: &str) -> bool {
     if pkg.is_empty() || !tool_available("apt-cache") {
         return false;
     }
-    if let Ok(out) = std::process::Command::new("apt-cache").arg("show").arg(pkg).output() {
+    if let Ok(out) = std::process::Command::new("apt-cache")
+        .arg("show")
+        .arg(pkg)
+        .output()
+    {
         if out.status.success() && !out.stdout.is_empty() {
             return apt_show_is_snap_stub(&String::from_utf8_lossy(&out.stdout));
         }
     }
     // The package name may be provided by a snap wrapper under another name:
     // the candidate policy names that package.
-    match std::process::Command::new("apt-cache").arg("policy").arg(pkg).output() {
+    match std::process::Command::new("apt-cache")
+        .arg("policy")
+        .arg(pkg)
+        .output()
+    {
         Ok(pol) if pol.status.success() && !pol.stdout.is_empty() => {
-            String::from_utf8_lossy(&pol.stdout).to_lowercase().contains("snap")
+            String::from_utf8_lossy(&pol.stdout)
+                .to_lowercase()
+                .contains("snap")
         }
         _ => false,
     }
@@ -3415,7 +4125,9 @@ pub fn apt_show_is_snap_stub(show: &str) -> bool {
                     return true;
                 }
             } else if line.starts_with("description") {
-                if line.contains("snap") && (line.contains("install") || line.contains("transitional")) {
+                if line.contains("snap")
+                    && (line.contains("install") || line.contains("transitional"))
+                {
                     return true;
                 }
             }
@@ -3428,11 +4140,29 @@ pub fn apt_show_is_snap_stub(show: &str) -> bool {
 pub fn behind_the_scenes(request: &str) -> bool {
     let l = request.to_lowercase();
     for s in [
-        "in the background", "in background", "behind the scenes", "without a terminal", "no terminal",
-        "without showing", "without opening", "silently", "no windows", "no gui", "headless",
-        "directly", "as fast as possible", "efficiently", "without any ui",
-        "maximally effective", "maximally effectively", "most effective", "most effectively",
-        "as effectively as possible", "as efficiently as possible", "most efficient", "most efficiently",
+        "in the background",
+        "in background",
+        "behind the scenes",
+        "without a terminal",
+        "no terminal",
+        "without showing",
+        "without opening",
+        "silently",
+        "no windows",
+        "no gui",
+        "headless",
+        "directly",
+        "as fast as possible",
+        "efficiently",
+        "without any ui",
+        "maximally effective",
+        "maximally effectively",
+        "most effective",
+        "most effectively",
+        "as effectively as possible",
+        "as efficiently as possible",
+        "most efficient",
+        "most efficiently",
     ] {
         if l.contains(s) {
             return true;
@@ -3481,7 +4211,7 @@ pub fn region_diff_ratio(a: Option<&Observation>, b: Option<&Observation>, r: Re
 
 /// The share of pixels of a rect that differ from its background (for the
 /// terminal reading).
-pub fn read_terminal_said(obs: Option<&Observation>, r: Rect) -> String {
+pub fn read_terminal_said(obs: Option<&Arc<Observation>>, r: Rect) -> String {
     let obs = match obs {
         Some(o) => o,
         None => return String::new(),
@@ -3490,7 +4220,7 @@ pub fn read_terminal_said(obs: Option<&Observation>, r: Rect) -> String {
     if r.w() < 40 || r.h() < 20 {
         return String::new();
     }
-    let px = Pixels::new(Arc::new(obs.clone()), "desktop.output");
+    let px = Pixels::new(obs.clone(), "desktop.output");
     let bg = line_background(&px, r);
     let mut bands = text_bands(&px, r, bg);
     if bands.is_empty() {
@@ -3519,7 +4249,9 @@ pub fn temp_path(prefix: &str) -> String {
     let dir = std::env::temp_dir();
     let pid = std::process::id();
     let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-    dir.join(format!("{}{}-{}", prefix, pid, seq)).to_string_lossy().into_owned()
+    dir.join(format!("{}{}-{}", prefix, pid, seq))
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Where the visible terminal's shell writes the exit code of the command it
@@ -3552,7 +4284,10 @@ pub fn said_suffix(s: &str) -> String {
 /// Collapses a string to lowercase letters and digits for fuzzy matching of a
 /// read line.
 pub fn compact_for_match(s: &str) -> String {
-    s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect()
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
 /// Reports whether a line read off the screen is noise (a cursor glyph, the
@@ -3581,9 +4316,20 @@ pub fn junk_text_line(l: &str) -> bool {
 pub fn shell_error_in(out: &str) -> String {
     let low = out.to_lowercase();
     for s in [
-        "command not found", "no such file or directory", "permission denied", "cannot ", "can't open",
-        "is a directory", "not a directory", "syntax error", "invalid option", "unrecognized option",
-        "operation not permitted", "read-only file system", "no space left", "segmentation fault",
+        "command not found",
+        "no such file or directory",
+        "permission denied",
+        "cannot ",
+        "can't open",
+        "is a directory",
+        "not a directory",
+        "syntax error",
+        "invalid option",
+        "unrecognized option",
+        "operation not permitted",
+        "read-only file system",
+        "no space left",
+        "segmentation fault",
     ] {
         if let Some(i) = low.find(s) {
             let lo = i.saturating_sub(24);
@@ -3609,8 +4355,13 @@ pub fn shell_error_in(out: &str) -> String {
 pub fn looks_like_missing_index(msg: &str) -> bool {
     let m = msg.to_lowercase();
     for s in [
-        "unable to locate package", "no installation candidate", "has no installation candidate",
-        "cannot locate", "not available, but is referred to", "could not resolve", "no match for argument",
+        "unable to locate package",
+        "no installation candidate",
+        "has no installation candidate",
+        "cannot locate",
+        "not available, but is referred to",
+        "could not resolve",
+        "no match for argument",
     ] {
         if m.contains(s) {
             return true;
@@ -3622,7 +4373,17 @@ pub fn looks_like_missing_index(msg: &str) -> bool {
 /// Reports whether a closing request names something to leave open.
 pub fn says_except(request: &str) -> bool {
     let low = request.to_lowercase();
-    for w in ["except", "other than", "apart from", "but not", "but the ", "excluding", "leave the ", "leaving the ", "keeping the "] {
+    for w in [
+        "except",
+        "other than",
+        "apart from",
+        "but not",
+        "but the ",
+        "excluding",
+        "leave the ",
+        "leaving the ",
+        "keeping the ",
+    ] {
         if low.contains(w) {
             return true;
         }
@@ -3632,15 +4393,21 @@ pub fn says_except(request: &str) -> bool {
 
 /// Reports whether a button read on a window's header band is the right-most
 /// button there: no other window button was seen to its right.
-pub fn rightmost_header_button(s: &Space, obs: &Observation, band: Rect, btn: Rect) -> bool {
+pub fn rightmost_header_button(s: &Space, obs: &Arc<Observation>, band: Rect, btn: Rect) -> bool {
     if btn.is_empty() {
         return false;
     }
-    for b in s.new_evaluator(obs).evaluate(&Ctx::background(), "desktop.window-button", 12) {
+    for b in s
+        .new_evaluator(obs)
+        .evaluate(&Ctx::background(), "desktop.window-button", 12)
+    {
         if !b.identified || b.rect.is_empty() {
             continue;
         }
-        if b.rect.x0 >= btn.x1 - 2 && b.rect.x1 <= btn.x1 + 120 && band.pad(6).contains_rect(&b.rect) {
+        if b.rect.x0 >= btn.x1 - 2
+            && b.rect.x1 <= btn.x1 + 120
+            && band.pad(6).contains_rect(&b.rect)
+        {
             return false; // a button sits to its right: this one is not the last
         }
     }
@@ -3661,7 +4428,10 @@ pub fn button_of_another_window(ws: &[X11Window], id: u32, btn: Rect) -> bool {
         if w.rect().contains_rect(&btn) {
             let better = match &owner {
                 None => true,
-                Some(o) => w.stack_rank > o.stack_rank || (w.stack_rank == o.stack_rank && o.id == id && w.id != id),
+                Some(o) => {
+                    w.stack_rank > o.stack_rank
+                        || (w.stack_rank == o.stack_rank && o.id == id && w.id != id)
+                }
             };
             if better {
                 owner = Some(w.clone());
@@ -3677,13 +4447,37 @@ pub fn button_of_another_window(ws: &[X11Window], id: u32, btn: Rect) -> bool {
 pub fn keep_opened_window(request: &str) -> bool {
     let l = request.to_lowercase();
     for s in [
-        "without maximizing", "without maximising", "without maximizing it", "without maximising it",
-        "don't maximize", "do not maximize", "dont maximize", "don't maximis", "do not maximis", "dont maximis",
-        "no maximize", "not maximized", "not maximised", "unmaximized", "unmaximised",
-        "without fullscreen", "without full screen", "not fullscreen", "not full screen",
-        "don't fullscreen", "do not fullscreen", "don't make it fullscreen", "don't make it full screen",
-        "keep it small", "keep the window small", "leave it small", "leave the window small",
-        "keep it as it is", "keep the window as it is", "keep it as opened", "leave it as it is",
+        "without maximizing",
+        "without maximising",
+        "without maximizing it",
+        "without maximising it",
+        "don't maximize",
+        "do not maximize",
+        "dont maximize",
+        "don't maximis",
+        "do not maximis",
+        "dont maximis",
+        "no maximize",
+        "not maximized",
+        "not maximised",
+        "unmaximized",
+        "unmaximised",
+        "without fullscreen",
+        "without full screen",
+        "not fullscreen",
+        "not full screen",
+        "don't fullscreen",
+        "do not fullscreen",
+        "don't make it fullscreen",
+        "don't make it full screen",
+        "keep it small",
+        "keep the window small",
+        "leave it small",
+        "leave the window small",
+        "keep it as it is",
+        "keep the window as it is",
+        "keep it as opened",
+        "leave it as it is",
     ] {
         if l.contains(s) {
             return true;
@@ -3699,7 +4493,9 @@ pub fn small_utility_program(g: &Graph, id: &str) -> bool {
     cids.extend(g.lineage(id));
     for cid in cids {
         match cid.as_str() {
-            "app.calculator" | "desktop.calculator" | "app.calendar" | "desktop.calendar" => return true,
+            "app.calculator" | "desktop.calculator" | "app.calendar" | "desktop.calendar" => {
+                return true;
+            }
             _ => {}
         }
     }
@@ -3717,12 +4513,18 @@ fn glob_match(pattern: &str, text: &str) -> bool {
             _ => false,
         }
     }
-    rec(&pattern.chars().collect::<Vec<_>>(), &text.chars().collect::<Vec<_>>())
+    rec(
+        &pattern.chars().collect::<Vec<_>>(),
+        &text.chars().collect::<Vec<_>>(),
+    )
 }
 
 /// The number of path components of a path (its depth under /).
 fn path_depth(p: &str) -> i32 {
-    Path::new(p).components().filter(|c| matches!(c, std::path::Component::Normal(_))).count() as i32
+    Path::new(p)
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .count() as i32
 }
 
 #[cfg(test)]
@@ -3733,20 +4535,41 @@ mod tests {
     fn name_matching_short_names_are_whole_words() {
         assert!(name_matches_window("firefox", "mozilla firefox"));
         assert!(name_matches_window("vi", "vi notes.txt"));
-        assert!(!name_matches_window("vi", "vivaldi"), "a short name must not match inside a word");
+        assert!(
+            !name_matches_window("vi", "vivaldi"),
+            "a short name must not match inside a word"
+        );
         assert!(!name_matches_window("", "x"));
         assert!(name_matches_window("gimp", "gimp-2.10"));
     }
 
     #[test]
     fn popup_windows_and_requests() {
-        let w = X11Window { type_: "popup".into(), width: 200, height: 150, title: "Calendar".into(), ..Default::default() };
+        let w = X11Window {
+            type_: "popup".into(),
+            width: 200,
+            height: 150,
+            title: "Calendar".into(),
+            ..Default::default()
+        };
         assert!(popup_like_window(&w));
-        let w = X11Window { type_: "normal".into(), width: 900, height: 600, title: "Terminal".into(), ..Default::default() };
+        let w = X11Window {
+            type_: "normal".into(),
+            width: 900,
+            height: 600,
+            title: "Terminal".into(),
+            ..Default::default()
+        };
         assert!(!popup_like_window(&w));
-        let res = Resolution { concept_id: "desktop.popup".into(), ..Default::default() };
+        let res = Resolution {
+            concept_id: "desktop.popup".into(),
+            ..Default::default()
+        };
         assert!(popup_only_request("close the clock popup", Some(&res)));
-        let res2 = Resolution { concept_id: "desktop.menu".into(), ..Default::default() };
+        let res2 = Resolution {
+            concept_id: "desktop.menu".into(),
+            ..Default::default()
+        };
         assert!(!popup_only_request("close the menu", Some(&res2)));
         assert!(popup_only_request("close the calendar", Some(&res2)));
     }
@@ -3756,18 +4579,35 @@ mod tests {
         assert!(junk_text_line("--"));
         assert!(junk_text_line("|."));
         assert!(!junk_text_line("hello world"));
-        assert_eq!(shell_error_in("ls: cannot access 'x': No such file or directory").is_empty(), false);
+        assert_eq!(
+            shell_error_in("ls: cannot access 'x': No such file or directory").is_empty(),
+            false
+        );
         assert_eq!(shell_error_in("all good"), "");
-        assert!(looks_like_missing_index("E: Unable to locate package firefox"));
+        assert!(looks_like_missing_index(
+            "E: Unable to locate package firefox"
+        ));
         assert!(!looks_like_missing_index("No space left on device"));
     }
 
     #[test]
     fn in_screen_region_layout() {
         let screen = Rect::new(0, 0, 1920, 1080);
-        assert!(in_screen_region(Rect::new(10, 10, 100, 100), "top-left", screen));
-        assert!(!in_screen_region(Rect::new(10, 10, 100, 100), "bottom-right", screen));
-        assert!(in_screen_region(Rect::new(1800, 900, 1900, 1000), "bottom-right", screen));
+        assert!(in_screen_region(
+            Rect::new(10, 10, 100, 100),
+            "top-left",
+            screen
+        ));
+        assert!(!in_screen_region(
+            Rect::new(10, 10, 100, 100),
+            "bottom-right",
+            screen
+        ));
+        assert!(in_screen_region(
+            Rect::new(1800, 900, 1900, 1000),
+            "bottom-right",
+            screen
+        ));
         assert!(in_screen_region(Rect::new(10, 10, 100, 100), "", screen));
     }
 
@@ -3781,7 +4621,9 @@ mod tests {
         assert!(says_except("close all windows except the terminal"));
         assert!(wants_all_windows("close all thunar windows"));
         assert!(!wants_all_windows("close the terminal"));
-        assert!(install_command_for_package("sudo {installer} install -y {name}"));
+        assert!(install_command_for_package(
+            "sudo {installer} install -y {name}"
+        ));
         assert!(!install_command_for_package("curl -o {installer} x"));
         assert!(apt_show_is_snap_stub("Package: firefox\nDepends: snapd\n"));
         assert!(!apt_show_is_snap_stub("Package: firefox\nDepends: libc6\n"));
@@ -3793,7 +4635,10 @@ mod tests {
 
     fn dedupe_pair() -> bool {
         // prefer_archive_installs puts archives before packages.
-        let ways = vec!["sudo {installer} install -y {name}".to_string(), "curl x | tar z".to_string()];
+        let ways = vec![
+            "sudo {installer} install -y {name}".to_string(),
+            "curl x | tar z".to_string(),
+        ];
         let out = prefer_archive_installs(&ways);
         out[0] == "curl x | tar z"
     }
@@ -3812,11 +4657,7 @@ impl Runner {
             None => return,
         };
         let (client, model) = match access.client(&self.deps.provider, &self.deps.model) {
-            Ok((Some(c), m)) => (c, m),
-            Ok((None, _)) => {
-                self.s.record_llm_failure(None);
-                return;
-            }
+            Ok((c, m)) => (c, m),
             Err(err) => {
                 self.s.record_llm_failure(Some(&err));
                 return;
@@ -3856,7 +4697,10 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         let mut prompt = prompt;
         let mem_ctx = self.s.memory().semantic_context(6);
         if !mem_ctx.is_empty() {
-            prompt = format!("What the user wants remembered (goals, preferences, constraints):\n{}\n{}", mem_ctx, prompt);
+            prompt = format!(
+                "What the user wants remembered (goals, preferences, constraints):\n{}\n{}",
+                mem_ctx, prompt
+            );
         }
         if let Some(ep) = self.ep.as_ref() {
             if let Some(f) = ep.semantics.as_deref() {
@@ -3896,13 +4740,23 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             Ok(r) if !r.choices.is_empty() => r,
             Ok(_) => {
                 self.s.record_llm_failure(None);
-                self.event("ask", &res.concept_id, "llm", "asking outside failed (continuing locally)");
+                self.event(
+                    "ask",
+                    &res.concept_id,
+                    "llm",
+                    "asking outside failed (continuing locally)",
+                );
                 return;
             }
             Err(err) => {
                 let e = anyhow::anyhow!("{}", err);
                 self.s.record_llm_failure(Some(&e));
-                self.event("ask", &res.concept_id, "llm", &format!("asking outside failed (continuing locally): {}", e));
+                self.event(
+                    "ask",
+                    &res.concept_id,
+                    "llm",
+                    &format!("asking outside failed (continuing locally): {}", e),
+                );
                 return;
             }
         };
@@ -3948,7 +4802,12 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         let out: Out = match serde_json::from_str(&content) {
             Ok(o) => o,
             Err(_) => {
-                self.event("ask", &res.concept_id, "llm", "the answer was not readable as JSON");
+                self.event(
+                    "ask",
+                    &res.concept_id,
+                    "llm",
+                    "the answer was not readable as JSON",
+                );
                 return;
             }
         };
@@ -3958,7 +4817,8 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 continue;
             }
             let mut id = c.id.clone();
-            if !id.starts_with("desktop.") && !id.starts_with("program.") && !id.starts_with("app.") {
+            if !id.starts_with("desktop.") && !id.starts_with("program.") && !id.starts_with("app.")
+            {
                 id = format!("desktop.{}", id);
             }
             let mut aliases = vec![c.name.to_lowercase()];
@@ -3984,8 +4844,18 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             );
             if !c.is_a.is_empty() && self.s.graph().get(&c.is_a).is_some() {
                 let meta = edge_meta(&[("trust", Value::from("llm"))]);
-                let m = RevisionMeta { cause: "llm".into(), source: "llm".into(), confidence: 0.6, reason: "kind suggested by the LLM".into(), ..Default::default() };
-                if self.s.add_edge(&id, &c.is_a, REL_IS_A, 0.6, meta.clone(), &m).is_err() {
+                let m = RevisionMeta {
+                    cause: "llm".into(),
+                    source: "llm".into(),
+                    confidence: 0.6,
+                    reason: "kind suggested by the LLM".into(),
+                    ..Default::default()
+                };
+                if self
+                    .s
+                    .add_edge(&id, &c.is_a, REL_IS_A, 0.6, meta.clone(), &m)
+                    .is_err()
+                {
                     self.s.graph().add_edge(&id, &c.is_a, REL_IS_A, 0.6, meta);
                 }
             }
@@ -4006,13 +4876,19 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                             "ask",
                             &res.concept_id,
                             "llm",
-                            &format!("refused a suggested {}: it is critical and comes from outside", a.name),
+                            &format!(
+                                "refused a suggested {}: it is critical and comes from outside",
+                                a.name
+                            ),
                         );
                         continue;
                     }
                 }
             }
-            if w.primitive == "act.run" && !self.s.graph().is_a(&res.act_on, "program") && res.action_id != "act.set" {
+            if w.primitive == "act.run"
+                && !self.s.graph().is_a(&res.act_on, "program")
+                && res.action_id != "act.set"
+            {
                 continue; // commands only where the graph already knows they belong
             }
             let mut meta: HashMap<String, Value> = HashMap::new();
@@ -4029,13 +4905,30 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     meta.insert("command".into(), Value::Bool(true));
                 }
             }
-            if meta.get("scope").and_then(|v| v.as_str()).map(|s| s.is_empty()).unwrap_or(true) {
+            if meta
+                .get("scope")
+                .and_then(|v| v.as_str())
+                .map(|s| s.is_empty())
+                .unwrap_or(true)
+            {
                 meta.insert("scope".into(), Value::from("program"));
             }
             let p = clamp(w.p, 0.05, 0.6);
-            let m = RevisionMeta { cause: "llm".into(), source: "llm".into(), confidence: 0.6, reason: w.note.clone(), ..Default::default() };
-            if self.s.add_edge(&w.goal, &w.primitive, REL_MEANS, p, meta.clone(), &m).is_err() {
-                self.s.graph().add_edge(&w.goal, &w.primitive, REL_MEANS, p, meta);
+            let m = RevisionMeta {
+                cause: "llm".into(),
+                source: "llm".into(),
+                confidence: 0.6,
+                reason: w.note.clone(),
+                ..Default::default()
+            };
+            if self
+                .s
+                .add_edge(&w.goal, &w.primitive, REL_MEANS, p, meta.clone(), &m)
+                .is_err()
+            {
+                self.s
+                    .graph()
+                    .add_edge(&w.goal, &w.primitive, REL_MEANS, p, meta);
             }
             added += 1;
         }
@@ -4044,7 +4937,10 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             "ask",
             &res.concept_id,
             "llm",
-            &format!("asked outside about {}: {} concept(s) and way(s) added, to be verified", res.action_name, added),
+            &format!(
+                "asked outside about {}: {} concept(s) and way(s) added, to be verified",
+                res.action_name, added
+            ),
         );
     }
 
@@ -4057,7 +4953,7 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
     pub fn switch_workspace(&mut self, ctx: &Ctx, res: &Resolution) -> anyhow::Result<()> {
         let obs = match self.observe(ctx, true) {
             Some(o) => o,
-            None => return self.cancel(ctx),
+            None => return Err(self.cancel(ctx)),
         };
         let (mut cur, mut n) = x11_desktops(&obs);
         let (cells, current_cell) = pager_cells(&obs);
@@ -4078,7 +4974,13 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             }
         }
         // "the first workspace", "the third one": ordinal words are numbers.
-        for (i, w) in ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"].iter().enumerate() {
+        for (i, w) in [
+            "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+            "tenth",
+        ]
+        .iter()
+        .enumerate()
+        {
             if text.contains(w) {
                 target = i as i32;
                 break;
@@ -4092,14 +4994,24 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         if cur >= 0 && n > 0 && n == 1 && self.raw.is_some() {
             // Only one workspace exists: "another" one is added (the window
             // manager's desktop count is the number of them), then gone to.
-            self.event("plan", "workspace", "", "only one workspace exists: add a second one, then go to it");
+            self.event(
+                "plan",
+                "workspace",
+                "",
+                "only one workspace exists: add a second one, then go to it",
+            );
             let raw = self.raw.clone();
             let r = match &raw {
                 Some(a) => a.run_sync(ctx, "xdotool set_num_desktops 2"),
                 None => Ok(()),
             };
             match r {
-                Err(err) => self.event("judge", "workspace", "", &format!("the window manager would not add a workspace: {}", err)),
+                Err(err) => self.event(
+                    "judge",
+                    "workspace",
+                    "",
+                    &format!("the window manager would not add a workspace: {}", err),
+                ),
                 Ok(()) => {
                     sleep_ctx(ctx, Duration::from_millis(400));
                     if let Some(o) = self.observe(ctx, true) {
@@ -4120,18 +5032,24 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             if !move_prog.is_empty() {
                 let (note, ok) = self.move_window_to_workspace(ctx, &move_prog, target, n);
                 if !ok {
-                    return self.fail(
+                    return Err(self.fail(
                         ctx,
                         &format!("did not succeed: no window of the {} could be moved to workspace {} of {}", res.concept_name, target + 1, n),
-                    );
+                    ));
                 }
                 moved_note = note;
             }
             if target == cur {
                 if !moved_note.is_empty() {
-                    return self.finish(STATUS_COMPLETED, &format!("{} (already on workspace {})", moved_note, target + 1));
+                    return self.finish(
+                        STATUS_COMPLETED,
+                        &format!("{} (already on workspace {})", moved_note, target + 1),
+                    );
                 }
-                return self.finish(STATUS_COMPLETED, &format!("workspace {} of {} is already the current one", cur + 1, n));
+                return self.finish(
+                    STATUS_COMPLETED,
+                    &format!("workspace {} of {} is already the current one", cur + 1, n),
+                );
             }
             // The switcher on the panel is the way a person goes about it: the
             // cell of the workspace is clicked.
@@ -4151,7 +5069,11 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     let _ = act.click(ctx, cx, cy);
                 }
                 if self.workspace_now(ctx, target, cells.len() as i32) {
-                    let mut msg = format!("switched to workspace {} of {} (clicked it in the workspace switcher)", target + 1, n);
+                    let mut msg = format!(
+                        "switched to workspace {} of {} (clicked it in the workspace switcher)",
+                        target + 1,
+                        n
+                    );
                     if !moved_note.is_empty() {
                         msg = format!("{}; {}", moved_note, msg);
                     }
@@ -4163,12 +5085,28 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 "act",
                 "workspace",
                 "x11.windows",
-                &format!("go from workspace {} to workspace {} of {}: tell the window manager", cur + 1, target + 1, n),
+                &format!(
+                    "go from workspace {} to workspace {} of {}: tell the window manager",
+                    cur + 1,
+                    target + 1,
+                    n
+                ),
             );
             if let Some(act) = self.raw.clone() {
                 // wmctrl switches with -s (its -n is not an option in 1.07).
-                if let Err(err) = act.run_sync(ctx, &format!("wmctrl -s {} 2>/dev/null || xdotool set_desktop {}", target, target)) {
-                    self.event("judge", "workspace", "", &format!("the window manager could not be told: {}", err));
+                if let Err(err) = act.run_sync(
+                    ctx,
+                    &format!(
+                        "wmctrl -s {} 2>/dev/null || xdotool set_desktop {}",
+                        target, target
+                    ),
+                ) {
+                    self.event(
+                        "judge",
+                        "workspace",
+                        "",
+                        &format!("the window manager could not be told: {}", err),
+                    );
                 }
             }
             if self.workspace_now(ctx, target, n) {
@@ -4178,18 +5116,33 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 }
                 return self.finish(STATUS_COMPLETED, &msg);
             }
-            return self.fail(ctx, &format!("did not succeed: the current workspace is still {} of {}", cur + 1, n));
+            return Err(self.fail(
+                ctx,
+                &format!(
+                    "did not succeed: the current workspace is still {} of {}",
+                    cur + 1,
+                    n
+                ),
+            ));
         }
         // No word from the window manager about the desktops: the desktop's
         // own shortcut for the next (or previous) workspace, then a look at
         // the screen.
         let key = if prev { "left" } else { "right" };
-        self.event("act", "workspace", "", &format!("no desktop count from the window manager: the desktop's shortcut ctrl+alt+{}", key));
+        self.event(
+            "act",
+            "workspace",
+            "",
+            &format!(
+                "no desktop count from the window manager: the desktop's shortcut ctrl+alt+{}",
+                key
+            ),
+        );
         let mut reference = self.act_ref.clone();
         if self.deps.actuator.is_some() {
             if let Some(cap) = &self.deps.capture {
                 if let Ok(frame) = cap(ctx) {
-                    reference = Some(Observation::new_shared(0, Some(Arc::new(frame)), None));
+                    reference = Some(Observation::new_shared(0, Some(frame), None));
                 }
             }
             if let Some(act) = self.deps.actuator.clone() {
@@ -4209,13 +5162,19 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                             &format!("the screen changed to another workspace ({} samples)", d),
                             &[100, 3000, 0],
                         );
-                        return self.finish(STATUS_COMPLETED, &format!("switched workspace (ctrl+alt+{})", key));
+                        return self.finish(
+                            STATUS_COMPLETED,
+                            &format!("switched workspace (ctrl+alt+{})", key),
+                        );
                     }
                 }
             }
             sleep_ctx(ctx, Duration::from_millis(150));
         }
-        self.fail(ctx, "did not succeed: the screen did not change to another workspace")
+        Err(        self.fail(
+            ctx,
+            "did not succeed: the screen did not change to another workspace",
+        ))
     }
 
     /// Answers requests to show the current time or open the panel clock:
@@ -4225,23 +5184,53 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
     pub fn show_time(&mut self, ctx: &Ctx, res: &Resolution) -> anyhow::Result<()> {
         let now = Utc::now();
         let formatted = now.format("%H:%M:%S %Z (%a, %d %b %Y)").to_string();
-        self.s.memory().set_fact("current.time", "de.panel-clock", serde_json::json!(formatted), 1.0, "probe", Duration::from_secs(15));
+        self.s.memory().set_fact(
+            "current.time",
+            "de.panel-clock",
+            serde_json::json!(formatted),
+            1.0,
+            "probe",
+            Duration::from_secs(15),
+        );
         // "show time" / "what time is it": the time is the answer — nothing
         // is clicked. "open clock" (and "show time on the panel") opens the
         // panel clock's popup; "open clock" must actually open it or fail
         // honestly.
         let open_popup = res.action_id != "act.ask"
             && (res.concept_id == "de.panel-clock"
-                || (res.concept_id == "fn.show-time" && contains_any_token(&res.tokens, &["panel", "clock"])));
+                || (res.concept_id == "fn.show-time"
+                    && contains_any_token(&res.tokens, &["panel", "clock"])));
         if !open_popup {
-            self.event("met", "de.panel-clock", "env.clock", &format!("current time: {}", formatted));
-            self.s.memory().record_event("goal-met", "de.panel-clock", "clock", &format!("time: {}", formatted), 0);
+            self.event(
+                "met",
+                "de.panel-clock",
+                "env.clock",
+                &format!("current time: {}", formatted),
+            );
+            self.s.memory().record_event(
+                "goal-met",
+                "de.panel-clock",
+                "clock",
+                &format!("time: {}", formatted),
+                0,
+            );
             return self.finish(STATUS_COMPLETED, &format!("current time: {}", formatted));
         }
         let strict = res.concept_id == "de.panel-clock";
         let report = |r: &mut Runner, formatted: &str| -> anyhow::Result<()> {
-            r.event("met", "de.panel-clock", "env.clock", &format!("current time: {}", formatted));
-            r.s.memory().record_event("goal-met", "de.panel-clock", "clock", &format!("time: {}", formatted), 0);
+            r.event(
+                "met",
+                "de.panel-clock",
+                "env.clock",
+                &format!("current time: {}", formatted),
+            );
+            r.s.memory().record_event(
+                "goal-met",
+                "de.panel-clock",
+                "clock",
+                &format!("time: {}", formatted),
+                0,
+            );
             r.finish(STATUS_COMPLETED, &format!("current time: {}", formatted))
         };
         self.set_phase(PHASE_OBSERVE);
@@ -4249,10 +5238,13 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             Some(o) => o,
             None => {
                 if ctx.is_done() {
-                    return self.cancel(ctx);
+                    return Err(self.cancel(ctx));
                 }
                 if strict {
-                    return self.fail(ctx, "open clock did not succeed: the screen could not be captured");
+                    return Err(self.fail(
+                        ctx,
+                        "open clock did not succeed: the screen could not be captured",
+                    ));
                 }
                 return report(self, &formatted);
             }
@@ -4262,12 +5254,17 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             Some(c) if self.deps.actuator.is_some() => c,
             _ => {
                 if strict {
-                    return self.fail(
+                    return Err(self.fail(
                         ctx,
                         "open clock did not succeed: the panel clock could not be confirmed on the panel (no panel item reads a clock time)",
-                    );
+                    ));
                 }
-                self.event("judge", "de.panel-clock", "", "the panel clock could not be confirmed; the time is reported without clicking");
+                self.event(
+                    "judge",
+                    "de.panel-clock",
+                    "",
+                    "the panel clock could not be confirmed; the time is reported without clicking",
+                );
                 return report(self, &formatted);
             }
         };
@@ -4278,12 +5275,19 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 continue;
             }
             let wr = w.rect();
-            if wr.x1 >= clk.rect.x0 - 480 && wr.x0 <= clk.rect.x1 + 480 && wr.y1 >= clk.rect.y0 - 520 && wr.y0 <= clk.rect.y1 + 520 {
+            if wr.x1 >= clk.rect.x0 - 480
+                && wr.x0 <= clk.rect.x1 + 480
+                && wr.y1 >= clk.rect.y0 - 520
+                && wr.y0 <= clk.rect.y1 + 520
+            {
                 self.event(
                     "met",
                     "desktop.popup",
                     "x11.windows",
-                    &format!("the clock's popup {:?} is already open near the clock at {:?}", w.title, wr),
+                    &format!(
+                        "the clock's popup {:?} is already open near the clock at {:?}",
+                        w.title, wr
+                    ),
                 );
                 self.s.memory().record_event(
                     "goal-met",
@@ -4294,7 +5298,10 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 );
                 return self.finish(
                     STATUS_COMPLETED,
-                    &format!("current time: {} (the panel clock popup is already open at {},{})", formatted, wr.x0, wr.y0),
+                    &format!(
+                        "current time: {} (the panel clock popup is already open at {},{})",
+                        formatted, wr.x0, wr.y0
+                    ),
                 );
             }
         }
@@ -4313,17 +5320,34 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         if let Some(act) = self.deps.actuator.clone() {
             if let Err(err) = act.click(ctx, cx, cy) {
                 if strict {
-                    return self.fail(
+                    return Err(self.fail(
                         ctx,
                         &format!("open clock did not succeed: the panel clock at ({},{}) could not be clicked: {}", cx, cy, err),
-                    );
+                    ));
                 }
-                self.event("judge", "de.panel-clock", "", &format!("the panel clock at ({},{}) could not be clicked: {}", cx, cy, err));
+                self.event(
+                    "judge",
+                    "de.panel-clock",
+                    "",
+                    &format!(
+                        "the panel clock at ({},{}) could not be clicked: {}",
+                        cx, cy, err
+                    ),
+                );
                 return report(self, &formatted);
             }
         }
-        self.event("act", "de.panel-clock", "pixel.panel-clock", &format!("clicked panel clock at ({},{})", cx, cy));
-        self.s.memory().record_action("de.panel-clock", "clock", &format!("click panel clock at ({},{})", cx, cy));
+        self.event(
+            "act",
+            "de.panel-clock",
+            "pixel.panel-clock",
+            &format!("clicked panel clock at ({},{})", cx, cy),
+        );
+        self.s.memory().record_action(
+            "de.panel-clock",
+            "clock",
+            &format!("click panel clock at ({},{})", cx, cy),
+        );
         if let Some(ep) = self.ep.as_mut() {
             ep.attempts.push(Attempt {
                 index: 1,
@@ -4348,14 +5372,25 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         if let Some(ep) = self.ep.as_mut() {
             ep.expectations = vec![exp.clone()];
         }
-        self.event_nums("expect", "desktop.popup", "", "the clock's popup/calendar opens near the clock in 0.2–2.5s", &[exp.min_ms, exp.max_ms, 0]);
+        self.event_nums(
+            "expect",
+            "desktop.popup",
+            "",
+            "the clock's popup/calendar opens near the clock in 0.2–2.5s",
+            &[exp.min_ms, exp.max_ms, 0],
+        );
         self.set_phase(PHASE_VERIFY);
         self.subtask(4, "Verify the clock popup opened (not a menu)", true, None);
         let act_start = Utc::now();
         let deadline = scaled_deadline(Duration::from_millis(2500));
         // The area around the clock where its popup opens: above a bottom
         // panel, below a top one.
-        let mut area = Rect::new((clk.rect.x0 - 360).max(0), 0, (clk.rect.x1 + 360).min(screen.x1), screen.y1);
+        let mut area = Rect::new(
+            (clk.rect.x0 - 360).max(0),
+            0,
+            (clk.rect.x1 + 360).min(screen.x1),
+            screen.y1,
+        );
         if cy < screen.h() / 2 {
             area.y0 = clk.rect.y0 - 4;
             area.y1 = screen.y1.min(clk.rect.y1 + 520);
@@ -4377,10 +5412,14 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     continue;
                 }
                 let wr = w.rect();
-                if self.window_names_program(&w, "de.appfinder") || program_named_by(self.s.graph(), &w) == "de.appfinder" {
+                if self.window_names_program(&w, "de.appfinder")
+                    || program_named_by(self.s.graph(), &w) == "de.appfinder"
+                {
                     continue; // the application finder is not the clock
                 }
-                if !wr.overlaps(&area) && (wr.w() > screen.w() * 3 / 4 || wr.h() > screen.h() * 3 / 4) {
+                if !wr.overlaps(&area)
+                    && (wr.w() > screen.w() * 3 / 4 || wr.h() > screen.h() * 3 / 4)
+                {
                     continue; // a full-size window opened elsewhere is not the clock popup
                 }
                 exp_status = "met".into();
@@ -4392,11 +5431,25 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     &format!("the clock's popup window opened: {:?}", w.title),
                     &[exp.min_ms, exp.max_ms, exp_actual],
                 );
-                self.subtask(4, &format!("Clock popup opened ({:?})", w.title), false, None);
-                self.s.memory().record_event("goal-met", "de.panel-clock", "clock", &format!("time: {}; popup {}", formatted, w.title), exp_actual);
+                self.subtask(
+                    4,
+                    &format!("Clock popup opened ({:?})", w.title),
+                    false,
+                    None,
+                );
+                self.s.memory().record_event(
+                    "goal-met",
+                    "de.panel-clock",
+                    "clock",
+                    &format!("time: {}; popup {}", formatted, w.title),
+                    exp_actual,
+                );
                 return self.finish(
                     STATUS_COMPLETED,
-                    &format!("current time: {} (opened the panel clock popup {:?} at {},{})", formatted, w.title, cx, cy),
+                    &format!(
+                        "current time: {} (opened the panel clock popup {:?} at {},{})",
+                        formatted, w.title, cx, cy
+                    ),
                 );
             }
             // A menu-like surface near the clock is the clock's popup.
@@ -4416,31 +5469,53 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                         &[exp.min_ms, exp.max_ms, exp_actual],
                     );
                     self.subtask(4, "Clock popup opened next to the clock", false, None);
-                    self.s.memory().record_event("goal-met", "de.panel-clock", "clock", &format!("time: {}; popup at the clock", formatted), exp_actual);
+                    self.s.memory().record_event(
+                        "goal-met",
+                        "de.panel-clock",
+                        "clock",
+                        &format!("time: {}; popup at the clock", formatted),
+                        exp_actual,
+                    );
                     return self.finish(
                         STATUS_COMPLETED,
-                        &format!("current time: {} (opened the panel clock popup at {},{})", formatted, cx, cy),
+                        &format!(
+                            "current time: {} (opened the panel clock popup at {},{})",
+                            formatted, cx, cy
+                        ),
                     );
                 }
                 // A menu that opened somewhere else (the applications menu at
                 // the other end of the panel): the click hit the wrong panel
                 // item.
-                self.event("judge", "de.panel-clock", "", &format!("the click at ({},{}) opened a menu at {:?}, not the clock popup", cx, cy, m));
+                self.event(
+                    "judge",
+                    "de.panel-clock",
+                    "",
+                    &format!(
+                        "the click at ({},{}) opened a menu at {:?}, not the clock popup",
+                        cx, cy, m
+                    ),
+                );
                 if let Some(act) = self.deps.actuator.clone() {
                     let _ = act.tap_key(ctx, "esc", None);
                 }
                 sleep_ctx(ctx, Duration::from_millis(200));
                 exp_status = "missed".into();
                 if strict {
-                    return self.fail(
+                    return Err(self.fail(
                         ctx,
                         &format!(
                             "open clock did not succeed: the click at ({},{}) opened a menu, not the clock popup — the panel clock was not where it was clicked",
                             cx, cy
                         ),
-                    );
+                    ));
                 }
-                self.event("judge", "de.panel-clock", "", "the click opened a menu, not the clock popup; the clock popup is not opened");
+                self.event(
+                    "judge",
+                    "de.panel-clock",
+                    "",
+                    "the click opened a menu, not the clock popup; the clock popup is not opened",
+                );
                 return report(self, &formatted);
             }
             // A client-side popup drawn by the panel over the wallpaper: the
@@ -4452,14 +5527,26 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     "met",
                     "desktop.popup",
                     "pixel.verify",
-                    &format!("a popup was drawn next to the panel clock at ({},{})", cx, cy),
+                    &format!(
+                        "a popup was drawn next to the panel clock at ({},{})",
+                        cx, cy
+                    ),
                     &[exp.min_ms, exp.max_ms, exp_actual],
                 );
                 self.subtask(4, "Clock popup drawn next to the clock", false, None);
-                self.s.memory().record_event("goal-met", "de.panel-clock", "clock", &format!("time: {}; popup drawn at the clock", formatted), exp_actual);
+                self.s.memory().record_event(
+                    "goal-met",
+                    "de.panel-clock",
+                    "clock",
+                    &format!("time: {}; popup drawn at the clock", formatted),
+                    exp_actual,
+                );
                 return self.finish(
                     STATUS_COMPLETED,
-                    &format!("current time: {} (opened the panel clock popup at {},{})", formatted, cx, cy),
+                    &format!(
+                        "current time: {} (opened the panel clock popup at {},{})",
+                        formatted, cx, cy
+                    ),
                 );
             }
             if Utc::now() > deadline {
@@ -4467,7 +5554,7 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             }
         }
         if ctx.is_done() {
-            return self.cancel(ctx);
+            return Err(self.cancel(ctx));
         }
         exp_status = "missed".into();
         exp_actual = (Utc::now() - act_start).num_milliseconds();
@@ -4479,10 +5566,10 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             &[exp.min_ms, exp.max_ms, exp_actual],
         );
         if strict {
-            return self.fail(
+            return Err(self.fail(
                 ctx,
                 &format!("open clock did not succeed: clicking the panel clock at ({},{}) opened no clock popup", cx, cy),
-            );
+            ));
         }
         report(self, &formatted)
     }
@@ -4490,7 +5577,11 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
     /// Closes the panel clock's calendar popup the way a person does: clicking
     /// the clock again (or Escape). `handled` is false when no panel popup is
     /// on screen (the windows path is used then).
-    pub fn close_panel_clock_popup(&mut self, ctx: &Ctx, res: &Resolution) -> (bool, anyhow::Result<()>) {
+    pub fn close_panel_clock_popup(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+    ) -> (bool, anyhow::Result<()>) {
         let _ = res;
         if self.deps.actuator.is_none() {
             return (false, Ok(()));
@@ -4512,7 +5603,9 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         };
         let gone = |r: &mut Runner, ctx: &Ctx| -> bool {
             match r.observe(ctx, false) {
-                Some(o) => !x11_windows_of(&o).iter().any(|w| w.id == popup.id && !w.minimized),
+                Some(o) => !x11_windows_of(&o)
+                    .iter()
+                    .any(|w| w.id == popup.id && !w.minimized),
                 None => false,
             }
         };
@@ -4529,17 +5622,33 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         // A person clicks the clock again: the calendar folds away.
         if let Some(clk) = self.panel_clock_on_panel(ctx, &obs) {
             let (cx, cy) = clk.rect.center();
-            self.event("act", "desktop.popup", "pixel.panel-clock", &format!("close the clock's popup: click the panel clock again at ({},{})", cx, cy));
+            self.event(
+                "act",
+                "desktop.popup",
+                "pixel.panel-clock",
+                &format!(
+                    "close the clock's popup: click the panel clock again at ({},{})",
+                    cx, cy
+                ),
+            );
             if let Some(act) = self.deps.actuator.clone() {
                 let _ = act.click(ctx, cx, cy);
             }
             if wait(self, ctx) {
-                let msg = format!("{}: closed the clock popup (clicked the panel clock again)", ep_request(self));
+                let msg = format!(
+                    "{}: closed the clock popup (clicked the panel clock again)",
+                    ep_request(self)
+                );
                 return (true, self.finish(STATUS_COMPLETED, &msg));
             }
         }
         // Escape closes a panel popup that has the focus.
-        self.event("act", "desktop.popup", "key.escape", "close the popup with Escape");
+        self.event(
+            "act",
+            "desktop.popup",
+            "key.escape",
+            "close the popup with Escape",
+        );
         if let Some(act) = self.deps.actuator.clone() {
             let _ = act.tap_key(ctx, "Escape", None);
         }
@@ -4567,14 +5676,27 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             before.insert(w.id);
         }
         let cmds = self.commands_for(
-            &Resolution { concept_id: "desktop.terminal".into(), act_on: "desktop.terminal".into(), action_id: "act.open".into(), ..Default::default() },
-            &Plan { command: true, ..Default::default() },
+            &Resolution {
+                concept_id: "desktop.terminal".into(),
+                act_on: "desktop.terminal".into(),
+                action_id: "act.open".into(),
+                ..Default::default()
+            },
+            &Plan {
+                command: true,
+                ..Default::default()
+            },
         );
         for c in cmds {
             if c.contains('{') {
                 continue;
             }
-            self.event("act", "desktop.terminal", "", &format!("open a terminal for the command: {}", c));
+            self.event(
+                "act",
+                "desktop.terminal",
+                "",
+                &format!("open a terminal for the command: {}", c),
+            );
             let run = match self.deps.actuator.clone() {
                 Some(a) => a.run(ctx, &c),
                 None => return false,
@@ -4644,7 +5766,13 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
     /// Reports whether the screen of the terminal changed since before the
     /// command was typed (the command echoed, output drawn): a shell echoes it
     /// at once, a dead terminal stays as it was.
-    pub fn terminal_took_typing(&mut self, ctx: &Ctx, term: Option<&X11Window>, before: Option<&Observation>, grace: Duration) -> bool {
+    pub fn terminal_took_typing(
+        &mut self,
+        ctx: &Ctx,
+        term: Option<&X11Window>,
+        before: Option<&Observation>,
+        grace: Duration,
+    ) -> bool {
         let (term, before) = match (term, before) {
             (Some(t), Some(b)) => (t, b),
             _ => return true,
@@ -4683,7 +5811,13 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
     /// desktop (opening one if there is none), typed at its prompt and watched
     /// on the screen — not as a hidden subprocess. It reports whether the
     /// command ran this way; false means the caller runs it on the host.
-    pub fn run_visible(&mut self, ctx: &Ctx, cmd: &str, what: &str, done: Option<&dyn Fn() -> bool>) -> (bool, anyhow::Result<()>) {
+    pub fn run_visible(
+        &mut self,
+        ctx: &Ctx,
+        cmd: &str,
+        what: &str,
+        done: Option<&dyn Fn() -> bool>,
+    ) -> (bool, anyhow::Result<()>) {
         self.run_visible_attempt(ctx, cmd, what, done, true)
     }
 
@@ -4750,8 +5884,18 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 term = wide;
             }
         }
-        self.event("act", "desktop.terminal", "x11.windows", &format!("{} in the terminal: {}", what, cmd));
-        self.subtask(3, &format!("{}: {} (typed in the terminal)", what, cmd), true, None);
+        self.event(
+            "act",
+            "desktop.terminal",
+            "x11.windows",
+            &format!("{} in the terminal: {}", what, cmd),
+        );
+        self.subtask(
+            3,
+            &format!("{}: {} (typed in the terminal)", what, cmd),
+            true,
+            None,
+        );
         // The command's output is the engine's own doing: while it runs a
         // screen that keeps changing is not a dialog that appeared.
         let act_at = Utc::now();
@@ -4832,7 +5976,9 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         // A shell echoes the command at once. A terminal whose screen has not
         // changed at all after a few seconds has no working shell behind it:
         // it is replaced and the command typed in a fresh terminal.
-        if may_replace && !self.terminal_took_typing(ctx, Some(&term), before.as_deref(), DEAD_TERMINAL_GRACE) {
+        if may_replace
+            && !self.terminal_took_typing(ctx, Some(&term), before.as_deref(), DEAD_TERMINAL_GRACE)
+        {
             self.replace_dead_terminal(ctx, what);
             return self.run_visible_attempt(ctx, cmd, what, done, false);
         }
@@ -4870,7 +6016,14 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     };
                     let _ = std::fs::remove_file(&marker);
                     self.last_action_at = Utc::now();
-                    return (true, Err(anyhow::anyhow!("{} finished without doing it{}", what, said_suffix(&said))));
+                    return (
+                        true,
+                        Err(anyhow::anyhow!(
+                            "{} finished without doing it{}",
+                            what,
+                            said_suffix(&said)
+                        )),
+                    );
                 }
                 let said = match self.observe(ctx, false) {
                     Some(cur) => read_terminal_said(Some(&cur), term.rect()),
@@ -4878,7 +6031,15 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 };
                 let _ = std::fs::remove_file(&marker);
                 self.last_action_at = Utc::now();
-                return (true, Err(anyhow::anyhow!("{} failed (exit {}){}", what, code, said_suffix(&said))));
+                return (
+                    true,
+                    Err(anyhow::anyhow!(
+                        "{} failed (exit {}){}",
+                        what,
+                        code,
+                        said_suffix(&said)
+                    )),
+                );
             }
             let now = Utc::now();
             let now_i = Instant::now();
@@ -4886,7 +6047,12 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             if now_i.duration_since(last_tick) >= Duration::from_secs(5) {
                 last_tick = now_i;
                 let el = now_i.duration_since(start).as_secs();
-                self.event("act", "desktop.terminal", "", &format!("{}: still running ({}s)…", what, el));
+                self.event(
+                    "act",
+                    "desktop.terminal",
+                    "",
+                    &format!("{}: still running ({}s)…", what, el),
+                );
                 self.subtask(3, &format!("{} ({}s)…", what, el), true, None);
                 self.emit(false);
             }
@@ -4899,7 +6065,14 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 }
                 self.abort_terminal_command(ctx);
                 let _ = std::fs::remove_file(&marker);
-                return (true, Err(anyhow::anyhow!("{} did not finish within {} minutes", what, VISIBLE_COMMAND_TIMEOUT.as_secs() / 60)));
+                return (
+                    true,
+                    Err(anyhow::anyhow!(
+                        "{} did not finish within {} minutes",
+                        what,
+                        VISIBLE_COMMAND_TIMEOUT.as_secs() / 60
+                    )),
+                );
             }
             // A screen that did not change at all 15 s after typing means the
             // command never appeared.
@@ -4915,7 +6088,13 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                             return self.run_visible_attempt(ctx, cmd, what, done, false);
                         }
                         let _ = std::fs::remove_file(&marker);
-                        return (true, Err(anyhow::anyhow!("{}: the command did not appear in the terminal (the typing went elsewhere)", what)));
+                        return (
+                            true,
+                            Err(anyhow::anyhow!(
+                                "{}: the command did not appear in the terminal (the typing went elsewhere)",
+                                what
+                            )),
+                        );
                     }
                 }
             }
@@ -4932,7 +6111,14 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
     /// Types a command line at the visible terminal's prompt EXACTLY as given
     /// — the person sees the command and Enter, nothing else — and reads what
     /// the terminal shows afterwards. Returns `(ran, out, result)`.
-    pub fn run_visible_plain(&mut self, ctx: &Ctx, cmd: &str, what: &str, check: Option<&dyn Fn() -> bool>, read_out: bool) -> (bool, String, Option<anyhow::Error>) {
+    pub fn run_visible_plain(
+        &mut self,
+        ctx: &Ctx,
+        cmd: &str,
+        what: &str,
+        check: Option<&dyn Fn() -> bool>,
+        read_out: bool,
+    ) -> (bool, String, Option<anyhow::Error>) {
         self.run_visible_plain_attempt(ctx, cmd, what, check, read_out, true)
     }
 
@@ -4985,8 +6171,18 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 term = wide;
             }
         }
-        self.event("act", "desktop.terminal", "x11.windows", &format!("{} in the terminal: {}", what, cmd));
-        self.subtask(3, &format!("{}: {} (typed in the terminal)", what, cmd), true, None);
+        self.event(
+            "act",
+            "desktop.terminal",
+            "x11.windows",
+            &format!("{} in the terminal: {}", what, cmd),
+        );
+        self.subtask(
+            3,
+            &format!("{}: {} (typed in the terminal)", what, cmd),
+            true,
+            None,
+        );
         let act_at = Utc::now();
         self.last_action_at = act_at;
         let tr = term.rect();
@@ -5024,18 +6220,24 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         }
         // A terminal whose screen has not changed at all after a few seconds
         // has no working shell behind it.
-        if may_replace && !self.terminal_took_typing(ctx, Some(&term), before.as_deref(), DEAD_TERMINAL_GRACE) {
+        if may_replace
+            && !self.terminal_took_typing(ctx, Some(&term), before.as_deref(), DEAD_TERMINAL_GRACE)
+        {
             self.replace_dead_terminal(ctx, what);
             return self.run_visible_plain_attempt(ctx, cmd, what, check, read_out, false);
         }
         let start = Instant::now();
-        let mut last_change = Instant::now();
+        let mut last_change = Utc::now();
         let mut prev_obs: Option<Arc<Observation>> = None;
         loop {
             if ctx.is_done() {
                 self.abort_terminal_command(ctx);
                 let _ = std::fs::remove_file(&exit_marker_path());
-                return (true, String::new(), Some(anyhow::anyhow!("context canceled")));
+                return (
+                    true,
+                    String::new(),
+                    Some(anyhow::anyhow!("context canceled")),
+                );
             }
             let now = Utc::now();
             let now_i = Instant::now();
@@ -5045,7 +6247,11 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 return (
                     true,
                     String::new(),
-                    Some(anyhow::anyhow!("{} did not finish within {} seconds", what, PLAIN_COMMAND_TIMEOUT.as_secs())),
+                    Some(anyhow::anyhow!(
+                        "{} did not finish within {} seconds",
+                        what,
+                        PLAIN_COMMAND_TIMEOUT.as_secs()
+                    )),
                 );
             }
             sleep_ctx(ctx, Duration::from_millis(250));
@@ -5056,9 +6262,14 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             if let Some(cur) = self.terminal_by_id(ctx, term.id) {
                 term = cur;
             }
-            let changed = before.is_some() && region_diff_ratio(Some(&obs), before.as_deref(), term.rect()) > 0.0005;
+            let changed = before.is_some()
+                && region_diff_ratio(Some(&obs), before.as_deref(), term.rect()) > 0.0005;
             // stable: the screen has stopped changing since the previous poll.
-            if prev_obs.as_ref().map(|p| region_diff_ratio(Some(&obs), Some(p), term.rect()) > 0.0005).unwrap_or(true) {
+            if prev_obs
+                .as_ref()
+                .map(|p| region_diff_ratio(Some(&obs), Some(p), term.rect()) > 0.0005)
+                .unwrap_or(true)
+            {
                 last_change = Utc::now();
             }
             prev_obs = Some(obs.clone());
@@ -5067,10 +6278,22 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     self.replace_dead_terminal(ctx, what);
                     return self.run_visible_plain_attempt(ctx, cmd, what, check, read_out, false);
                 }
-                return (true, String::new(), Some(anyhow::anyhow!("{}: the command did not appear in the terminal (the typing went elsewhere)", what)));
+                return (
+                    true,
+                    String::new(),
+                    Some(anyhow::anyhow!(
+                        "{}: the command did not appear in the terminal (the typing went elsewhere)",
+                        what
+                    )),
+                );
             }
-            let (lines, mut prompt_back, echoed, followed) = terminal_command_result(Some(&obs), &term, cmd);
-            if !prompt_back && echoed && followed && (Utc::now() - last_change).num_milliseconds() > 1500 {
+            let (lines, mut prompt_back, echoed, followed) =
+                terminal_command_result(Some(&obs), &term, cmd);
+            if !prompt_back
+                && echoed
+                && followed
+                && (Utc::now() - last_change).num_milliseconds() > 1500
+            {
                 // The command line was echoed, its output is on screen and
                 // the screen has stopped changing: the shell is back.
                 prompt_back = true;
@@ -5092,12 +6315,20 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     if !chk() {
                         let msg = shell_error_in(&out);
                         if !msg.is_empty() {
-                            return (true, out.clone(), Some(anyhow::anyhow!("{} failed: {}", what, msg)));
+                            return (
+                                true,
+                                out.clone(),
+                                Some(anyhow::anyhow!("{} failed: {}", what, msg)),
+                            );
                         }
                         return (
                             true,
                             out.clone(),
-                            Some(anyhow::anyhow!("{} finished without doing it{}", what, said_suffix(&clip_text(&out, 200)))),
+                            Some(anyhow::anyhow!(
+                                "{} finished without doing it{}",
+                                what,
+                                said_suffix(&clip_text(&out, 200))
+                            )),
                         );
                     }
                 }
@@ -5105,10 +6336,17 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             if check.map(|c| c()).unwrap_or(true) {
                 let msg = shell_error_in(&out);
                 if !msg.is_empty() {
-                    return (true, out.clone(), Some(anyhow::anyhow!("{} failed: {}", what, msg)));
+                    return (
+                        true,
+                        out.clone(),
+                        Some(anyhow::anyhow!("{} failed: {}", what, msg)),
+                    );
                 }
             }
-            if read_out && out.trim().is_empty() && now_i.duration_since(start) < Duration::from_millis(1500) {
+            if read_out
+                && out.trim().is_empty()
+                && now_i.duration_since(start) < Duration::from_millis(1500)
+            {
                 continue; // the output may still be drawing
             }
             return (true, out, None);
@@ -5160,7 +6398,12 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             None => return,
         };
         let tr = term.rect();
-        self.event("act", "desktop.terminal", "", "close the terminal when done (exit)");
+        self.event(
+            "act",
+            "desktop.terminal",
+            "",
+            "close the terminal when done (exit)",
+        );
         if let Some(act) = self.deps.actuator.clone() {
             let _ = act.click(ctx, tr.x0 + tr.w() / 2, tr.y1 - 24.max(tr.h() / 10));
             sleep_ctx(ctx, Duration::from_millis(150));
@@ -5174,7 +6417,13 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
     /// terminal, visibly — so it is typed there when the human-observer filter
     /// is on (the default), and run on the host only when the request asked
     /// for it, or when no terminal can be had.
-    pub fn run_install(&mut self, ctx: &Ctx, cmd: &str, what: &str, done: Option<&dyn Fn() -> bool>) -> Option<anyhow::Error> {
+    pub fn run_install(
+        &mut self,
+        ctx: &Ctx,
+        cmd: &str,
+        what: &str,
+        done: Option<&dyn Fn() -> bool>,
+    ) -> Option<anyhow::Error> {
         if !self.deps.behind_the_scenes {
             let (ran, err) = self.run_visible(ctx, cmd, what, done);
             if ran {
@@ -5189,8 +6438,17 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
 
     /// Runs a command that may take a while (a package install) and reports
     /// every few seconds that it is still going.
-    pub fn run_sync_with_progress(&mut self, ctx: &Ctx, cmd: &str, what: &str) -> anyhow::Result<()> {
-        let act = self.deps.actuator.clone().ok_or_else(|| anyhow::anyhow!("no actuator"))?;
+    pub fn run_sync_with_progress(
+        &mut self,
+        ctx: &Ctx,
+        cmd: &str,
+        what: &str,
+    ) -> anyhow::Result<()> {
+        let act = self
+            .deps
+            .actuator
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("no actuator"))?;
         let start = Instant::now();
         let mut last_tick = Instant::now();
         // The command runs on a worker thread; this thread reports progress
@@ -5199,7 +6457,9 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         let cmd_s = cmd.to_string();
         let ctx_child = ctx.clone();
         std::thread::spawn(move || {
-            let r = act.run_sync(&ctx_child, &cmd_s).map_err(|e| anyhow::anyhow!("{}", e));
+            let r = act
+                .run_sync(&ctx_child, &cmd_s)
+                .map_err(|e| anyhow::anyhow!("{}", e));
             let _ = tx.send(r);
         });
         loop {
@@ -5214,7 +6474,12 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             if last_tick.elapsed() >= Duration::from_secs(5) {
                 last_tick = Instant::now();
                 let el = start.elapsed().as_secs();
-                self.event("act", "act.install", "", &format!("{}: {} still running ({}s)…", what, cmd, el));
+                self.event(
+                    "act",
+                    "act.install",
+                    "",
+                    &format!("{}: {} still running ({}s)…", what, cmd, el),
+                );
                 self.subtask(3, &format!("{} ({}s)…", what, el), true, None);
                 self.emit(false);
             }
@@ -5226,8 +6491,17 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
     /// reports whether the refresh finished in time.
     pub fn update_package_index_bounded(&mut self, ctx: &Ctx, budget: Duration) -> bool {
         let cmds = self.commands_for(
-            &Resolution { concept_id: "act.update".into(), act_on: "act.update".into(), action_id: "act.update".into(), concept_name: "update".into(), ..Default::default() },
-            &Plan { command: true, ..Default::default() },
+            &Resolution {
+                concept_id: "act.update".into(),
+                act_on: "act.update".into(),
+                action_id: "act.update".into(),
+                concept_name: "update".into(),
+                ..Default::default()
+            },
+            &Plan {
+                command: true,
+                ..Default::default()
+            },
         );
         let act = match self.deps.actuator.clone() {
             Some(a) if !cmds.is_empty() => a,
@@ -5243,8 +6517,18 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 return false;
             }
             let left_s = left.as_secs();
-            self.event("act", "act.update", "", &format!("refresh the package index (at most {}s): {}", left_s, cmd));
-            self.subtask(3, &format!("Refreshing the package index (at most {}s)", left_s), true, None);
+            self.event(
+                "act",
+                "act.update",
+                "",
+                &format!("refresh the package index (at most {}s): {}", left_s, cmd),
+            );
+            self.subtask(
+                3,
+                &format!("Refreshing the package index (at most {}s)", left_s),
+                true,
+                None,
+            );
             let cctx = ctx.with_timeout(left);
             let err = act.run_sync(&cctx, &cmd);
             if err.is_ok() {
@@ -5253,7 +6537,15 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             if ctx.is_done() {
                 return false;
             }
-            self.event("explore", "act.update", "", &format!("the package index refresh did not finish ({})", err.unwrap_err()));
+            self.event(
+                "explore",
+                "act.update",
+                "",
+                &format!(
+                    "the package index refresh did not finish ({})",
+                    err.unwrap_err()
+                ),
+            );
         }
         false
     }
@@ -5279,13 +6571,22 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
     /// ("" when it is fresh, or no command is known): it is put in front of an
     /// install command so the refresh and the install are one command in one
     /// terminal.
-    pub fn index_refresh_prefix(&self) -> String {
+    pub fn index_refresh_prefix(&mut self) -> String {
         if !self.package_index_stale() {
             return String::new();
         }
         for cmd in self.commands_for(
-            &Resolution { concept_id: "act.update".into(), act_on: "act.update".into(), action_id: "act.update".into(), concept_name: "update".into(), ..Default::default() },
-            &Plan { command: true, ..Default::default() },
+            &Resolution {
+                concept_id: "act.update".into(),
+                act_on: "act.update".into(),
+                action_id: "act.update".into(),
+                concept_name: "update".into(),
+                ..Default::default()
+            },
+            &Plan {
+                command: true,
+                ..Default::default()
+            },
         ) {
             if !cmd.contains('{') {
                 return cmd;
@@ -5298,30 +6599,57 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
     /// for act.update (apt-get update, dnf check-update …).
     pub fn update_package_index(&mut self, ctx: &Ctx) -> bool {
         let cmds = self.commands_for(
-            &Resolution { concept_id: "act.update".into(), act_on: "act.update".into(), action_id: "act.update".into(), concept_name: "update".into(), ..Default::default() },
-            &Plan { command: true, ..Default::default() },
+            &Resolution {
+                concept_id: "act.update".into(),
+                act_on: "act.update".into(),
+                action_id: "act.update".into(),
+                concept_name: "update".into(),
+                ..Default::default()
+            },
+            &Plan {
+                command: true,
+                ..Default::default()
+            },
         );
         for cmd in cmds {
             if cmd.contains('{') {
                 continue;
             }
-            self.event("act", "act.update", "", &format!("refresh the package index: {}", cmd));
+            self.event(
+                "act",
+                "act.update",
+                "",
+                &format!("refresh the package index: {}", cmd),
+            );
             let err = self.run_install(ctx, &cmd, "updating the package index", None);
             if err.is_none() {
                 return true;
             }
-            self.event("explore", "act.update", "", &format!("the package index refresh failed: {}", err.unwrap()));
+            self.event(
+                "explore",
+                "act.update",
+                "",
+                &format!("the package index refresh failed: {}", err.unwrap()),
+            );
         }
         false
     }
 
     /// Puts a program on the computer with the package manager when it is not
     /// there, and confirms that its command exists afterwards.
-    pub fn install_program(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str) -> anyhow::Result<()> {
+    pub fn install_program(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        act_on: &str,
+    ) -> anyhow::Result<()> {
         if self.any_command_installed(act_on) {
             let cmd = launch_package(self, act_on);
             self.close_visible_terminal(ctx);
-            return self.finish(STATUS_COMPLETED, &format!("{} is installed already ({})", res.concept_name, cmd));
+            return self.finish(
+                STATUS_COMPLETED,
+                &format!("{} is installed already ({})", res.concept_name, cmd),
+            );
         }
         // The request names a kind, not a program: the kind is realized by
         // one of the programs that are it.
@@ -5332,7 +6660,10 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     "resolve",
                     act_on,
                     "",
-                    &format!("a {} is a kind: the {} is the one to put on this computer ({})", res.concept_name, c.name, sub),
+                    &format!(
+                        "a {} is a kind: the {} is the one to put on this computer ({})",
+                        res.concept_name, c.name, sub
+                    ),
                 );
                 let mut sub_res = res.clone();
                 sub_res.concept_id = sub.clone();
@@ -5377,7 +6708,7 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             };
             if ctx.is_done() {
                 self.close_visible_terminal(ctx);
-                return self.cancel(ctx);
+                return Err(self.cancel(ctx));
             }
             // A machine that has never refreshed its package index knows no
             // package at all: the index is refreshed first, in the same
@@ -5389,12 +6720,22 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     "plan",
                     act_on,
                     "",
-                    &format!("the package index is empty: refreshing it first, in the same command ({})", pre),
+                    &format!(
+                        "the package index is empty: refreshing it first, in the same command ({})",
+                        pre
+                    ),
                 );
             }
             self.event("act", act_on, "", &format!("install with: {}", cmd));
-            self.s.memory().record_action(act_on, &res.concept_name, &format!("install: {}", cmd));
-            self.subtask(3, &format!("Installing {}: {}", res.concept_name, cmd), true, None);
+            self.s
+                .memory()
+                .record_action(act_on, &res.concept_name, &format!("install: {}", cmd));
+            self.subtask(
+                3,
+                &format!("Installing {}: {}", res.concept_name, cmd),
+                true,
+                None,
+            );
             let act_on_owned = act_on.to_string();
             let installed = || self_any_command_installed_check(&act_on_owned);
             let _ = &installed;
@@ -5403,8 +6744,16 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 // command knowledge for this attempt.
                 let space = self.s.clone();
                 let cmd_knowledge = self.commands_for(
-                    &Resolution { concept_id: act_on.to_string(), act_on: act_on.to_string(), action_id: "act.open".into(), ..Default::default() },
-                    &Plan { command: true, ..Default::default() },
+                    &Resolution {
+                        concept_id: act_on.to_string(),
+                        act_on: act_on.to_string(),
+                        action_id: "act.open".into(),
+                        ..Default::default()
+                    },
+                    &Plan {
+                        command: true,
+                        ..Default::default()
+                    },
                 );
                 move || {
                     for c in &cmd_knowledge {
@@ -5430,8 +6779,15 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             // the failure is about the index (or the index is still empty) is
             // the package list refreshed and the install tried once more.
             if let Some(e) = &err {
-                if (looks_like_missing_index(&e.to_string()) || self.package_index_stale()) && self.update_package_index(ctx) {
-                    self.event("act", act_on, "", "the package index was refreshed: retrying the install once more");
+                if (looks_like_missing_index(&e.to_string()) || self.package_index_stale())
+                    && self.update_package_index(ctx)
+                {
+                    self.event(
+                        "act",
+                        act_on,
+                        "",
+                        "the package index was refreshed: retrying the install once more",
+                    );
                     err = self.run_install(ctx, &cmd, &what, Some(&installed_fn));
                 }
             }
@@ -5450,35 +6806,69 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                 let why = self.allow_root_launch(ctx, res, act_on);
                 if !why.is_empty() {
                     self.close_visible_terminal(ctx);
-                    return self.fail(ctx, &why);
+                    return Err(self.fail(ctx, &why));
                 }
-                let out = self.finish(STATUS_COMPLETED, &format!("{} installed ({})", res.concept_name, cmd));
+                let out = self.finish(
+                    STATUS_COMPLETED,
+                    &format!("{} installed ({})", res.concept_name, cmd),
+                );
                 self.close_visible_terminal(ctx);
                 return out;
             }
-            notes.push(format!("{} ran but {} is still not installed", cmd, res.concept_name));
+            notes.push(format!(
+                "{} ran but {} is still not installed",
+                cmd, res.concept_name
+            ));
         }
         if notes.is_empty() {
             notes.push("no way to install it is known for this computer".to_string());
         }
-        let out = self.fail(ctx, &format!("{} was not installed: {}", res.concept_name, notes.join("; ")));
+        let out = self.fail(
+            ctx,
+            &format!(
+                "{} was not installed: {}",
+                res.concept_name,
+                notes.join("; ")
+            ),
+        );
         self.close_visible_terminal(ctx);
-        out
+        Err(out)
     }
 
     /// Opens `n` instances of a program.
-    pub fn open_many(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str, n: i32) -> anyhow::Result<()> {
+    pub fn open_many(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        act_on: &str,
+        n: i32,
+    ) -> anyhow::Result<()> {
         let cmds = self.commands_for(
-            &Resolution { concept_id: act_on.to_string(), act_on: act_on.to_string(), action_id: "act.open".into(), concept_name: res.concept_name.clone(), ..Default::default() },
-            &Plan { command: true, ..Default::default() },
+            &Resolution {
+                concept_id: act_on.to_string(),
+                act_on: act_on.to_string(),
+                action_id: "act.open".into(),
+                concept_name: res.concept_name.clone(),
+                ..Default::default()
+            },
+            &Plan {
+                command: true,
+                ..Default::default()
+            },
         );
         let launch: Vec<String> = cmds.into_iter().filter(|c| !c.contains('{')).collect();
         if launch.is_empty() {
-            return self.fail(ctx, &format!("{} is not installed on this computer, so no instance can be opened", res.concept_name));
+            return Err(self.fail(
+                ctx,
+                &format!(
+                    "{} is not installed on this computer, so no instance can be opened",
+                    res.concept_name
+                ),
+            ));
         }
         let obs = self.observe(ctx, true);
         if obs.is_none() && ctx.is_done() {
-            return self.cancel(ctx);
+            return Err(self.cancel(ctx));
         }
         let before = match &obs {
             Some(o) => self.x11_program_windows(o, act_on).len() as i32,
@@ -5490,27 +6880,51 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         if want <= 0 {
             return self.finish(
                 STATUS_COMPLETED,
-                &format!("{}: {} {} window(s) are already open ({} asked), nothing to open", ep_request(self), before, res.concept_name, n),
+                &format!(
+                    "{}: {} {} window(s) are already open ({} asked), nothing to open",
+                    ep_request(self),
+                    before,
+                    res.concept_name,
+                    n
+                ),
             );
         }
         let mut opened = 0i32;
         for i in 0..want {
             if ctx.is_done() {
-                return self.cancel(ctx);
+                return Err(self.cancel(ctx));
             }
-            self.subtask(2, &format!("Open {} {} of {}", res.concept_name, i + 1, want), true, None);
+            self.subtask(
+                2,
+                &format!("Open {} {} of {}", res.concept_name, i + 1, want),
+                true,
+                None,
+            );
             let have = match self.observe(ctx, true) {
                 Some(o) => self.x11_program_windows(&o, act_on).len() as i32,
                 None => 0,
             };
             let cmd = launch[(i as usize) % launch.len()].clone();
-            self.event("act", act_on, "", &format!("open instance {} of {} with: {}", i + 1, want, cmd));
+            self.event(
+                "act",
+                act_on,
+                "",
+                &format!("open instance {} of {} with: {}", i + 1, want, cmd),
+            );
             let run = match self.deps.actuator.clone() {
                 Some(a) => a.run(ctx, &cmd),
-                None => return self.fail(ctx, &format!("could not start {} ({})", res.concept_name, cmd)),
+                None => {
+                    return Err(self.fail(
+                        ctx,
+                        &format!("could not start {} ({})", res.concept_name, cmd),
+                    ));
+                }
             };
             if let Err(err) = run {
-                return self.fail(ctx, &format!("could not start {} ({}): {}", res.concept_name, cmd, err));
+                return Err(self.fail(
+                    ctx,
+                    &format!("could not start {} ({}): {}", res.concept_name, cmd, err),
+                ));
             }
             let deadline = scaled_deadline(Duration::from_secs(8));
             while Utc::now() < deadline {
@@ -5530,7 +6944,12 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             if got > have {
                 opened += 1;
             } else {
-                self.event("explore", act_on, "", &format!("instance {} did not appear", i + 1));
+                self.event(
+                    "explore",
+                    act_on,
+                    "",
+                    &format!("instance {} did not appear", i + 1),
+                );
                 break;
             }
         }
@@ -5547,7 +6966,15 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                         let _ = act.drag_to(ctx, hx, hy, hx + 60, hy + 60);
                     }
                     sleep_ctx(ctx, Duration::from_millis(300));
-                    self.event("act", act_on, "", &format!("instance at ({},{}) moved aside so each is visible", w.x, w.y));
+                    self.event(
+                        "act",
+                        act_on,
+                        "",
+                        &format!(
+                            "instance at ({},{}) moved aside so each is visible",
+                            w.x, w.y
+                        ),
+                    );
                 }
                 seen.insert(key);
             }
@@ -5557,10 +6984,13 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             None => 0,
         };
         if opened < want {
-            return self.fail(
+            return Err(self.fail(
                 ctx,
-                &format!("opened {} of {} {} instance(s) asked ({} window(s) of it now)", opened, want, res.concept_name, total),
-            );
+                &format!(
+                    "opened {} of {} {} instance(s) asked ({} window(s) of it now)",
+                    opened, want, res.concept_name, total
+                ),
+            ));
         }
         self.finish(
             STATUS_COMPLETED,
@@ -5582,7 +7012,13 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
     /// maximized.
     pub fn maximize_opened_window(&mut self, ctx: &Ctx, res: Option<&Resolution>) {
         let res = match res {
-            Some(r) if !self.deps.behind_the_scenes && self.deps.actuator.is_some() && !ctx.is_done() => r,
+            Some(r)
+                if !self.deps.behind_the_scenes
+                    && self.deps.actuator.is_some()
+                    && !ctx.is_done() =>
+            {
+                r
+            }
             _ => return,
         };
         if !self.s.graph().is_a(&res.act_on, "program") {
@@ -5597,7 +7033,9 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             self.event("judge", &res.act_on, "", "human-observer stage: the window is left as it was opened — the request asked not to maximize it");
             return;
         }
-        if small_utility_program(self.s.graph(), &res.act_on) || small_utility_program(self.s.graph(), &res.concept_id) {
+        if small_utility_program(self.s.graph(), &res.act_on)
+            || small_utility_program(self.s.graph(), &res.concept_id)
+        {
             self.event(
                 "judge",
                 &res.act_on,
@@ -5628,7 +7066,9 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         };
         let wr = win.rect();
         let within = Rect::new(wr.x0, wr.y0 - 24, wr.x1, wr.y0 + 80).clamp(obs.w, obs.h);
-        let btn = self.s.find_inside(ctx, Some(&obs), "desktop.window-button.maximize", within);
+        let btn = self
+            .s
+            .find_inside(ctx, Some(&obs), "desktop.window-button.maximize", within);
         let btn = match btn {
             Some(b) => b,
             None => {
@@ -5645,7 +7085,9 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
         // read at the right end is a misread close button: clicking it closes
         // the program that was just opened. Such a button is not clicked — the
         // window manager maximizes the window instead.
-        if rightmost_header_button(&self.s, &obs, within, btn.rect) || button_of_another_window(&x11_windows_of(&obs), win.id, btn.rect) {
+        if rightmost_header_button(&self.s, &obs, within, btn.rect)
+            || button_of_another_window(&x11_windows_of(&obs), win.id, btn.rect)
+        {
             self.event(
                 "judge",
                 &res.act_on,
@@ -5660,7 +7102,10 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                     "met",
                     &res.act_on,
                     "x11.windows",
-                    &format!("human-observer stage: the {} window fills the screen (maximized)", res.concept_name),
+                    &format!(
+                        "human-observer stage: the {} window fills the screen (maximized)",
+                        res.concept_name
+                    ),
                 );
             } else {
                 self.event("missed", &res.act_on, "", "human-observer stage: the window could not be maximized through the window manager");
@@ -5672,7 +7117,10 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
             "act",
             &res.act_on,
             "pixel.header-buttons",
-            &format!("human-observer stage: maximize the {} window at ({},{}), as a person would", res.concept_name, cx, cy),
+            &format!(
+                "human-observer stage: maximize the {} window at ({},{}), as a person would",
+                res.concept_name, cx, cy
+            ),
         );
         if let Some(act) = self.deps.actuator.clone() {
             if act.click(ctx, cx, cy).is_err() {
@@ -5694,7 +7142,10 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
                         "met",
                         &res.act_on,
                         "x11.windows",
-                        &format!("human-observer stage: the {} window fills the screen (maximized)", res.concept_name),
+                        &format!(
+                            "human-observer stage: the {} window fills the screen (maximized)",
+                            res.concept_name
+                        ),
                     );
                     return;
                 }
@@ -5707,26 +7158,56 @@ Only ways made of the primitives; params only those shown; at most 4 ways; p is 
     /// observer filter: a person opens a terminal for it). It reports
     /// `handled=false` when there is no terminal to open (a synthetic desktop)
     /// or no command is known, so the usual way runs.
-    pub fn package_update_step(&mut self, ctx: &Ctx, res: &Resolution, act_on: &str) -> (bool, anyhow::Result<()>) {
+    pub fn package_update_step(
+        &mut self,
+        ctx: &Ctx,
+        res: &Resolution,
+        act_on: &str,
+    ) -> (bool, anyhow::Result<()>) {
         if self.deps.windows.is_none() || self.deps.actuator.is_none() || ctx.is_done() {
             return (false, Ok(()));
         }
-        let cmds = self.commands_for(res, &Plan { command: true, ..Default::default() });
-        let usable: Vec<String> = cmds.into_iter().filter(|c| !c.is_empty() && !c.contains('{')).collect();
+        let cmds = self.commands_for(
+            res,
+            &Plan {
+                command: true,
+                ..Default::default()
+            },
+        );
+        let usable: Vec<String> = cmds
+            .into_iter()
+            .filter(|c| !c.is_empty() && !c.contains('{'))
+            .collect();
         if usable.is_empty() {
             return (false, Ok(()));
         }
         let cmd = usable[0].clone();
-        self.event("plan", act_on, "", &format!("the package update is done in a visible terminal: {}", cmd));
-        self.subtask(3, &format!("Update the packages in a terminal: {}", cmd), true, None);
+        self.event(
+            "plan",
+            act_on,
+            "",
+            &format!("the package update is done in a visible terminal: {}", cmd),
+        );
+        self.subtask(
+            3,
+            &format!("Update the packages in a terminal: {}", cmd),
+            true,
+            None,
+        );
         let err = self.run_install(ctx, &cmd, "updating the packages", None);
         let req = ep_request(self);
         if let Some(e) = err {
-            let out = self.fail(ctx, &format!("{}: the package update in the terminal failed: {}", req, e));
+            let out = self.fail(
+                ctx,
+                &format!("{}: the package update in the terminal failed: {}", req, e),
+            );
             self.close_visible_terminal(ctx);
-            return (true, out);
+            return (true, Err(out));
         }
-        let out = self.finish(STATUS_COMPLETED, &format!("{}: ran {} in a terminal", req, cmd));
+        let out = self.finish(
+            STATUS_COMPLETED,
+            &format!("{}: ran {} in a terminal", req, cmd),
+        );
         self.close_visible_terminal(ctx);
         (true, out)
     }
@@ -5757,7 +7238,11 @@ fn self_any_command_installed_check(_id: &str) -> bool {
 /// echoed command line (its output, prompts left out), whether the shell's
 /// prompt is the last line again, and whether the echoed command line itself
 /// was found. Returns `(out, prompt_back, echoed, followed)`.
-pub fn terminal_command_result(obs: Option<&Observation>, term: &X11Window, cmd: &str) -> (Vec<String>, bool, bool, bool) {
+pub fn terminal_command_result(
+    obs: Option<&Arc<Observation>>,
+    term: &X11Window,
+    cmd: &str,
+) -> (Vec<String>, bool, bool, bool) {
     let obs = match obs {
         Some(o) => o,
         None => return (Vec::new(), false, false, false),
@@ -5779,7 +7264,11 @@ pub fn terminal_command_result(obs: Option<&Observation>, term: &X11Window, cmd:
     // The echoed command line: the first word of the command (a letter-read
     // line may misread a character; a compact match of the first word is
     // enough to find the line).
-    let key = cmd.split_whitespace().next().map(compact_for_match).unwrap_or_default();
+    let key = cmd
+        .split_whitespace()
+        .next()
+        .map(compact_for_match)
+        .unwrap_or_default();
     let mut echo_at: i32 = -1;
     for i in (0..lines.len()).rev() {
         let c = compact_for_match(&lines[i]);
@@ -5789,8 +7278,16 @@ pub fn terminal_command_result(obs: Option<&Observation>, term: &X11Window, cmd:
         }
     }
     let echoed = echo_at >= 0;
-    let from: usize = if echo_at >= 0 { echo_at as usize + 1 } else { 0 };
-    let to: usize = if prompt_at >= from as i32 { prompt_at as usize } else { lines.len() };
+    let from: usize = if echo_at >= 0 {
+        echo_at as usize + 1
+    } else {
+        0
+    };
+    let to: usize = if prompt_at >= from as i32 {
+        prompt_at as usize
+    } else {
+        lines.len()
+    };
     let mut out: Vec<String> = Vec::new();
     for i in from..to {
         let l = lines[i].trim();
@@ -5803,4 +7300,243 @@ pub fn terminal_command_result(obs: Option<&Observation>, term: &X11Window, cmd:
     // readable or not): a silent command still running has nothing there yet.
     let followed = echo_at >= 0 && (echo_at as usize) < lines.len() - 1;
     (out, prompt_back, echoed, followed)
+}
+
+/// Go: clock_test.go — the panel clock's prober and the "open clock" /
+/// "show time" steps.
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// `paintPanelClock` draws a top panel with the applications button at the
+    /// left and a text clock ("16:09") at the right.
+    fn paint_panel_clock(text: &str) -> Frame {
+        let mut img = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_applications_button()
+            .img;
+        if !text.is_empty() {
+            draw_text_at(&mut img, text, 14.0, 1740, 5 + 12, [20, 20, 20, 255]);
+        }
+        img
+    }
+
+    /// The panel clock prober picks the panel item that reads a clock time —
+    /// not the applications button, and not a blind panel corner when no
+    /// clock can be read (Go: TestPanelClockReadsTheClockItem).
+    #[test]
+    fn panel_clock_reads_the_clock_item() {
+        let s = new_test_space();
+        let img = paint_panel_clock("16:09");
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::new(960, 540),
+            true,
+            Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        let scope = Scope {
+            space: Some(s.clone()),
+            concept_id: "de.panel-clock".into(),
+            ..Default::default()
+        };
+        let evs = probe(&PanelClockProber, &obs, scope.clone());
+        assert!(
+            !evs.is_empty(),
+            "the clock item reading 16:09 was not found"
+        );
+        let r = evs[0].rect;
+        assert!(
+            r.x0 >= 1600,
+            "clock at {r:?}, want the right-end clock item (not the launcher at the left)"
+        );
+        // Without a clock reading there is no blind corner fallback.
+        let no_clock = paint_panel_clock("");
+        let obs2 = s.new_observation(
+            Some(Arc::new(no_clock)),
+            "",
+            Point::new(960, 540),
+            true,
+            Duration::ZERO,
+        );
+        obs2.set_read_text(true);
+        let evs2 = probe(&PanelClockProber, &obs2, scope);
+        assert!(
+            evs2.is_empty(),
+            "a panel without a clock yielded {evs2:?}, want none (no blind corner fallback)"
+        );
+        for ok in ["16:09", "4:09 pm", "15.42"] {
+            assert!(
+                clock_time_in(ok),
+                "clockTimeIn must recognize clock times ({ok:?})"
+            );
+        }
+        for no in ["Falkon", "", "Settings", "2026-12-30", "127.0.0.1"] {
+            assert!(!clock_time_in(no), "clockTimeIn({no:?}) = true, want false");
+        }
+    }
+
+    fn run_clock_request(
+        request: &str,
+        frames: Vec<Frame>,
+    ) -> (
+        Arc<FakeReporter>,
+        Arc<FakeActuator>,
+        Runner,
+        anyhow::Result<()>,
+    ) {
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(frames.into_iter().map(Arc::new).collect());
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "clock".into(),
+            request: request.into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        let res = r.run(&Ctx::background());
+        (rep, act, r, res)
+    }
+
+    /// "open clock": the panel clock is clicked and its popup opening near the
+    /// clock confirms it (Go: TestShowTimeOpensTheClockPopup).
+    #[test]
+    fn show_time_opens_the_clock_popup() {
+        let img1 = paint_panel_clock("16:09");
+        let mut img2 = paint_panel_clock("16:09");
+        // The clock's popup (a calendar/time panel) opens under the clock.
+        draw_menu(&mut img2, Rect::new(1500, 40, 1900, 420));
+        let (rep, act, _r, res) = run_clock_request("open clock", vec![img1, img2]);
+        if let Err(e) = res {
+            panic!("open clock: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.message()
+        );
+        let clicks = act.clicks();
+        assert_eq!(
+            clicks.len(),
+            1,
+            "clicks = {clicks:?}, want one click on the panel clock"
+        );
+        assert!(
+            clicks[0].0 >= 1600,
+            "clicked {:?}, not the clock at the right end of the panel",
+            clicks[0]
+        );
+        assert!(
+            rep.detail().contains("clock popup"),
+            "detail = {:?}, want the clock popup named",
+            rep.detail()
+        );
+    }
+
+    /// "open clock" whose click opens the applications menu instead fails: it
+    /// closes the menu and never claims the clock popup opened
+    /// (Go: TestOpenClockOpeningAMenuFails).
+    #[test]
+    fn open_clock_opening_a_menu_fails() {
+        let img1 = paint_panel_clock("16:09");
+        let mut img2 = paint_panel_clock("16:09");
+        // A menu opens at the far left (the applications menu), not by the clock.
+        draw_menu(&mut img2, Rect::new(0, 27, 500, 527));
+        let (rep, act, _r, res) = run_clock_request("open clock", vec![img1, img2]);
+        if let Err(e) = res {
+            panic!("open clock: {e}");
+        }
+        assert_ne!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "a menu opened instead of the clock, yet the task reported {}",
+            rep.status()
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_BROKEN,
+            "status = {}, want broken",
+            rep.status()
+        );
+        assert!(
+            rep.detail().contains("opened a menu"),
+            "detail = {:?}, want it to say a menu opened, not the clock",
+            rep.detail()
+        );
+        assert!(
+            act.keys().iter().any(|k| k == "esc"),
+            "keys = {:?}, want Escape to dismiss the menu it opened",
+            act.keys()
+        );
+    }
+
+    /// "open clock" when no other window/menu appears after the click fails too
+    /// (Go: TestOpenClockWithNoPopupFails).
+    #[test]
+    fn open_clock_with_no_popup_fails() {
+        let img = paint_panel_clock("16:09");
+        let (rep, _act, _r, res) = run_clock_request("open clock", vec![img]);
+        if let Err(e) = res {
+            panic!("open clock: {e}");
+        }
+        assert_ne!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "nothing opened, yet the task reported success: {}",
+            rep.message()
+        );
+        assert!(
+            rep.detail().contains("opened no clock popup"),
+            "detail = {:?}",
+            rep.detail()
+        );
+    }
+
+    /// "show time" only reports the time: it does not click anything
+    /// (Go: TestShowTimeReportsWithoutClicking).
+    #[test]
+    fn show_time_reports_without_clicking() {
+        let img = paint_panel_clock("16:09");
+        let (rep, act, _r, res) = run_clock_request("show time", vec![img]);
+        if let Err(e) = res {
+            panic!("show time: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.message()
+        );
+        assert!(
+            act.clicks().is_empty(),
+            "show time must not click: clicks = {:?}",
+            act.clicks()
+        );
+        assert!(
+            rep.detail().contains("current time:"),
+            "detail = {:?}",
+            rep.detail()
+        );
+    }
 }

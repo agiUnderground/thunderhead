@@ -1830,3 +1830,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod r5a_tests {
+    use super::*;
+
+    /// Go `TestR5aKernelVersionRowScores`: the readings of kernel.org's
+    /// releases table as the page text prober read them off the live page
+    /// (bold 13 px, subpixel antialiased): only some rows come back whole,
+    /// the rest carry garbled digits — and none of them may stand for another
+    /// version.
+    #[test]
+    fn r5a_kernel_version_row_scores() {
+        let rows: &[(&str, i32)] = &[
+            ("longterm 6.1.197 2026-12-30 tarball pgp patch browse changelog", 300),
+            ("longterm 6.18.71 2026-12-23 tarball pgp patch browse", 0),
+            ("longterm 6.6.167 2026-12-30 tarball pgp patch browse", 0),
+            ("longterm 6.12.124 2026-12-30 tarball pgp patch browse", 0),
+            ("longterm 5.15.227 2026-12-01 tarball pgp patch browse", 0),
+            // as read off the live page: the version column garbled
+            ("[Cmgtemn-. (k18.71 2()2@]2-23 [tarba[t] [pgp] [patch]", 0),
+            ("[Cmgtemn-. 6.(k167 2()2@]2-3() [tarba[t] [pgp] [patch]", 0),
+            ("[Cmgtemn-. (k1;!.124 2()2@]2-3() [tarba[t] [pgp]", 0),
+            ("[Cmgtemn-. (k1.m 2()2@]2-3() [tarba[t] [pgp] [patch]", 0),
+            ("[Cmgtemn-. 5.15.227 [EC)L] 2()2@]2-m [tarba[t] [M]p]", 0),
+            ("stabIe-. 7.%g 2()2@]2-23 [tarba[t] [pgp] [patch]", 0),
+        ];
+        for (line, score) in rows {
+            assert_eq!(row_version_score(line, "6.1.197"), *score, "rowVersionScore({line:?}, 6.1.197)");
+        }
+        // The leading group garbled while the rest of the version reads whole:
+        // "(k18.71" is 6.18.71 (200), never 6.1.197.
+        assert_eq!(row_version_score("[Cmgtemn-. (k18.71 2()2@]2-23 tarball", "6.18.71"), 200);
+        assert_eq!(row_version_score("[Cmgtemn-. (k18.71 2()2@]2-23 tarball", "6.1.197"), 0);
+        // A whole version read with one garbled group is not another version.
+        assert_eq!(row_version_score("longterm 6.1.197 2026-12-30 tarball", "6.18.71"), 0);
+        assert!(
+            row_has_other_version("[Cmgtemn-. 6.(k167 2()2@]2-3() [tarba[t]", "6.1.197"),
+            "a row whose version reads (k167 is another version's row"
+        );
+        assert!(
+            !row_has_other_version("longterm 6.1.197 2026-12-30 tarball", "6.1.197"),
+            "the 6.1.197 row is not another version's row"
+        );
+    }
+
+    /// Go `TestR5aRequestedVersion`: the request's version is its run of digit
+    /// words: "download version 6.1.197" → "6.1.197"; a name without a dotted
+    /// version ("download the link hello 2 12") still counts as a version for
+    /// a file name.
+    #[test]
+    fn r5a_requested_version() {
+        let cases: &[(&str, &str)] = &[
+            ("version 6 1 197", "6.1.197"),
+            ("download version 6 1 197", "6.1.197"),
+            ("hello 2 12 tar gz", "2.12"),
+            ("click downloads", ""),
+            ("checksum sha512", ""),
+        ];
+        for (sel, want) in cases {
+            let fields: Vec<String> = sel.split_whitespace().map(|s| s.to_string()).collect();
+            assert_eq!(requested_version(&fields), *want, "requestedVersion({sel:?})");
+        }
+    }
+}

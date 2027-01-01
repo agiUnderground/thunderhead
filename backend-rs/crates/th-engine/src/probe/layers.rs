@@ -3204,4 +3204,112 @@ mod tests {
             panic!("desktop.window-content must run pixel.layers for tab switches: {:?}", c.probers);
         }
     }
+
+    /// Go `TestPixelWindowOnX11MenuFoldsIntoTheMenuLayer` (r3n_fixes_test.go):
+    /// an X11 popup menu swallows the pixel window layer that the cover
+    /// prober proposed at the same place, and the open menu is found on
+    /// screen.
+    #[test]
+    fn pixel_window_on_x11_menu_folds_into_the_menu_layer() {
+        let img = SynthScreen::new(1920, 1080).with_panel().img;
+        let wj = layer_test_x11(&[X11Window {
+            id: 42,
+            class: "Xfce4-panel".to_string(),
+            instance: "xfce4-panel".to_string(),
+            type_: "popup_menu".to_string(),
+            x: -6,
+            y: 22,
+            width: 185,
+            height: 274,
+            stack_rank: 3,
+            override_redirect: true,
+            desktop: 0,
+            ..Default::default()
+        }]);
+        let obs = layer_test_obs(img, &wj, (5, 5));
+        obs.add(Evidence::new(C_WINDOW, "pixel.cover", 0.88, Rect::new(0, 27, 176, 289)));
+        let m = obs.layers();
+        let menu = layer_by_window(&m, 42);
+        if menu.kind != LAYER_CONTEXT_MENU {
+            panic!("the x11 popup is a {} layer, want a context menu", menu.kind);
+        }
+        for l in &m.layers {
+            if l.kind == LAYER_WINDOW && l.rect.iou(&Rect::new(0, 27, 176, 289)) >= 0.5 {
+                panic!("a pixel window layer was left over the menu: {:?}", layer_summary(&m));
+            }
+        }
+        if menu_rects_of(&obs).is_empty() {
+            panic!("the open menu is not found on screen: {:?}", layer_summary(&m));
+        }
+    }
+
+    /// Go `TestStackedWindowEvidenceBelongsToTheTopWindow` (wide_page_test.go):
+    /// evidence read from a stacked window belongs to the window on top — a
+    /// page button of a maximised browser over the terminals it covers is the
+    /// browser's, and nothing covers it.
+    #[test]
+    fn stacked_window_evidence_belongs_to_the_top_window() {
+        let s = layer_test_space();
+        let img = SynthScreen::new(1920, 1080).with_panel().img;
+        let bottom = X11Window {
+            id: 10,
+            title: "Terminal - root@x: /app".to_string(),
+            class: "Xfce4-terminal".to_string(),
+            instance: "xfce4-terminal".to_string(),
+            type_: "normal".to_string(),
+            active: false,
+            x: 0,
+            y: 27,
+            width: 1920,
+            height: 1053,
+            stack_rank: 1,
+            ..Default::default()
+        };
+        let top = X11Window {
+            id: 11,
+            title: "The FreeBSD Project - Chromium".to_string(),
+            class: "Chromium-browser".to_string(),
+            instance: "chromium".to_string(),
+            type_: "normal".to_string(),
+            active: true,
+            x: 0,
+            y: 27,
+            width: 1920,
+            height: 1053,
+            stack_rank: 2,
+            ..Default::default()
+        };
+        let obs = s.new_observation(Some(Arc::new(img)), &layer_test_x11(&[bottom, top]), Point::new(0, 0), true, Duration::ZERO);
+        let mut e = Evidence::new("web.page.button", "pixel.page-text", 0.84, Rect::new(863, 546, 926, 572));
+        e.set_detail("text", json!("amd64"));
+        let btn = obs.add(e);
+        let lm = obs.refresh_layers(Some(&s));
+        let top_layer = layer_by_window(&lm, 11);
+        let lid = btn.detail_string("layerId");
+        if lid != top_layer.id {
+            panic!(
+                "the page button was annotated with layer {lid:?}, want the top window {:?} (layers {:?})",
+                top_layer.id,
+                layer_summary(&lm)
+            );
+        }
+        let inst = Instance {
+            concept_id: "web.page.button".to_string(),
+            rect: btn.rect,
+            anchor: Some(btn.clone()),
+            ..Default::default()
+        };
+        let owner = lm.owner_of_instance(&inst);
+        match owner {
+            Some(o) if o.id == top_layer.id => {}
+            other => panic!("owner of the page button = {other:?}, want {}", top_layer.id),
+        }
+        let owner = lm.owner_of_instance(&inst).expect("owner");
+        if !lm.occluders(btn.rect, Some(owner)).is_empty() {
+            panic!("the page button of the top window is covered by {} layer(s)", lm.occluders(btn.rect, Some(owner)).len());
+        }
+        if lm.click_point_for(btn.rect, Some(owner), Some(Point::new(894, 559))).is_none() {
+            panic!("no click point on the page button of the top window");
+        }
+    }
 }

@@ -23,7 +23,13 @@ pub type Details = HashMap<String, Value>;
 /// `&Evidence{ConceptID: …, ProberID: …, Conf: …, Rect: …, At: now, Details: …}`).
 ///
 /// `details` is a JSON object (an empty one for no details).
-pub(crate) fn ev(concept_id: &str, prober_id: &str, conf: f64, rect: Rect, details: Value) -> Evidence {
+pub(crate) fn ev(
+    concept_id: &str,
+    prober_id: &str,
+    conf: f64,
+    rect: Rect,
+    details: Value,
+) -> Evidence {
     let mut e = Evidence::new(concept_id, prober_id, conf, rect);
     if let Value::Object(m) = details {
         e.details = m.into_iter().collect();
@@ -129,7 +135,13 @@ impl Prober for LettersProber {
         vec!["desktop.label".to_string()]
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let _ = ctx;
         let Some(anchor) = scope.anchor.as_ref() else {
             return Ok(Vec::new());
@@ -241,7 +253,12 @@ impl Prober for LettersProber {
                 // started past the picture would grab the bare desktop).
                 let mut nb = union_rect(ic.rect, r);
                 if ic.rect.w() >= 24 {
-                    nb = Rect::new(ic.rect.x0, ic.rect.y0.min(r.y0), ic.rect.x1, ic.rect.y1.max(r.y1));
+                    nb = Rect::new(
+                        ic.rect.x0,
+                        ic.rect.y0.min(r.y0),
+                        ic.rect.x1,
+                        ic.rect.y1.max(r.y1),
+                    );
                 }
                 if nb.w() < 24 || nb.h() < 24 || nb.w() > 160 || nb.h() > 160 {
                     continue;
@@ -293,7 +310,10 @@ impl Prober for LettersProber {
         // A calculator's display is read as what it is: a line of large digits
         // (taller than a button's label) inside a calculator's window is the
         // display area — the box of its own background around the digits.
-        if digits_here && rd.words.len() == 1 && r.h() >= 13 && all_digits(&rd.text)
+        if digits_here
+            && rd.words.len() == 1
+            && r.h() >= 13
+            && all_digits(&rd.text)
             && let Some(b) = grow_box(px, r, line_background(px, r.pad(6)))
         {
             out.push(ev(
@@ -319,7 +339,8 @@ impl Prober for LettersProber {
                 "static": true, "text": rd.text, "alias": m.alias, "match": m.score, "named": true,
                 "contentRect": rect_details(r),
             }));
-            let is_key = c.id.starts_with("desktop.button-digit-") || c.id.starts_with("desktop.button-op-");
+            let is_key =
+                c.id.starts_with("desktop.button-digit-") || c.id.starts_with("desktop.button-op-");
             if is_key && !digits_here {
                 // A key is named only where keys are (the number pad): the "C" of
                 // "Calculator" in the menu bar is not the clear key.
@@ -380,7 +401,13 @@ impl Prober for LettersProber {
                 }
                 d.insert("contentRect".to_string(), rect_details(rect));
             }
-            out.push(ev(&c.id, self.id(), conf, rect, Value::Object(d.into_iter().collect())));
+            out.push(ev(
+                &c.id,
+                self.id(),
+                conf,
+                rect,
+                Value::Object(d.into_iter().collect()),
+            ));
         }
         Ok(out)
     }
@@ -486,10 +513,18 @@ pub fn match_names(words: &[Vec<GlyphItem>], g: &Graph) -> Vec<NameMatch> {
             }
         }
         if best > 0.0 {
-            out.push(NameMatch { concept_id: c.id.clone(), alias: best_alias, score: round(best, 3.0) });
+            out.push(NameMatch {
+                concept_id: c.id.clone(),
+                alias: best_alias,
+                score: round(best, 3.0),
+            });
         }
     }
-    out.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    out.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     out
 }
 
@@ -547,7 +582,9 @@ pub fn looks_like_icon_label(px: &Pixels, r: Rect) -> bool {
             if mx - mn > 50 {
                 sat += 1;
             }
-            buckets.insert((u32::from(c.r) >> 5) << 6 | (u32::from(c.g) >> 5) << 3 | (u32::from(c.b) >> 5));
+            buckets.insert(
+                (u32::from(c.r) >> 5) << 6 | (u32::from(c.g) >> 5) << 3 | (u32::from(c.b) >> 5),
+            );
             x += step;
         }
         y += step;
@@ -662,7 +699,8 @@ pub fn desktop_color(px: &Pixels, scope: &Scope) -> Rgb {
     if let Some(cbg) = corner_desktop_color(px, obs) {
         return cbg;
     }
-    px.rect_estimate(Rect::new(0, 0, obs.w, obs.h), 64, 24).color
+    px.rect_estimate(Rect::new(0, 0, obs.w, obs.h), 64, 24)
+        .color
 }
 
 /// Says whether the pixel at (x, y) looks like the empty desktop: like the
@@ -757,7 +795,13 @@ impl Pixels {
         if r.w() <= 160 {
             stride = 1;
         }
-        let mut sp = StripProfile { rect: r, stride, tol, line: HashSet::new(), ..Default::default() };
+        let mut sp = StripProfile {
+            rect: r,
+            stride,
+            tol,
+            line: HashSet::new(),
+            ..Default::default()
+        };
         sp.cols = (r.w() + stride - 1) / stride;
         let step = 1.max(r.h() / 6);
         let mut y = r.y0;
@@ -827,7 +871,13 @@ impl Pixels {
         if let Some(sp) = self.obs.profile(&key) {
             return sp;
         }
-        let mut sp = StripProfile { rect: r, stride: 1, tol, line: HashSet::new(), ..Default::default() };
+        let mut sp = StripProfile {
+            rect: r,
+            stride: 1,
+            tol,
+            line: HashSet::new(),
+            ..Default::default()
+        };
         sp.cols = r.w();
         let mut samples: Vec<Rgb> = Vec::new();
         for y in [r.y0 + 1, r.y1 - 2] {
@@ -890,7 +940,14 @@ impl Pixels {
         if let Some(sp) = self.obs.profile(&key) {
             return sp;
         }
-        let mut sp = StripProfile { rect: r, stride, tol, bg, line: HashSet::new(), ..Default::default() };
+        let mut sp = StripProfile {
+            rect: r,
+            stride,
+            tol,
+            bg,
+            line: HashSet::new(),
+            ..Default::default()
+        };
         sp.cols = (r.w() + stride - 1) / stride;
         for y in r.y0..r.y1 {
             sp.rows.push(y);
@@ -1093,7 +1150,13 @@ impl Prober for PanelProber {
         Vec::new()
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let mut out: Vec<Evidence> = Vec::new();
         for (edge_y0, step, name) in [(0, 1, "top"), (obs.h - 1, -1, "bottom")] {
             // A floating panel (Plasma) leaves a strip of desktop between itself
@@ -1196,7 +1259,13 @@ impl Prober for PanelProber {
 /// when there is no WM list (a screenshot) — the pixels below the strip (a
 /// window's content lies under its title bar; a dock sits on the desktop
 /// background).
-pub fn strip_in_window_checked(ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope, r: Rect) -> bool {
+pub fn strip_in_window_checked(
+    ctx: &Ctx,
+    obs: &Observation,
+    px: &Pixels,
+    scope: &Scope,
+    r: Rect,
+) -> bool {
     let _ = ctx;
     if strip_in_window(obs, r) {
         return true;
@@ -1306,7 +1375,11 @@ impl PanelProber {
         }
         for (edge_y0, step, name) in [(0, 1, "top"), (obs.h - 1, -1, "bottom")] {
             let mut runs: Vec<Run> = Vec::new();
-            let mut cur = Run { x0: -1, x1: 0, color: Rgb::default() };
+            let mut cur = Run {
+                x0: -1,
+                x1: 0,
+                color: Rgb::default(),
+            };
             let mut x = 0;
             while x < obs.w {
                 let c = px.at((obs.w - 1).min(x + SAMPLE_STEP / 2), edge_y0);
@@ -1319,9 +1392,17 @@ impl PanelProber {
                 if cur.x0 >= 0 {
                     runs.push(cur);
                 }
-                cur = Run { x0: -1, x1: 0, color: Rgb::default() };
+                cur = Run {
+                    x0: -1,
+                    x1: 0,
+                    color: Rgb::default(),
+                };
                 if foreground {
-                    cur = Run { x0: x, x1: x + SAMPLE_STEP, color: c };
+                    cur = Run {
+                        x0: x,
+                        x1: x + SAMPLE_STEP,
+                        color: c,
+                    };
                 }
                 x += SAMPLE_STEP;
             }
@@ -1425,7 +1506,13 @@ impl Prober for PanelItemsProber {
         vec!["desktop.panel".to_string()]
     }
 
-    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        _ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let pr = scope.rect.clamp(obs.w, obs.h);
         if pr.area() == 0 || pr.h() < 10 || pr.w() < 30 {
             return Ok(Vec::new());
@@ -1524,10 +1611,19 @@ impl Prober for IconProber {
     }
 
     fn needs(&self) -> Vec<String> {
-        vec!["desktop.panel-button".to_string(), "desktop.window-button".to_string()]
+        vec![
+            "desktop.panel-button".to_string(),
+            "desktop.window-button".to_string(),
+        ]
     }
 
-    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        _ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let pr = scope.rect.clamp(obs.w, obs.h);
         if pr.area() == 0 || pr.w() < 8 {
             return Ok(Vec::new());
@@ -1597,7 +1693,11 @@ impl Prober for IconProber {
                     sat += 1;
                 }
                 *colors
-                    .entry((u32::from(c.r) >> 5) << 6 | (u32::from(c.g) >> 5) << 3 | (u32::from(c.b) >> 5))
+                    .entry(
+                        (u32::from(c.r) >> 5) << 6
+                            | (u32::from(c.g) >> 5) << 3
+                            | (u32::from(c.b) >> 5),
+                    )
                     .or_insert(0) += 1;
             }
         }
@@ -1732,7 +1832,11 @@ pub fn text_bands(px: &Pixels, pr: Rect, bg: Rgb) -> Vec<Rect> {
         let (mut n, mut run, mut best, mut best_y) = (0i32, 0i32, 0i32, 0i32);
         let mut y = pr.y0;
         while y < pr.y1 {
-            let d = if fast { dist(frame[(y * sw + x) as usize], bg) } else { dist(px.at(x, y), bg) };
+            let d = if fast {
+                dist(frame[(y * sw + x) as usize], bg)
+            } else {
+                dist(px.at(x, y), bg)
+            };
             if d > 48 {
                 n += 1;
                 run += 1;
@@ -1761,7 +1865,11 @@ pub fn text_bands(px: &Pixels, pr: Rect, bg: Rgb) -> Vec<Rect> {
             if border(i as usize) {
                 continue;
             }
-            let d = if fast { dist(frame[(y * sw + pr.x0 + i * 2) as usize], bg) } else { dist(px.at(pr.x0 + i * 2, y), bg) };
+            let d = if fast {
+                dist(frame[(y * sw + pr.x0 + i * 2) as usize], bg)
+            } else {
+                dist(px.at(pr.x0 + i * 2, y), bg)
+            };
             if d > 48 {
                 n += 1;
             }
@@ -1817,10 +1925,20 @@ impl Prober for TextProber {
     /// windows (a button's digit, a field's caption): wherever labels are
     /// drawn.
     fn needs(&self) -> Vec<String> {
-        vec!["desktop.panel-button".to_string(), "desktop.window-header".to_string(), C_WINDOW.to_string()]
+        vec![
+            "desktop.panel-button".to_string(),
+            "desktop.window-header".to_string(),
+            C_WINDOW.to_string(),
+        ]
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let pr = scope.rect.clamp(obs.w, obs.h);
         if pr.area() == 0 || pr.w() < 12 {
             return Ok(Vec::new());
@@ -1840,7 +1958,9 @@ impl Prober for TextProber {
                     for e in self.probe_band(px, band, bg) {
                         // A glyph found in two lines at once is one label.
                         let dup = out.iter().any(|o| {
-                            o.rect.iou(&e.rect) > 0.5 || o.rect.contains_rect(&e.rect) || e.rect.contains_rect(&o.rect)
+                            o.rect.iou(&e.rect) > 0.5
+                                || o.rect.contains_rect(&e.rect)
+                                || e.rect.contains_rect(&o.rect)
                         });
                         if !dup {
                             out.push(e);
@@ -1874,7 +1994,9 @@ impl TextProber {
             .into_iter()
             .filter(|sg| {
                 let (w, h) = (sg.x1 - sg.x0 + 1, sg.y_max - sg.y_min + 1);
-                !(w <= 8 && h * 10 >= band.h() * 9 && (sg.x0 <= band.x0 + margin || sg.x1 >= band.x1 - margin))
+                !(w <= 8
+                    && h * 10 >= band.h() * 9
+                    && (sg.x0 <= band.x0 + margin || sg.x1 >= band.x1 - margin))
             })
             .collect();
         let line_h = 1.max(band.h());
@@ -1899,8 +2021,13 @@ impl TextProber {
                 let med_h = hs[hs.len() / 2];
                 g.retain(|sg| {
                     let (h, w) = (sg.y_max - sg.y_min + 1, sg.x1 - sg.x0 + 1);
-                    let centered = sg.y_min > band.y0 + band.h() / 5 && sg.y_max < band.y1 - band.h() / 6;
-                    let icon = h >= 4 && h * 100 <= med_h * 80 && centered && w * 10 >= h * 10 && w * 10 <= h * 22;
+                    let centered =
+                        sg.y_min > band.y0 + band.h() / 5 && sg.y_max < band.y1 - band.h() / 6;
+                    let icon = h >= 4
+                        && h * 100 <= med_h * 80
+                        && centered
+                        && w * 10 >= h * 10
+                        && w * 10 <= h * 22;
                     !icon
                 });
             }
@@ -1958,7 +2085,14 @@ impl TextProber {
     }
 
     /// Reads one strip (a line of text) as a run of glyphs.
-    fn probe_strip(&self, _ctx: &Ctx, _obs: &Observation, px: &Pixels, _scope: &Scope, pr: Rect) -> anyhow::Result<Vec<Evidence>> {
+    fn probe_strip(
+        &self,
+        _ctx: &Ctx,
+        _obs: &Observation,
+        px: &Pixels,
+        _scope: &Scope,
+        pr: Rect,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let obs = px.obs();
         let sp = px.strip_profile_exact(pr, 60);
         let segs = px.segments(&sp, 0); // every gap separates glyphs
@@ -1971,7 +2105,10 @@ impl TextProber {
             // Glyphs must be narrow; a pair of touching letters is at most about
             // twice a glyph's height (at 12 px, "to" merges into one 14 px
             // segment). A large square icon is still rejected by its height.
-            let (w0, h0) = (segs[i].x1 - segs[i].x0 + 1, segs[i].y_max - segs[i].y_min + 1);
+            let (w0, h0) = (
+                segs[i].x1 - segs[i].x0 + 1,
+                segs[i].y_max - segs[i].y_min + 1,
+            );
             if w0 > 12.max(h0 * 2) || (w0 > 12 && w0 * 10 < h0 * 14) {
                 i += 1;
                 continue; // icons are large/square; touching letters are wide and short
@@ -1999,9 +2136,12 @@ impl TextProber {
                 i += 1;
                 continue;
             }
-            let gaps: Vec<f64> = (1..run.len()).map(|k| (run[k].x0 - run[k - 1].x1 - 1) as f64).collect();
+            let gaps: Vec<f64> = (1..run.len())
+                .map(|k| (run[k].x0 - run[k - 1].x1 - 1) as f64)
+                .collect();
             let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
-            let variance = gaps.iter().map(|g| (g - mean) * (g - mean)).sum::<f64>() / gaps.len() as f64;
+            let variance =
+                gaps.iter().map(|g| (g - mean) * (g - mean)).sum::<f64>() / gaps.len() as f64;
             let mut regularity = 0.0;
             if mean > 0.0 {
                 regularity = variance / (mean * mean);
@@ -2018,7 +2158,8 @@ impl TextProber {
                 y0 = y0.min(g.y_min);
                 y1 = y1.max(g.y_max);
             }
-            let r = Rect::new(run[0].x0 - 1, y0 - 1, run[run.len() - 1].x1 + 2, y1 + 2).clamp(obs.w, obs.h);
+            let r = Rect::new(run[0].x0 - 1, y0 - 1, run[run.len() - 1].x1 + 2, y1 + 2)
+                .clamp(obs.w, obs.h);
             out.push(ev(
                 "desktop.label",
                 self.id(),
@@ -2090,7 +2231,9 @@ impl TextProber {
                 continue;
             }
             let inside = out.iter().any(|o| {
-                o.rect.pad(2).contains_rect(&Rect::new(sg.x0, sg.y_min, sg.x1 + 1, sg.y_max + 1))
+                o.rect
+                    .pad(2)
+                    .contains_rect(&Rect::new(sg.x0, sg.y_min, sg.x1 + 1, sg.y_max + 1))
             });
             if inside {
                 continue;
@@ -2098,11 +2241,20 @@ impl TextProber {
             let (sw, sh) = (sg.x1 - sg.x0 + 1, sg.y_max - sg.y_min + 1);
             // A glyph is a shape, not a block: a solid rectangle (an icon, a
             // swatch, a colour chip) has no background inside and is no label.
-            let density = ink_density(px, Rect::new(sg.x0, sg.y_min, sg.x1 + 1, sg.y_max + 1), sp.bg);
-            if (3..=34).contains(&sw) && (8..=44).contains(&sh) && (0.12..=0.82).contains(&density) {
+            let density = ink_density(
+                px,
+                Rect::new(sg.x0, sg.y_min, sg.x1 + 1, sg.y_max + 1),
+                sp.bg,
+            );
+            if (3..=34).contains(&sw) && (8..=44).contains(&sh) && (0.12..=0.82).contains(&density)
+            {
                 // The sampled rows may have cut the glyph (a 4's bar, a J's hook):
                 // the box grows to the glyph's full ink extent.
-                let r = grow_to_ink(px, Rect::new(sg.x0, sg.y_min, sg.x1 + 1, sg.y_max + 1), sp.bg);
+                let r = grow_to_ink(
+                    px,
+                    Rect::new(sg.x0, sg.y_min, sg.x1 + 1, sg.y_max + 1),
+                    sp.bg,
+                );
                 out.push(ev(
                     "desktop.label",
                     self.id(),
@@ -2138,7 +2290,13 @@ impl Prober for RegionsProber {
         Vec::new()
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         const STEP: i32 = 24;
         let (gw, gh) = ((obs.w + STEP - 1) / STEP, (obs.h + STEP - 1) / STEP);
         if gw < 2 || gh < 2 {
@@ -2147,7 +2305,10 @@ impl Prober for RegionsProber {
         let mut grid = vec![Rgb::default(); (gw * gh) as usize];
         for gy in 0..gh {
             for gx in 0..gw {
-                grid[(gy * gw + gx) as usize] = px.at((obs.w - 1).min(gx * STEP + STEP / 2), (obs.h - 1).min(gy * STEP + STEP / 2));
+                grid[(gy * gw + gx) as usize] = px.at(
+                    (obs.w - 1).min(gx * STEP + STEP / 2),
+                    (obs.h - 1).min(gy * STEP + STEP / 2),
+                );
             }
         }
         #[derive(Clone, Copy)]
@@ -2168,7 +2329,10 @@ impl Prober for RegionsProber {
                 }
                 let c = grid[i as usize];
                 let mut w = 1;
-                while gx + w < gw && !visited[(i + w) as usize] && similar(grid[(i + w) as usize], c, 8) {
+                while gx + w < gw
+                    && !visited[(i + w) as usize]
+                    && similar(grid[(i + w) as usize], c, 8)
+                {
                     w += 1;
                 }
                 let mut h = 1;
@@ -2187,7 +2351,13 @@ impl Prober for RegionsProber {
                     }
                 }
                 if w >= 2 && h >= 2 && !(w >= gw * 9 / 10 && h >= gh * 9 / 10) {
-                    cands.push(Cand { gx, gy, w, h, color: c });
+                    cands.push(Cand {
+                        gx,
+                        gy,
+                        w,
+                        h,
+                        color: c,
+                    });
                 }
             }
         }
@@ -2231,7 +2401,10 @@ impl Prober for RegionsProber {
                 ));
             }
             let desktop = desktop_color(px, scope);
-            if r.w() >= 240 && r.h() >= 150 && !(dist(c.color, desktop) < 40 && r.area() > obs.w * obs.h * 35 / 100) {
+            if r.w() >= 240
+                && r.h() >= 150
+                && !(dist(c.color, desktop) < 40 && r.area() > obs.w * obs.h * 35 / 100)
+            {
                 out.push(ev(
                     "desktop.window",
                     self.id(),
@@ -2283,7 +2456,13 @@ impl Prober for MenuProber {
         Vec::new()
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let (out, err) = match self.by_diff(obs, px) {
             Ok(out) => (out, None),
             Err(e) => (Vec::new(), Some(e)),
@@ -2304,7 +2483,13 @@ impl Prober for MenuProber {
 impl MenuProber {
     /// Finds menus without a change to compare with: a rectangle that is not
     /// the desktop, without a window's header, made of regular text lines.
-    fn by_shape(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn by_shape(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let Some(s) = scope.space.as_deref() else {
             return Ok(Vec::new());
         };
@@ -2316,14 +2501,16 @@ impl MenuProber {
         let mut out: Vec<Evidence> = Vec::new();
         let mut n = 0;
         for w in obs.evidence(C_WINDOW) {
-            if !obs.hint().is_empty() && w.rect.intersection(&obs.hint()).area() * 4 < w.rect.area() {
+            if !obs.hint().is_empty() && w.rect.intersection(&obs.hint()).area() * 4 < w.rect.area()
+            {
                 continue;
             }
             if w.rect.area() < 3000 || w.rect.area() > obs.w * obs.h * 9 / 10 {
                 continue;
             }
             let header = obs.evidence("desktop.window-header").iter().any(|h| {
-                w.rect.contains_rect(&h.rect) || h.rect.intersection(&w.rect).area() * 2 >= h.rect.area()
+                w.rect.contains_rect(&h.rect)
+                    || h.rect.intersection(&w.rect).area() * 2 >= h.rect.area()
             });
             if header {
                 continue;
@@ -2417,12 +2604,18 @@ impl MenuProber {
         for batch in [(24, 12), (48, 24), (96, 48)] {
             let mut i = 0;
             while i < batch.0 && inner.area() > 0 {
-                let (x, y) = (inner.x0 + px.rng_intn(inner.w()), inner.y0 + px.rng_intn(inner.h()));
+                let (x, y) = (
+                    inner.x0 + px.rng_intn(inner.w()),
+                    inner.y0 + px.rng_intn(inner.h()),
+                );
                 test.add(dist(px.at(x, y), ref_.pix[(y * obs.w + x) as usize]) > 40);
                 i += 1;
             }
             for _ in 0..batch.1 {
-                let (x, y) = (ring.x0 + px.rng_intn(ring.w()), ring.y0 + px.rng_intn(ring.h()));
+                let (x, y) = (
+                    ring.x0 + px.rng_intn(ring.w()),
+                    ring.y0 + px.rng_intn(ring.h()),
+                );
                 if bounds.contains_point(x, y) {
                     continue;
                 }
@@ -2441,7 +2634,14 @@ impl MenuProber {
             return Ok(Vec::new());
         }
         let reg = line_regularity(&lines);
-        let conf = round(clamp((0.5 + 0.5 * test.confidence()) * (0.7 + 0.3 * (density / 2.0).min(1.0)), 0.0, 0.98), 2.0);
+        let conf = round(
+            clamp(
+                (0.5 + 0.5 * test.confidence()) * (0.7 + 0.3 * (density / 2.0).min(1.0)),
+                0.0,
+                0.98,
+            ),
+            2.0,
+        );
         let mut out: Vec<Evidence> = Vec::new();
         out.push(ev(
             "desktop.menu",
@@ -2488,7 +2688,13 @@ impl Prober for CursorProber {
         Vec::new()
     }
 
-    fn probe(&self, _ctx: &Ctx, obs: &Observation, _px: &Pixels, _scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        _ctx: &Ctx,
+        obs: &Observation,
+        _px: &Pixels,
+        _scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         if !obs.has_cursor() {
             return Ok(Vec::new());
         }
@@ -2594,7 +2800,13 @@ impl Prober for PopupProber {
         Vec::new()
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         if let Some(s) = scope.space.as_deref() {
             let _ = s.ensure_evidence(ctx, px.obs(), "desktop.panel", 0);
             let _ = s.ensure_evidence(ctx, px.obs(), C_WINDOW, 0);
@@ -2611,7 +2823,11 @@ impl Prober for PopupProber {
             for h in &headers {
                 // A header spanning the region's width whose band lies in the
                 // region's top rows: the region is a window's body.
-                if h.rect.x0 <= r.x0 + 12 && h.rect.x1 >= r.x1 - 12 && h.rect.y0 >= r.y0 - 6 && h.rect.y0 <= r.y0 + 40 {
+                if h.rect.x0 <= r.x0 + 12
+                    && h.rect.x1 >= r.x1 - 12
+                    && h.rect.y0 >= r.y0 - 6
+                    && h.rect.y0 <= r.y0 + 40
+                {
                     return true;
                 }
             }
@@ -2626,7 +2842,10 @@ impl Prober for PopupProber {
         let in_panel = |r: &Rect| -> bool {
             for pn in &panels {
                 // Mostly inside a panel, or mostly made of the panel.
-                if pn.rect.intersection(r).area() * 10 >= r.area() * 3 || pn.rect.iou(r) >= 0.3 || pn.rect.contains_rect(r) {
+                if pn.rect.intersection(r).area() * 10 >= r.area() * 3
+                    || pn.rect.iou(r) >= 0.3
+                    || pn.rect.contains_rect(r)
+                {
                     return true;
                 }
             }
@@ -2643,8 +2862,13 @@ impl Prober for PopupProber {
                 if in_panel(&cell) {
                     continue; // panels are not popups, and must not glue a menu to them
                 }
-                grid[(gy * gw + gx) as usize] =
-                    dist(px.at((obs.w - 1).min(gx * STEP + STEP / 2), (obs.h - 1).min(gy * STEP + STEP / 2)), bg) > 48;
+                grid[(gy * gw + gx) as usize] = dist(
+                    px.at(
+                        (obs.w - 1).min(gx * STEP + STEP / 2),
+                        (obs.h - 1).min(gy * STEP + STEP / 2),
+                    ),
+                    bg,
+                ) > 48;
             }
         }
         let mut cands: Vec<Rect> = Vec::new();
@@ -2693,7 +2917,11 @@ impl Prober for PopupProber {
             // A window has a header band of its own color at the top; a menu does
             // not. The body color is the region's dominant color (sampling a band
             // in the middle could land on a line of text).
-            let top = px.rect_estimate(Rect::new(r.x0 + 8, r.y0 + 2, r.x1 - 8, r.y1.min(r.y0 + 8)), 32, 24);
+            let top = px.rect_estimate(
+                Rect::new(r.x0 + 8, r.y0 + 2, r.x1 - 8, r.y1.min(r.y0 + 8)),
+                32,
+                24,
+            );
             let body = px.rect_estimate(*r, 48, 24);
             if top.share >= 0.6 && dist(top.color, body.color) > 30 {
                 continue;
@@ -2786,7 +3014,13 @@ impl Prober for HeaderProber {
         vec!["desktop.window".to_string()]
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let mut r = scope.rect.clamp(obs.w, obs.h);
         if let Some(s) = scope.space.as_deref() {
             // A box in the body of a browser page (a picture or a paragraph of
@@ -2800,7 +3034,11 @@ impl Prober for HeaderProber {
         // panel over it: its header is looked for under the panel.
         if r.y0 <= 2 {
             for pn in obs.evidence("desktop.panel") {
-                if pn.rect.y0 <= 4 && pn.rect.w() >= obs.w / 2 && pn.rect.y1 < r.y1 - 40 && pn.rect.y1 > r.y0 {
+                if pn.rect.y0 <= 4
+                    && pn.rect.w() >= obs.w / 2
+                    && pn.rect.y1 < r.y1 - 40
+                    && pn.rect.y1 > r.y0
+                {
                     r.y0 = pn.rect.y1;
                 }
             }
@@ -2809,13 +3047,20 @@ impl Prober for HeaderProber {
         // check is made on the header band once found (below).
         let panels = obs.evidence("desktop.panel");
         let panel_band = |h: &Rect| -> bool {
-            panels.iter().any(|pn| pn.rect.intersection(h).area() * 10 >= h.area() * 7 && pn.rect.w() >= obs.w / 2)
+            panels.iter().any(|pn| {
+                pn.rect.intersection(h).area() * 10 >= h.area() * 7 && pn.rect.w() >= obs.w / 2
+            })
         };
         if r.w() < 80 || r.h() < 50 {
             return Ok(Vec::new());
         }
         let body = px.rect_estimate(
-            Rect::new(r.x0 + r.w() / 4, r.y0 + r.h() / 2 - 8, r.x1 - r.w() / 4, r.y1.min(r.y0 + r.h() / 2 + 8)),
+            Rect::new(
+                r.x0 + r.w() / 4,
+                r.y0 + r.h() / 2 - 8,
+                r.x1 - r.w() / 4,
+                r.y1.min(r.y0 + r.h() / 2 + 8),
+            ),
             24,
             24,
         );
@@ -2851,7 +3096,11 @@ impl Prober for HeaderProber {
             lo
         };
         // A header inside the window area: a band at its top of another color.
-        let top = px.rect_estimate(Rect::new(r.x0 + 8, r.y0 + 2, r.x1 - 8, r.y1.min(r.y0 + 8)), 24, 24);
+        let top = px.rect_estimate(
+            Rect::new(r.x0 + 8, r.y0 + 2, r.x1 - 8, r.y1.min(r.y0 + 8)),
+            24,
+            24,
+        );
         let mut header_rect = Rect::default();
         let mut conf = 0.0;
         if top.share >= 0.55 && dist(top.color, body.color) > 12 {
@@ -2871,7 +3120,8 @@ impl Prober for HeaderProber {
         // the body (the header is another color). Never mistake the desktop
         // background above the window for a header.
         if header_rect.is_empty() && r.y0 >= 30 {
-            let above = px.rect_estimate(Rect::new(r.x0 + 8, r.y0 - 30, r.x1 - 8, r.y0 - 4), 24, 24);
+            let above =
+                px.rect_estimate(Rect::new(r.x0 + 8, r.y0 - 30, r.x1 - 8, r.y0 - 4), 24, 24);
             let bg = desktop_color(px, scope);
             let above_is_desktop = is_background(px, scope, bg, r.x0 + r.w() / 2, r.y0 - 14);
             if !above_is_desktop && above.share >= 0.55 && dist(above.color, body.color) > 12 {
@@ -2900,7 +3150,11 @@ impl Prober for HeaderProber {
             let mut segs: Vec<Segment> = Vec::new();
             for seg in px.segments(&sp, 2) {
                 let w = seg.x1 - seg.x0 + 1;
-                if w >= 6 && w <= 80 && seg.y_max - seg.y_min + 1 >= 6 && seg.x0 >= r.x0 + r.w() * 60 / 100 {
+                if w >= 6
+                    && w <= 80
+                    && seg.y_max - seg.y_min + 1 >= 6
+                    && seg.x0 >= r.x0 + r.w() * 60 / 100
+                {
                     segs.push(seg);
                 }
             }
@@ -2963,7 +3217,13 @@ impl Prober for HeaderButtonsProber {
         vec!["desktop.window-header".to_string()]
     }
 
-    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        _ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let hr = scope.rect.clamp(obs.w, obs.h);
         if hr.w() < 60 || hr.h() < 12 {
             return Ok(Vec::new());
@@ -2975,7 +3235,11 @@ impl Prober for HeaderButtonsProber {
         let mut right_segs = 0;
         for seg in &segs {
             let w = seg.x1 - seg.x0 + 1;
-            if w >= 6 && w <= 90 && seg.y_max - seg.y_min + 1 >= 5 && seg.x0 >= hr.x0 + hr.w() * 55 / 100 {
+            if w >= 6
+                && w <= 90
+                && seg.y_max - seg.y_min + 1 >= 5
+                && seg.x0 >= hr.x0 + hr.w() * 55 / 100
+            {
                 right_segs += 1;
             }
         }
@@ -3033,7 +3297,9 @@ impl Prober for HeaderButtonsProber {
             for c in out.into_iter().skip(1) {
                 let prev = group.last().expect("group is non-empty");
                 let gap = prev.rect.x0 - c.rect.x1;
-                if gap > 28.max(prev.rect.w() * 3 / 2) || (c.rect.w() - first.rect.w()).abs() > first.rect.w() * 2 / 5 {
+                if gap > 28.max(prev.rect.w() * 3 / 2)
+                    || (c.rect.w() - first.rect.w()).abs() > first.rect.w() * 2 / 5
+                {
                     break;
                 }
                 group.push(c);
@@ -3204,7 +3470,11 @@ pub fn slot_buttons(px: &Pixels, hr: Rect) -> Vec<Evidence> {
         group = &group[group.len() - 4..];
     }
     let ground2 = px
-        .rect_estimate(Rect::new(hr.x0 + 8, hr.y0 + 2, hr.x0 + hr.w() / 2, hr.y1 - 2), 24, 24)
+        .rect_estimate(
+            Rect::new(hr.x0 + 8, hr.y0 + 2, hr.x0 + hr.w() / 2, hr.y1 - 2),
+            24,
+            24,
+        )
         .color;
     let names = [
         "desktop.window-button.close",
@@ -3243,8 +3513,20 @@ pub fn slot_buttons(px: &Pixels, hr: Rect) -> Vec<Evidence> {
         // The glyph in the slot is the button's icon, and the slot is a rectangle
         // by construction: what the chain requires of a button is thus met by
         // the window manager's own header rather than by reading the glyph.
-        out.push(ev(C_ICON, pid, 0.8, glyph, json!({"shape": "rectangle", "shapeConf": 0.7, "glyph": true, "static": true})));
-        out.push(ev("geo.rectangle", pid, 0.85, slot, json!({"shape": "rectangle", "shapeConf": 0.9, "static": true})));
+        out.push(ev(
+            C_ICON,
+            pid,
+            0.8,
+            glyph,
+            json!({"shape": "rectangle", "shapeConf": 0.7, "glyph": true, "static": true}),
+        ));
+        out.push(ev(
+            "geo.rectangle",
+            pid,
+            0.85,
+            slot,
+            json!({"shape": "rectangle", "shapeConf": 0.9, "static": true}),
+        ));
     }
     out
 }
@@ -3270,7 +3552,13 @@ impl Prober for DesktopIconProber {
         Vec::new()
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         const STEP: i32 = 16;
         let (gw, gh) = ((obs.w + STEP - 1) / STEP, (obs.h + STEP - 1) / STEP);
         if gw < 2 || gh < 2 {
@@ -3294,7 +3582,14 @@ impl Prober for DesktopIconProber {
                 }
                 let mut hits = 0;
                 for off in [(4, 4), (12, 4), (4, 12), (12, 12), (8, 8)] {
-                    if dist(px.at((obs.w - 1).min(cell.x0 + off.0), (obs.h - 1).min(cell.y0 + off.1)), bg) > 48 {
+                    if dist(
+                        px.at(
+                            (obs.w - 1).min(cell.x0 + off.0),
+                            (obs.h - 1).min(cell.y0 + off.1),
+                        ),
+                        bg,
+                    ) > 48
+                    {
                         hits += 1;
                     }
                 }
@@ -3307,7 +3602,12 @@ impl Prober for DesktopIconProber {
             if cells < 1 || cells > 40 {
                 continue;
             }
-            let mut r = Rect::new(c.rect.x0 * STEP, c.rect.y0 * STEP, c.rect.x1 * STEP, c.rect.y1 * STEP);
+            let mut r = Rect::new(
+                c.rect.x0 * STEP,
+                c.rect.y0 * STEP,
+                c.rect.x1 * STEP,
+                c.rect.y1 * STEP,
+            );
             if r.w() > 140 || r.h() > 140 || in_panel(&r) {
                 continue;
             }
@@ -3327,7 +3627,11 @@ impl Prober for DesktopIconProber {
                     sat += 1;
                 }
                 *colors
-                    .entry((u32::from(c.r) >> 5) << 6 | (u32::from(c.g) >> 5) << 3 | (u32::from(c.b) >> 5))
+                    .entry(
+                        (u32::from(c.r) >> 5) << 6
+                            | (u32::from(c.g) >> 5) << 3
+                            | (u32::from(c.b) >> 5),
+                    )
                     .or_insert(0) += 1;
             }
             if n < 6 {
@@ -3347,7 +3651,10 @@ impl Prober for DesktopIconProber {
                 conf += 0.15;
             }
             // An icon usually has its name right below it; the name belongs to it.
-            let (_, lines) = px.text_lines(Rect::new(r.x0 - 10, r.y1 + 2, r.x1 + 10, obs.h.min(r.y1 + 26)), 3);
+            let (_, lines) = px.text_lines(
+                Rect::new(r.x0 - 10, r.y1 + 2, r.x1 + 10, obs.h.min(r.y1 + 26)),
+                3,
+            );
             if !lines.is_empty() {
                 conf += 0.1;
                 r.y1 = lines[lines.len() - 1].rect.y1;
@@ -3366,7 +3673,13 @@ impl Prober for DesktopIconProber {
                 }),
             ));
             // Its name: text lines in the lower part of the cluster.
-            let lower = Rect::new(0.max(r.x0 - 10), r.y0 + r.h() * 55 / 100, r.x1 + 10, obs.h.min(r.y1 + 4)).clamp(obs.w, obs.h);
+            let lower = Rect::new(
+                0.max(r.x0 - 10),
+                r.y0 + r.h() * 55 / 100,
+                r.x1 + 10,
+                obs.h.min(r.y1 + 4),
+            )
+            .clamp(obs.w, obs.h);
             let (_, lines) = px.text_lines(lower, 3);
             if !lines.is_empty() {
                 let name = lines[lines.len() - 1].rect;
@@ -3415,7 +3728,13 @@ impl Prober for ColorProber {
         .collect()
     }
 
-    fn probe(&self, _ctx: &Ctx, _obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        _ctx: &Ctx,
+        _obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let (Some(s), Some(anchor)) = (scope.space.as_deref(), scope.anchor.as_ref()) else {
             return Ok(Vec::new());
         };
@@ -3482,7 +3801,13 @@ impl Prober for FrameProber {
         Vec::new()
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         if let Some(s) = scope.space.as_deref() {
             let _ = s.ensure_evidence(ctx, px.obs(), "desktop.panel", 0);
         }
@@ -3495,13 +3820,19 @@ impl Prober for FrameProber {
             for gx in 0..gw {
                 let cell = Rect::new(gx * STEP, gy * STEP, (gx + 1) * STEP, (gy + 1) * STEP);
                 let skip = panels.iter().any(|pn| {
-                    pn.rect.intersection(&cell).area() * 10 >= cell.area() * 3 || pn.rect.contains_rect(&cell)
+                    pn.rect.intersection(&cell).area() * 10 >= cell.area() * 3
+                        || pn.rect.contains_rect(&cell)
                 });
                 if skip {
                     continue;
                 }
-                grid[(gy * gw + gx) as usize] =
-                    !is_background(px, scope, desktop, (obs.w - 1).min(gx * STEP + STEP / 2), (obs.h - 1).min(gy * STEP + STEP / 2));
+                grid[(gy * gw + gx) as usize] = !is_background(
+                    px,
+                    scope,
+                    desktop,
+                    (obs.w - 1).min(gx * STEP + STEP / 2),
+                    (obs.h - 1).min(gy * STEP + STEP / 2),
+                );
             }
         }
         let mut out: Vec<Evidence> = Vec::new();
@@ -3527,7 +3858,10 @@ impl Prober for FrameProber {
                     let (mut hits, mut n) = (0.0f64, 0.0f64);
                     for i in 0..16 {
                         let t = i as f64 / 15.0;
-                        let (x, y) = (x0 + (t * (x1 - x0) as f64) as i32, y0 + (t * (y1 - y0) as f64) as i32);
+                        let (x, y) = (
+                            x0 + (t * (x1 - x0) as f64) as i32,
+                            y0 + (t * (y1 - y0) as f64) as i32,
+                        );
                         n += 1.0;
                         if !is_background(px, scope, desktop, x, y) {
                             hits += 1.0;
@@ -3547,7 +3881,10 @@ impl Prober for FrameProber {
                     }
                     -1
                 };
-                let (lx, rx) = (line_x(r.x0, r.x0 + STEP + 1), line_x(r.x1 - 1, r.x1 - STEP - 2));
+                let (lx, rx) = (
+                    line_x(r.x0, r.x0 + STEP + 1),
+                    line_x(r.x1 - 1, r.x1 - STEP - 2),
+                );
                 if lx >= 0 && rx >= 0 && rx - lx >= 200 {
                     r.x0 = 0.max(lx - 1);
                     r.x1 = obs.w.min(rx + 2);
@@ -3565,8 +3902,15 @@ impl Prober for FrameProber {
             // The panel's bottom edge and shadow, joined with whatever sits under
             // it, must not pass for a hollow frame.
             let under_panel = panels.iter().any(|pn| {
-                (pn.rect.w() >= obs.w / 2 && pn.rect.y0 <= 4 && (r.y0 - pn.rect.y1).abs() <= 10 && !hollow)
-                    || (pn.rect.w() >= obs.w / 2 && pn.rect.y0 <= 4 && (r.y0 - pn.rect.y1).abs() <= 10 && hollow && r.w() >= obs.w * 9 / 10)
+                (pn.rect.w() >= obs.w / 2
+                    && pn.rect.y0 <= 4
+                    && (r.y0 - pn.rect.y1).abs() <= 10
+                    && !hollow)
+                    || (pn.rect.w() >= obs.w / 2
+                        && pn.rect.y0 <= 4
+                        && (r.y0 - pn.rect.y1).abs() <= 10
+                        && hollow
+                        && r.w() >= obs.w * 9 / 10)
             });
             if under_panel {
                 continue;
@@ -3614,24 +3958,45 @@ impl Prober for FrameProber {
         if biggest < obs.w * obs.h / 2 {
             let mut top = 0;
             for pn in &panels {
-                if pn.rect.y0 <= 4 && pn.rect.w() >= obs.w / 2 && pn.rect.y1 > top && pn.rect.y1 < obs.h / 4 {
+                if pn.rect.y0 <= 4
+                    && pn.rect.w() >= obs.w / 2
+                    && pn.rect.y1 > top
+                    && pn.rect.y1 < obs.h / 4
+                {
                     top = pn.rect.y1;
                 }
             }
             let r = Rect::new(0, top, obs.w, obs.h);
-            let band = px.rect_estimate(Rect::new(obs.w / 4, r.y0 + 2, obs.w * 3 / 4, r.y0 + 8), 32, 24);
+            let band = px.rect_estimate(
+                Rect::new(obs.w / 4, r.y0 + 2, obs.w * 3 / 4, r.y0 + 8),
+                32,
+                24,
+            );
             let body = px.rect_estimate(
-                Rect::new(obs.w / 4, r.y0 + r.h() / 2 - 8, obs.w * 3 / 4, r.y0 + r.h() / 2 + 8),
+                Rect::new(
+                    obs.w / 4,
+                    r.y0 + r.h() / 2 - 8,
+                    obs.w * 3 / 4,
+                    r.y0 + r.h() / 2 + 8,
+                ),
                 32,
                 24,
             );
             let mut corners = 0;
-            for c in [(obs.w / 10, obs.h - 12), (obs.w / 2, obs.h - 12), (obs.w - obs.w / 10, obs.h - 12)] {
+            for c in [
+                (obs.w / 10, obs.h - 12),
+                (obs.w / 2, obs.h - 12),
+                (obs.w - obs.w / 10, obs.h - 12),
+            ] {
                 if dist(px.at(c.0, c.1), body.color) < 40 {
                     corners += 1;
                 }
             }
-            if band.share >= 0.6 && body.share >= 0.5 && corners >= 2 && dist(band.color, body.color) > 30 {
+            if band.share >= 0.6
+                && body.share >= 0.5
+                && corners >= 2
+                && dist(band.color, body.color) > 30
+            {
                 out.push(ev(
                     "desktop.window",
                     self.id(),
@@ -3672,7 +4037,13 @@ impl Prober for ButtonProber {
         vec!["desktop.window".to_string()]
     }
 
-    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        _ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let r = scope.rect.clamp(obs.w, obs.h);
         if r.w() < 60 || r.h() < 40 {
             return Ok(Vec::new());
@@ -3717,7 +4088,9 @@ impl Prober for ButtonProber {
             if w < 16 || w > 260 || h < 12 || h > 90 || w > body.w() * 70 / 100 {
                 continue;
             }
-            if ((c.area as f64) * ((STEP * STEP) as f64)) < (1.max(c.rect.w() * c.rect.h()) as f64) * 0.45 {
+            if ((c.area as f64) * ((STEP * STEP) as f64))
+                < (1.max(c.rect.w() * c.rect.h()) as f64) * 0.45
+            {
                 continue;
             }
             // A button in a window's body is a button (a calculator's key, a
@@ -3760,7 +4133,17 @@ pub const LOCKER_CLASSES: [&str; 9] = [
 /// The window classes of the programs that draw each desktop environment.
 pub fn env_classes() -> &'static [(&'static str, &'static [&'static str])] {
     &[
-        ("xfce", &["xfce4-panel", "xfwm4", "xfce4-session", "xfdesktop", "xfce4-appfinder", "whiskermenu"]),
+        (
+            "xfce",
+            &[
+                "xfce4-panel",
+                "xfwm4",
+                "xfce4-session",
+                "xfdesktop",
+                "xfce4-appfinder",
+                "whiskermenu",
+            ],
+        ),
         ("kde", &["plasmashell", "kwin", "krunner", "plasma"]),
         ("gnome", &["gnome-shell", "mutter", "gnome-terminal"]),
         ("mate", &["mate-panel", "marco", "mate-session"]),
@@ -3791,7 +4174,13 @@ impl Prober for EnvProber {
         Vec::new()
     }
 
-    fn probe(&self, _ctx: &Ctx, obs: &Observation, _px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        _ctx: &Ctx,
+        obs: &Observation,
+        _px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let Some(s) = scope.space.as_deref() else {
             return Ok(Vec::new());
         };
@@ -3848,7 +4237,14 @@ impl Prober for EnvProber {
         if !best.is_empty() {
             // the context of every edge tagged with "de"
             s.graph().set_de(best);
-            s.memory().set_fact("env.de", &best, json!(best), 0.95, "probe", std::time::Duration::ZERO);
+            s.memory().set_fact(
+                "env.de",
+                &best,
+                json!(best),
+                0.95,
+                "probe",
+                std::time::Duration::ZERO,
+            );
         }
         if best.is_empty() || scope.concept_id != best {
             return Ok(Vec::new());
@@ -3882,10 +4278,20 @@ impl Prober for BackgroundProber {
     }
 
     fn needs(&self) -> Vec<String> {
-        vec![C_MENU.to_string(), C_WINDOW.to_string(), "desktop.dialog".to_string()]
+        vec![
+            C_MENU.to_string(),
+            C_WINDOW.to_string(),
+            "desktop.dialog".to_string(),
+        ]
     }
 
-    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        _ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let Some(anchor) = scope.anchor.as_ref() else {
             return Ok(Vec::new());
         };
@@ -3930,7 +4336,13 @@ impl Prober for ScreenProber {
         Vec::new()
     }
 
-    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        _ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let screen = Rect::new(0, 0, obs.w, obs.h);
         let mut est = px.rect_estimate(screen, 96, 24);
         let mut image = false;
@@ -3948,7 +4360,13 @@ impl Prober for ScreenProber {
             for gy in 0..12 {
                 for gx in 0..16 {
                     n += 1;
-                    if is_background(px, scope, est.color, (2 * gx + 1) * obs.w / 32, (2 * gy + 1) * obs.h / 24) {
+                    if is_background(
+                        px,
+                        scope,
+                        est.color,
+                        (2 * gx + 1) * obs.w / 32,
+                        (2 * gy + 1) * obs.h / 24,
+                    ) {
                         hits += 1;
                     }
                 }
@@ -3996,7 +4414,10 @@ pub fn color_regions(px: &Pixels, r: Rect, step: i32) -> Vec<Rect> {
                         x += step;
                         continue;
                     }
-                    clusters.push(Cluster { color: c, cells: vec![((x - r.x0) / step, (y - r.y0) / step)] });
+                    clusters.push(Cluster {
+                        color: c,
+                        cells: vec![((x - r.x0) / step, (y - r.y0) / step)],
+                    });
                 }
             }
             x += step;
@@ -4015,7 +4436,9 @@ pub fn color_regions(px: &Pixels, r: Rect, step: i32) -> Vec<Rect> {
             mask[(c.1 * gw + c.0) as usize] = true;
         }
         // The largest connected surface of this color.
-        let best = mask_components(&mask, gw, gh).into_iter().max_by_key(|c| c.area);
+        let best = mask_components(&mask, gw, gh)
+            .into_iter()
+            .max_by_key(|c| c.area);
         let Some(best) = best else {
             continue;
         };
@@ -4060,7 +4483,13 @@ impl Prober for CoverProber {
         Vec::new()
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let mut bg = Rgb::default();
         let mut known = false;
         if let Some(s) = scope.space.as_deref() {
@@ -4071,7 +4500,11 @@ impl Prober for CoverProber {
             let _ = s.ensure_evidence(ctx, px.obs(), "desktop.panel", 0);
         }
         if !known {
-            if scope.space.as_deref().is_some_and(|s| s.any_background_known()) {
+            if scope
+                .space
+                .as_deref()
+                .is_some_and(|s| s.any_background_known())
+            {
                 // Per-cell remembered wallpaper is the most accurate background model.
                 known = true;
             } else if let Some(cbg) = corner_desktop_color(px, obs) {
@@ -4101,7 +4534,13 @@ impl Prober for CoverProber {
         let mut covered = 0;
         for gy in 0..gh {
             for gx in 0..gw {
-                if !is_background(px, scope, desktop, (obs.w - 1).min(gx * STEP + STEP / 2), (obs.h - 1).min(gy * STEP + STEP / 2)) {
+                if !is_background(
+                    px,
+                    scope,
+                    desktop,
+                    (obs.w - 1).min(gx * STEP + STEP / 2),
+                    (obs.h - 1).min(gy * STEP + STEP / 2),
+                ) {
                     grid[(gy * gw + gx) as usize] = true;
                     covered += 1;
                 }
@@ -4154,7 +4593,8 @@ impl Prober for CoverProber {
             while r.w() > 60 && col_bg(r.x1 - 1) {
                 r.x1 -= 1;
             }
-            let density = c.area as f64 / 1.max((c.rect.x1 - c.rect.x0) * (c.rect.y1 - c.rect.y0)) as f64;
+            let density =
+                c.area as f64 / 1.max((c.rect.x1 - c.rect.x0) * (c.rect.y1 - c.rect.y0)) as f64;
             // Panels and docks are strips at the screen's edges, not windows —
             // nor is the band of desktop just under a panel that differs from
             // the remembered color.
@@ -4164,7 +4604,10 @@ impl Prober for CoverProber {
             if r.y0 <= 2 && r.h() < obs.h / 4 && r.w() >= obs.w * 6 / 10 {
                 continue;
             }
-            let strip = obs.evidence("desktop.panel").iter().any(|pn| pn.rect.intersection(&r).area() * 10 >= r.area() * 6);
+            let strip = obs
+                .evidence("desktop.panel")
+                .iter()
+                .any(|pn| pn.rect.intersection(&r).area() * 10 >= r.area() * 6);
             if strip {
                 continue;
             }
@@ -4237,7 +4680,13 @@ impl Prober for DeltaWindowProber {
         Vec::new()
     }
 
-    fn probe(&self, _ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        _ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let ref_ = obs.diff_ref().or_else(|| obs.prev());
         let Some(ref_) = ref_ else {
             return Ok(Vec::new());
@@ -4274,7 +4723,8 @@ impl Prober for DeltaWindowProber {
             if r.w() < 120 || r.h() < 80 || c.area < 6 {
                 continue;
             }
-            let density = c.area as f64 / 1.max((c.rect.x1 - c.rect.x0) * (c.rect.y1 - c.rect.y0)) as f64;
+            let density =
+                c.area as f64 / 1.max((c.rect.x1 - c.rect.x0) * (c.rect.y1 - c.rect.y0)) as f64;
             if density < 0.45 {
                 continue;
             }
@@ -4368,7 +4818,13 @@ impl Prober for LockScreenProber {
         Vec::new()
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let screen = Rect::new(0, 0, obs.w, obs.h);
         if let Some(s) = scope.space.as_deref() {
             let _ = s.ensure_evidence(ctx, px.obs(), "desktop.panel", 0);
@@ -4437,7 +4893,9 @@ impl Prober for LockScreenProber {
                 return false;
             }
             windows.iter().any(|w| {
-                w.conf >= 0.6 && w.rect.area() >= obs.w * obs.h / 40 && w.rect.intersection(r).area() * 10 >= r.area() * 7
+                w.conf >= 0.6
+                    && w.rect.area() >= obs.w * obs.h / 40
+                    && w.rect.intersection(r).area() * 10 >= r.area() * 7
             })
         };
         let mut field = false;
@@ -4465,7 +4923,11 @@ impl Prober for LockScreenProber {
                     continue;
                 }
                 let t = l.detail_string("text").trim().to_lowercase();
-                if t.contains("password") || t.contains("passwort") || t.contains("contrase") || t.contains("mot de passe") {
+                if t.contains("password")
+                    || t.contains("passwort")
+                    || t.contains("contrase")
+                    || t.contains("mot de passe")
+                {
                     if !in_app_window(&l.rect) {
                         field = true;
                         break;
@@ -4583,11 +5045,22 @@ impl Prober for LauncherProber {
         vec!["desktop.panel".to_string()]
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let mut pb = 0.8;
         if let Some(s) = scope.space.as_deref() {
-            if let Err(e) = s.ensure_prober(ctx, px.obs(), "pixel.panel-items", "desktop.panel-button", "desktop.panel")
-                && ctx.is_done()
+            if let Err(e) = s.ensure_prober(
+                ctx,
+                px.obs(),
+                "pixel.panel-items",
+                "desktop.panel-button",
+                "desktop.panel",
+            ) && ctx.is_done()
             {
                 return Err(e);
             }
@@ -4610,7 +5083,12 @@ impl Prober for LauncherProber {
                     || b.rect.y1 > pn.rect.y1
                     || b.rect.w() < 16
                     || b.detail_float("contentW") < 10.0
-                    || !pn.rect.contains_rect(&Rect::new(b.rect.x0, pn.rect.y0 + 1, b.rect.x1, pn.rect.y0 + 2))
+                    || !pn.rect.contains_rect(&Rect::new(
+                        b.rect.x0,
+                        pn.rect.y0 + 1,
+                        b.rect.x1,
+                        pn.rect.y0 + 2,
+                    ))
                 {
                     continue;
                 }
@@ -4663,7 +5141,13 @@ impl Prober for WorkingAreaProber {
         vec!["desktop.file-manager".to_string()]
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let mut windows: Vec<Arc<Evidence>> = obs.evidence("desktop.file-manager");
         // If the file manager window has not been prototype-matched yet (e.g. just
         // opened in a prior clause), fall back to the largest window on screen when
@@ -4676,7 +5160,10 @@ impl Prober for WorkingAreaProber {
             let _ = s.ensure_evidence(ctx, px.obs(), C_WINDOW, 0);
             let mut largest: Option<Arc<Evidence>> = None;
             for w in obs.evidence(C_WINDOW) {
-                if largest.as_ref().is_none_or(|l| w.rect.area() > l.rect.area()) {
+                if largest
+                    .as_ref()
+                    .is_none_or(|l| w.rect.area() > l.rect.area())
+                {
                     largest = Some(w);
                 }
             }
@@ -4693,7 +5180,8 @@ impl Prober for WorkingAreaProber {
             // Skip typical left places sidebar (~22% width), top header+toolbar (~90px),
             // and bottom status bar (~30px).
             let left_inset = 8.max(220.min(r.w() * 22 / 100));
-            let mut area = Rect::new(r.x0 + left_inset, r.y0 + 90, r.x1 - 8, r.y1 - 30).clamp(obs.w, obs.h);
+            let mut area =
+                Rect::new(r.x0 + left_inset, r.y0 + 90, r.x1 - 8, r.y1 - 30).clamp(obs.w, obs.h);
             if area.w() < 120 || area.h() < 80 {
                 area = Rect::new(r.x0 + 8, r.y0 + 90, r.x1 - 8, r.y1 - 30).clamp(obs.w, obs.h);
             }
@@ -4702,7 +5190,12 @@ impl Prober for WorkingAreaProber {
             }
             // Probe a sparse 6x4 grid to find the most uniform (empty) quadrant in
             // the working area so right-clicking never lands on a file icon/caption.
-            let mut empty = Rect::new(area.x0 + area.w() / 2, area.y0 + area.h() / 2, area.x1, area.y1);
+            let mut empty = Rect::new(
+                area.x0 + area.w() / 2,
+                area.y0 + area.h() / 2,
+                area.x1,
+                area.y1,
+            );
             {
                 let bg = px.at(area.x1 - 12, area.y1 - 12);
                 let mut best_uniform = -1;
@@ -4710,10 +5203,21 @@ impl Prober for WorkingAreaProber {
                 let (cw, ch) = (area.w() / cols, area.h() / rows);
                 for gy in (0..rows).rev() {
                     for gx in (0..cols).rev() {
-                        let cell = Rect::new(area.x0 + gx * cw, area.y0 + gy * ch, area.x0 + (gx + 1) * cw, area.y0 + (gy + 1) * ch);
+                        let cell = Rect::new(
+                            area.x0 + gx * cw,
+                            area.y0 + gy * ch,
+                            area.x0 + (gx + 1) * cw,
+                            area.y0 + (gy + 1) * ch,
+                        );
                         let (cx, cy) = cell.center();
                         let mut same = 0;
-                        for pt in [(cx, cy), (cell.x0 + cw / 4, cy), (cell.x1 - cw / 4, cy), (cx, cell.y0 + ch / 4), (cx, cell.y1 - ch / 4)] {
+                        for pt in [
+                            (cx, cy),
+                            (cell.x0 + cw / 4, cy),
+                            (cell.x1 - cw / 4, cy),
+                            (cx, cell.y0 + ch / 4),
+                            (cx, cell.y1 - ch / 4),
+                        ] {
                             if similar(px.at(pt.0, pt.1), bg, 18) {
                                 same += 1;
                             }
@@ -4762,12 +5266,23 @@ impl Prober for PanelClockProber {
         vec!["desktop.panel".to_string()]
     }
 
-    fn probe(&self, ctx: &Ctx, obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+    fn probe(
+        &self,
+        ctx: &Ctx,
+        obs: &Observation,
+        px: &Pixels,
+        scope: &Scope,
+    ) -> anyhow::Result<Vec<Evidence>> {
         let mut vocab: Arc<Vocab> = Arc::default();
         let mut de = String::new();
         if let Some(s) = scope.space.as_deref() {
-            if let Err(e) = s.ensure_prober(ctx, px.obs(), "pixel.panel-items", "desktop.panel-button", "desktop.panel")
-                && ctx.is_done()
+            if let Err(e) = s.ensure_prober(
+                ctx,
+                px.obs(),
+                "pixel.panel-items",
+                "desktop.panel-button",
+                "desktop.panel",
+            ) && ctx.is_done()
             {
                 return Err(e);
             }
@@ -4865,7 +5380,12 @@ impl Prober for PanelClockProber {
         if cands.is_empty() {
             return Ok(Vec::new());
         }
-        cands.sort_by(|a, b| b.conf.partial_cmp(&a.conf).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.rect.x1.cmp(&a.rect.x1)));
+        cands.sort_by(|a, b| {
+            b.conf
+                .partial_cmp(&a.conf)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.rect.x1.cmp(&a.rect.x1))
+        });
         Ok(cands
             .into_iter()
             .map(|c| {
@@ -5101,17 +5621,25 @@ pub fn label_where_digits_are_expected_in(obs: &Observation, r: Rect, g: Option<
         }
     }
     if names.is_empty() {
-        names = ["calculator", "galculator", "kcalc", "xcalc", "gnome-calculator"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        names = [
+            "calculator",
+            "galculator",
+            "kcalc",
+            "xcalc",
+            "gnome-calculator",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     }
     for w in x11_windows_of(obs) {
         if !w.app() || !w.rect().contains_point(cx, cy) {
             continue;
         }
         let hay = format!("{} {} {}", w.title, w.class, w.instance).to_lowercase();
-        let is_calc = names.iter().any(|n| n.len() >= 4 && hay.contains(&n.to_lowercase()));
+        let is_calc = names
+            .iter()
+            .any(|n| n.len() >= 4 && hay.contains(&n.to_lowercase()));
         if !is_calc {
             continue;
         }
@@ -5226,7 +5754,16 @@ mod tests {
 
     /// Paints a row of glyph-like blocks (text) on `img`: `n` blocks of `gw` x `gh`
     /// pixels, `gap` background columns apart, starting at (x0, y0).
-    fn paint_glyphs(img: &mut Frame, x0: i32, y0: i32, n: i32, gw: i32, gh: i32, gap: i32, c: [u8; 3]) -> i32 {
+    fn paint_glyphs(
+        img: &mut Frame,
+        x0: i32,
+        y0: i32,
+        n: i32,
+        gw: i32,
+        gh: i32,
+        gap: i32,
+        c: [u8; 3],
+    ) -> i32 {
         for i in 0..n {
             let x = x0 + i * (gw + gap);
             for y in y0..y0 + gh {
@@ -5239,14 +5776,20 @@ mod tests {
     }
 
     fn px_of(img: Frame) -> Pixels {
-        Pixels::new(Observation::new_shared(1, Some(Arc::new(img)), None), "test")
+        Pixels::new(
+            Observation::new_shared(1, Some(Arc::new(img)), None),
+            "test",
+        )
     }
 
     // ---- Go TestShowTime / TestClockTimeReadWithMisreadZero: clockTimeIn ----
 
     #[test]
     fn clock_time_in_recognizes_times() {
-        assert!(clock_time_in("16:09") && clock_time_in("4:09 pm") && clock_time_in("15.42"), "clockTimeIn must recognize clock times");
+        assert!(
+            clock_time_in("16:09") && clock_time_in("4:09 pm") && clock_time_in("15.42"),
+            "clockTimeIn must recognize clock times"
+        );
         for no in ["Falkon", "", "Settings", "2026-12-30", "127.0.0.1"] {
             assert!(!clock_time_in(no), "clockTimeIn({no:?}) = true, want false");
         }
@@ -5270,7 +5813,11 @@ mod tests {
         assert_eq!(round(1.0 / 3.0, 3.0), 0.333);
         assert_eq!(round(2.5, 0.0), 3.0);
         assert_eq!(round(0.1 + 0.2, 2.0), 0.3);
-        assert_eq!(round(-1.25, 1.0), -1.2, "Go truncates the scaled value toward zero");
+        assert_eq!(
+            round(-1.25, 1.0),
+            -1.2,
+            "Go truncates the scaled value toward zero"
+        );
     }
 
     #[test]
@@ -5301,13 +5848,25 @@ mod tests {
 
     #[test]
     fn merge_text_runs_joins_short_neighbours() {
-        let s = |x0: i32, x1: i32, y0: i32, y1: i32| Segment { x0, x1, y_min: y0, y_max: y1, pixels: 4 };
+        let s = |x0: i32, x1: i32, y0: i32, y1: i32| Segment {
+            x0,
+            x1,
+            y_min: y0,
+            y_max: y1,
+            pixels: 4,
+        };
         // Two short clusters within 14 px are one word; a tall cluster stays apart.
-        let merged = merge_text_runs(vec![s(10, 14, 5, 15), s(20, 26, 5, 15), s(60, 80, 0, 39)], 40);
+        let merged = merge_text_runs(
+            vec![s(10, 14, 5, 15), s(20, 26, 5, 15), s(60, 80, 0, 39)],
+            40,
+        );
         assert_eq!(merged.len(), 2);
         assert_eq!((merged[0].x0, merged[0].x1, merged[0].pixels), (10, 26, 8));
         // A single segment is returned as is.
-        assert_eq!(merge_text_runs(vec![s(0, 1, 0, 1)], 40), vec![s(0, 1, 0, 1)]);
+        assert_eq!(
+            merge_text_runs(vec![s(0, 1, 0, 1)], 40),
+            vec![s(0, 1, 0, 1)]
+        );
     }
 
     #[test]
@@ -5330,7 +5889,10 @@ mod tests {
 
     #[test]
     fn item_background_prefers_the_anchor_panel_color() {
-        let sp = StripProfile { bg: rgb(1, 2, 3), ..Default::default() };
+        let sp = StripProfile {
+            bg: rgb(1, 2, 3),
+            ..Default::default()
+        };
         let mut scope = Scope::default();
         assert_eq!(item_background(&scope, &sp), rgb(1, 2, 3));
         let mut e = Evidence::new("desktop.panel", "pixel.panel", 0.9, Rect::default());
@@ -5354,7 +5916,10 @@ mod tests {
         let px = px_of(img);
         let bg = rgb(255, 255, 255);
         assert!(narrow_ink(&px, 10, 5, bg, 48));
-        assert!(!narrow_ink(&px, 25, 5, bg, 48), "a filled bar is not narrow ink");
+        assert!(
+            !narrow_ink(&px, 25, 5, bg, 48),
+            "a filled bar is not narrow ink"
+        );
         assert!(!narrow_ink(&px, 5, 5, bg, 48), "background is not ink");
         assert!(!narrow_ink(&px, -1, 5, bg, 48));
     }
@@ -5377,7 +5942,10 @@ mod tests {
                 img2.set(x, y, [0, 0, 0, 255]);
             }
         }
-        assert_eq!(text_bands(&px_of(img2), Rect::new(0, 0, 200, 100), bg()).len(), 2);
+        assert_eq!(
+            text_bands(&px_of(img2), Rect::new(0, 0, 200, 100), bg()).len(),
+            2
+        );
         assert!(px.reads() > 0, "the band scan counts its reads");
     }
 
@@ -5433,9 +6001,15 @@ mod tests {
         paint_glyphs(&mut img, 20, 12, 3, 5, 10, 2, [0, 0, 0]);
         let px = px_of(img);
         let sp = px.strip_profile(Rect::new(0, 0, 100, 30));
-        assert!(sp.is_line(5), "a row of content across the whole strip is a border line");
+        assert!(
+            sp.is_line(5),
+            "a row of content across the whole strip is a border line"
+        );
         assert!(!px.row_has_content(&sp, 5, 0, 100));
-        assert_eq!(sp.count[5], 0, "a column that only crosses the border line is not content");
+        assert_eq!(
+            sp.count[5], 0,
+            "a column that only crosses the border line is not content"
+        );
         // The glyph's column is counted on the sampled rows that cross it (15 and 20).
         assert_eq!(sp.count[22], 2);
     }
@@ -5449,7 +6023,10 @@ mod tests {
             }
         }
         let px = px_of(img);
-        assert_eq!(region_color(&px, Rect::new(0, 0, 100, 100)), rgb(10, 200, 10));
+        assert_eq!(
+            region_color(&px, Rect::new(0, 0, 100, 100)),
+            rgb(10, 200, 10)
+        );
         assert_eq!(region_color(&px, Rect::new(0, 0, 0, 0)), Rgb::default());
     }
 
@@ -5459,9 +6036,16 @@ mod tests {
         let scope = Scope::default();
         // No remembered color: the corners agree on the frame's color.
         assert_eq!(desktop_color(&px, &scope), rgb(30, 120, 200));
-        assert_eq!(corner_desktop_color(&px, &px.obs()), Some(rgb(30, 120, 200)));
+        assert_eq!(
+            corner_desktop_color(&px, &px.obs()),
+            Some(rgb(30, 120, 200))
+        );
         let tiny = px_of(frame(50, 50, [1, 2, 3]));
-        assert_eq!(corner_desktop_color(&tiny, &tiny.obs()), None, "a tiny screen has no corners to agree on");
+        assert_eq!(
+            corner_desktop_color(&tiny, &tiny.obs()),
+            None,
+            "a tiny screen has no corners to agree on"
+        );
         let scope2 = Scope::default();
         assert!(is_background(&px, &scope2, rgb(30, 120, 200), 5, 5));
         assert!(!is_background(&px, &scope2, rgb(255, 255, 255), 5, 5));
@@ -5479,7 +6063,11 @@ mod tests {
         // A box that clips the glyph grows to the glyph's full ink extent.
         let grown = grow_to_ink(&px, Rect::new(20, 10, 26, 15), white);
         assert_eq!(grown, Rect::new(20, 10, 26, 22));
-        assert_eq!(grow_to_ink(&px, Rect::new(20, 10, 26, 22), white), Rect::new(20, 10, 26, 22), "a tight box does not grow");
+        assert_eq!(
+            grow_to_ink(&px, Rect::new(20, 10, 26, 22), white),
+            Rect::new(20, 10, 26, 22),
+            "a tight box does not grow"
+        );
     }
 
     #[test]
@@ -5492,10 +6080,18 @@ mod tests {
         }
         paint_glyphs(&mut img, 180, 108, 3, 8, 20, 4, [20, 20, 20]);
         let px = px_of(img);
-        let b = grow_box(&px, Rect::new(180, 108, 180 + 3 * 12 - 4, 128), rgb(235, 235, 225)).expect("display box");
+        let b = grow_box(
+            &px,
+            Rect::new(180, 108, 180 + 3 * 12 - 4, 128),
+            rgb(235, 235, 225),
+        )
+        .expect("display box");
         assert_eq!(b, Rect::new(100, 100, 300, 140));
         // A box of the frame's color would be the whole screen: too big.
-        assert_eq!(grow_box(&px, Rect::new(180, 108, 200, 128), rgb(40, 40, 40)), None);
+        assert_eq!(
+            grow_box(&px, Rect::new(180, 108, 200, 128), rgb(40, 40, 40)),
+            None
+        );
     }
 
     #[test]
@@ -5505,12 +6101,21 @@ mod tests {
         paint_glyphs(&mut text, 2, 5, 6, 2, 10, 1, [20, 20, 20]);
         let px = px_of(text);
         assert!(!looks_like_icon_label(&px, Rect::new(0, 0, 40, 20)));
-        assert!(!looks_like_icon_label(&px, Rect::new(0, 0, 2, 2)), "too small to tell");
+        assert!(
+            !looks_like_icon_label(&px, Rect::new(0, 0, 2, 2)),
+            "too small to tell"
+        );
         // An icon: saturated red, green and blue blobs.
         let mut icon = frame(40, 20, [250, 250, 250]);
         for y in 2..18 {
             for x in 2..38 {
-                let c = if x < 14 { [220, 30, 30] } else if x < 26 { [30, 200, 30] } else { [30, 30, 220] };
+                let c = if x < 14 {
+                    [220, 30, 30]
+                } else if x < 26 {
+                    [30, 200, 30]
+                } else {
+                    [30, 30, 220]
+                };
                 icon.set(x, y, [c[0], c[1], c[2], 255]);
             }
         }
@@ -5519,7 +6124,12 @@ mod tests {
 
         // A label under a close button is window chrome.
         let obs = Observation::new_shared(1, Some(Arc::new(frame(100, 100, [0, 0, 0]))), None);
-        let mut b = Evidence::new("desktop.window-button.close", "pixel.header-buttons", 0.9, Rect::new(80, 2, 100, 20));
+        let mut b = Evidence::new(
+            "desktop.window-button.close",
+            "pixel.header-buttons",
+            0.9,
+            Rect::new(80, 2, 100, 20),
+        );
         b.set_detail("contentRect", rect_details(Rect::new(86, 6, 94, 14)));
         obs.add(b);
         assert!(is_chrome_glyph(&obs, Rect::new(86, 6, 94, 14)));
@@ -5545,23 +6155,48 @@ mod tests {
             aliases: vec!["7".to_string(), "seven".to_string()],
             ..Default::default()
         });
-        g.add_concept(Concept { id: "symbol.plus".to_string(), kind: KIND_SYMBOL.to_string(), aliases: vec!["+".to_string()], ..Default::default() });
-        assert_eq!(key_concept_for_text(Some(&g), "7"), "desktop.button-digit-7");
-        assert_eq!(key_concept_for_text(Some(&g), "+"), "", "a symbol is not a key");
+        g.add_concept(Concept {
+            id: "symbol.plus".to_string(),
+            kind: KIND_SYMBOL.to_string(),
+            aliases: vec!["+".to_string()],
+            ..Default::default()
+        });
+        assert_eq!(
+            key_concept_for_text(Some(&g), "7"),
+            "desktop.button-digit-7"
+        );
+        assert_eq!(
+            key_concept_for_text(Some(&g), "+"),
+            "",
+            "a symbol is not a key"
+        );
         assert_eq!(key_concept_for_text(None, "7"), "");
         assert_eq!(symbol_concept_for(&g, "+"), "symbol.plus");
         assert_eq!(symbol_concept_for(&g, "7"), "");
-        let ms = vec![NameMatch { concept_id: "a".to_string(), alias: "x".to_string(), score: 0.5 }];
+        let ms = vec![NameMatch {
+            concept_id: "a".to_string(),
+            alias: "x".to_string(),
+            score: 0.5,
+        }];
         assert!(has_name_match(&ms, "a") && !has_name_match(&ms, "b"));
     }
 
     #[test]
     fn icon_label_matches_forgives_a_misread_letter() {
         assert!(icon_label_matches("Home", "Home"));
-        assert!(icon_label_matches("FiIe system", "File System"), "l/I misreads are folded");
-        assert!(icon_label_matches("File System", "File Sysem"), "one wrong letter is forgiven");
+        assert!(
+            icon_label_matches("FiIe system", "File System"),
+            "l/I misreads are folded"
+        );
+        assert!(
+            icon_label_matches("File System", "File Sysem"),
+            "one wrong letter is forgiven"
+        );
         assert!(!icon_label_matches("File System", "Trash"));
-        assert!(!icon_label_matches("File System", "File System Extra"), "another word count never matches");
+        assert!(
+            !icon_label_matches("File System", "File System Extra"),
+            "another word count never matches"
+        );
         assert!(!icon_label_matches("", "Home"));
     }
 
@@ -5570,19 +6205,44 @@ mod tests {
         let obs = Observation::new_shared(1, Some(Arc::new(frame(400, 400, [0, 0, 0]))), None);
         let key = Rect::new(100, 100, 112, 118);
         assert!(!in_number_grid(&obs, key), "no labels yet");
-        for (i, (x, y)) in [(60, 60), (100, 60), (140, 60), (60, 100), (100, 100), (140, 100)].into_iter().enumerate() {
-            let mut e = Evidence::new("desktop.label", "pixel.text", 0.6, Rect::new(x, y, x + 12, y + 18));
+        for (i, (x, y)) in [
+            (60, 60),
+            (100, 60),
+            (140, 60),
+            (60, 100),
+            (100, 100),
+            (140, 100),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut e = Evidence::new(
+                "desktop.label",
+                "pixel.text",
+                0.6,
+                Rect::new(x, y, x + 12, y + 18),
+            );
             e.set_detail("single", json!(true));
             let _ = i;
             obs.add(e);
         }
         assert!(in_number_grid(&obs, key));
-        assert!(!in_number_grid(&obs, Rect::new(100, 100, 140, 150)), "a wide label is a line of words, not a key");
+        assert!(
+            !in_number_grid(&obs, Rect::new(100, 100, 140, 150)),
+            "a wide label is a line of words, not a key"
+        );
     }
 
     #[test]
     fn glyph_confidence_averages_the_read_glyphs() {
-        let item = |best: char, conf: f64| GlyphItem { s: GlyphScores { best, conf, ..Default::default() }, ..Default::default() };
+        let item = |best: char, conf: f64| GlyphItem {
+            s: GlyphScores {
+                best,
+                conf,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         let words = vec![vec![item('a', 0.5), item('\0', 0.9)], vec![item('b', 0.7)]];
         assert!((glyph_confidence(&words) - 0.6).abs() < 1e-9);
         assert_eq!(glyph_confidence(&[]), 0.0);
@@ -5598,12 +6258,24 @@ mod tests {
         for (i, bx) in by_x.into_iter().enumerate() {
             let (gx, gy) = (bx + 9, 9);
             match i {
-                0 => fill_px(&mut img, Rect::new(gx, gy + 8, gx + 10, gy + 10), [34, 34, 34]),
+                0 => fill_px(
+                    &mut img,
+                    Rect::new(gx, gy + 8, gx + 10, gy + 10),
+                    [34, 34, 34],
+                ),
                 1 => {
                     fill_px(&mut img, Rect::new(gx, gy, gx + 10, gy + 2), [34, 34, 34]);
-                    fill_px(&mut img, Rect::new(gx, gy + 8, gx + 10, gy + 10), [34, 34, 34]);
+                    fill_px(
+                        &mut img,
+                        Rect::new(gx, gy + 8, gx + 10, gy + 10),
+                        [34, 34, 34],
+                    );
                     fill_px(&mut img, Rect::new(gx, gy, gx + 2, gy + 10), [34, 34, 34]);
-                    fill_px(&mut img, Rect::new(gx + 8, gy, gx + 10, gy + 10), [34, 34, 34]);
+                    fill_px(
+                        &mut img,
+                        Rect::new(gx + 8, gy, gx + 10, gy + 10),
+                        [34, 34, 34],
+                    );
                 }
                 _ => {
                     for d in 0..10 {
@@ -5616,7 +6288,10 @@ mod tests {
         let px = px_of(img);
         let hr = Rect::new(0, hr_y0, 400, hr_y1);
         let out = slot_buttons(&px, hr);
-        let buttons: Vec<&Evidence> = out.iter().filter(|e| e.concept_id == "desktop.window-button").collect();
+        let buttons: Vec<&Evidence> = out
+            .iter()
+            .filter(|e| e.concept_id == "desktop.window-button")
+            .collect();
         assert_eq!(buttons.len(), 3, "buttons = {buttons:?}");
         // The pitch is 32: the slots are 32 px squares centred on each glyph,
         // clamped to the header. Buttons are named from the right edge: the
@@ -5624,19 +6299,40 @@ mod tests {
         assert_eq!(buttons[0].rect, Rect::new(366, 0, 398, 30), "close slot");
         assert_eq!(buttons[1].rect, Rect::new(334, 0, 366, 30), "maximize slot");
         assert_eq!(buttons[2].rect, Rect::new(302, 2, 334, 30), "minimize slot");
-        let close = out.iter().find(|e| e.concept_id == "desktop.window-button.close").expect("close button");
-        assert_eq!(close.rect, buttons[0].rect, "the rightmost glyph is the close button");
+        let close = out
+            .iter()
+            .find(|e| e.concept_id == "desktop.window-button.close")
+            .expect("close button");
+        assert_eq!(
+            close.rect, buttons[0].rect,
+            "the rightmost glyph is the close button"
+        );
         assert_eq!(close.conf, 0.9);
-        let maximize = out.iter().find(|e| e.concept_id == "desktop.window-button.maximize").expect("maximize button");
+        let maximize = out
+            .iter()
+            .find(|e| e.concept_id == "desktop.window-button.maximize")
+            .expect("maximize button");
         assert_eq!(maximize.rect, buttons[1].rect);
-        let minimize = out.iter().find(|e| e.concept_id == "desktop.window-button.minimize").expect("minimize button");
+        let minimize = out
+            .iter()
+            .find(|e| e.concept_id == "desktop.window-button.minimize")
+            .expect("minimize button");
         assert_eq!(minimize.rect, buttons[2].rect);
-        assert!(out.iter().any(|e| e.concept_id == C_ICON), "the glyph in the slot is the button's icon");
+        assert!(
+            out.iter().any(|e| e.concept_id == C_ICON),
+            "the glyph in the slot is the button's icon"
+        );
         // The title's glyphs on the left are not buttons.
         let mut img2 = frame(400, 30, [196, 196, 196]);
         paint_glyphs(&mut img2, 10, 9, 6, 4, 11, 3, [34, 34, 34]);
-        assert!(slot_buttons(&px_of(img2), hr).is_empty(), "a title alone makes no buttons");
-        assert!(slot_buttons(&px, Rect::new(0, 0, 50, 30)).is_empty(), "too narrow");
+        assert!(
+            slot_buttons(&px_of(img2), hr).is_empty(),
+            "a title alone makes no buttons"
+        );
+        assert!(
+            slot_buttons(&px, Rect::new(0, 0, 50, 30)).is_empty(),
+            "too narrow"
+        );
     }
 
     fn fill_px(img: &mut Frame, r: Rect, c: [u8; 3]) {
@@ -5657,14 +6353,28 @@ mod tests {
         // Two surfaces: the desktop around the patch (largest) and the patch.
         assert_eq!(regions.len(), 2, "regions = {regions:?}");
         let r = regions[1];
-        assert!(r.x0 >= 50 && r.x1 <= 170 && r.y0 >= 30 && r.y1 <= 150, "surface = {r:?}");
+        assert!(
+            r.x0 >= 50 && r.x1 <= 170 && r.y0 >= 30 && r.y1 <= 150,
+            "surface = {r:?}"
+        );
         assert!(r.w() >= 90 && r.h() >= 90);
         // The desktop continues across the edges of a changed rectangle that is now
         // desktop: a hole, not a window.
         let uniform = px_of(frame(200, 200, [50, 120, 60]));
-        assert!(is_desktop_hole(&uniform, &Scope::default(), Rect::new(60, 40, 160, 140)));
-        assert!(!is_desktop_hole(&px, &Scope::default(), Rect::new(60, 40, 160, 140)), "the patch differs from what lies outside it");
-        assert!(!is_desktop_hole(&px, &Scope::default(), Rect::new(0, 0, 10, 10)));
+        assert!(is_desktop_hole(
+            &uniform,
+            &Scope::default(),
+            Rect::new(60, 40, 160, 140)
+        ));
+        assert!(
+            !is_desktop_hole(&px, &Scope::default(), Rect::new(60, 40, 160, 140)),
+            "the patch differs from what lies outside it"
+        );
+        assert!(!is_desktop_hole(
+            &px,
+            &Scope::default(),
+            Rect::new(0, 0, 10, 10)
+        ));
     }
 
     #[test]
@@ -5672,8 +6382,18 @@ mod tests {
         assert_eq!(PanelProber.id(), "pixel.panel");
         assert_eq!(MenuProber.kind(), "dynamic");
         assert_eq!(CursorProber.id(), "x.cursor");
-        assert_eq!(TextProber.needs(), vec!["desktop.panel-button".to_string(), "desktop.window-header".to_string(), C_WINDOW.to_string()]);
-        assert!(LettersProber.needs().is_empty() == false && LettersProber.needs() == vec!["desktop.label".to_string()]);
+        assert_eq!(
+            TextProber.needs(),
+            vec![
+                "desktop.panel-button".to_string(),
+                "desktop.window-header".to_string(),
+                C_WINDOW.to_string()
+            ]
+        );
+        assert!(
+            LettersProber.needs().is_empty() == false
+                && LettersProber.needs() == vec!["desktop.label".to_string()]
+        );
         assert_eq!(LOCKER_CLASSES.len(), 9);
         assert!(env_classes().iter().any(|(env, _)| *env == "xfce"));
         assert_eq!(env_classes()[0].1.len(), 6);
@@ -5683,16 +6403,25 @@ mod tests {
     fn cursor_prober_reports_the_captured_cursor() {
         let obs = Observation::new_shared(1, Some(Arc::new(frame(100, 100, [0, 0, 0]))), None);
         let px = Pixels::new(obs.clone(), CursorProber.id());
-        assert!(CursorProber.probe(&Ctx::background(), &obs, &px, &Scope::default()).unwrap().is_empty());
+        assert!(
+            CursorProber
+                .probe(&Ctx::background(), &obs, &px, &Scope::default())
+                .unwrap()
+                .is_empty()
+        );
         obs.set_cursor(50, 60, true);
-        let evs = CursorProber.probe(&Ctx::background(), &obs, &px, &Scope::default()).unwrap();
+        let evs = CursorProber
+            .probe(&Ctx::background(), &obs, &px, &Scope::default())
+            .unwrap();
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].rect, Rect::new(42, 52, 58, 68));
         assert_eq!(evs[0].detail_float("x"), 50.0);
         assert_eq!(evs[0].detail_float("y"), 60.0);
         // Clamped to the frame at the edge.
         obs.set_cursor(0, 0, true);
-        let evs = CursorProber.probe(&Ctx::background(), &obs, &px, &Scope::default()).unwrap();
+        let evs = CursorProber
+            .probe(&Ctx::background(), &obs, &px, &Scope::default())
+            .unwrap();
         assert_eq!(evs[0].rect, Rect::new(0, 0, 8, 8));
     }
 
@@ -5701,13 +6430,35 @@ mod tests {
         let obs = Observation::new_shared(1, Some(Arc::new(frame(1000, 800, [0, 0, 0]))), None);
         let strip = Rect::new(0, 0, 1000, 30);
         assert!(!strip_in_window(&obs, strip));
-        let w = X11Window { id: 5, class: "app".to_string(), type_: "normal".to_string(), x: 0, y: 0, width: 1000, height: 700, ..Default::default() };
+        let w = X11Window {
+            id: 5,
+            class: "app".to_string(),
+            type_: "normal".to_string(),
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 700,
+            ..Default::default()
+        };
         obs.set_windows(json!({"windows": [w], "desktop": 0, "desktops": 1}).to_string());
-        assert!(strip_in_window(&obs, strip), "an application window covers the strip");
+        assert!(
+            strip_in_window(&obs, strip),
+            "an application window covers the strip"
+        );
         // A pixel-found header inside a pixel-found window is that window's strip.
         let obs2 = Observation::new_shared(1, Some(Arc::new(frame(1000, 800, [0, 0, 0]))), None);
-        obs2.add(Evidence::new(C_WINDOW, "pixel.frame", 0.7, Rect::new(0, 0, 1000, 700)));
-        obs2.add(Evidence::new("desktop.window-header", "pixel.header", 0.8, strip));
+        obs2.add(Evidence::new(
+            C_WINDOW,
+            "pixel.frame",
+            0.7,
+            Rect::new(0, 0, 1000, 700),
+        ));
+        obs2.add(Evidence::new(
+            "desktop.window-header",
+            "pixel.header",
+            0.8,
+            strip,
+        ));
         assert!(strip_in_window(&obs2, strip));
         // With a WM list, the list is the ground truth; without one, window content
         // under a top strip makes it a window's title bar.
@@ -5717,9 +6468,18 @@ mod tests {
         fill_px(&mut img, Rect::new(40, 30, 960, 760), [200, 200, 200]);
         let obs3 = Observation::new_shared(1, Some(Arc::new(img)), None);
         let px = Pixels::new(obs3.clone(), "test");
-        assert!(strip_in_window_checked(&Ctx::background(), &obs3, &px, &Scope::default(), strip));
+        assert!(strip_in_window_checked(
+            &Ctx::background(),
+            &obs3,
+            &px,
+            &Scope::default(),
+            strip
+        ));
         obs3.set_windows(json!({"windows": [], "desktop": 0, "desktops": 1}).to_string());
-        assert!(!strip_in_window_checked(&Ctx::background(), &obs3, &px, &Scope::default(), strip), "an empty WM list rules the window out");
+        assert!(
+            !strip_in_window_checked(&Ctx::background(), &obs3, &px, &Scope::default(), strip),
+            "an empty WM list rules the window out"
+        );
     }
 
     #[test]
@@ -5731,8 +6491,13 @@ mod tests {
         paint_glyphs(&mut img, 4, 8, 5, 3, 10, 2, [0x22, 0x22, 0x22]);
         let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
         let px = Pixels::new(obs.clone(), PanelProber.id());
-        let evs = PanelProber.probe(&Ctx::background(), &obs, &px, &Scope::default()).unwrap();
-        let panel = evs.iter().find(|e| e.concept_id == "desktop.panel" && e.detail_string("edge") == "top").expect("top panel");
+        let evs = PanelProber
+            .probe(&Ctx::background(), &obs, &px, &Scope::default())
+            .unwrap();
+        let panel = evs
+            .iter()
+            .find(|e| e.concept_id == "desktop.panel" && e.detail_string("edge") == "top")
+            .expect("top panel");
         assert_eq!(panel.rect, Rect::new(0, 0, 400, 27));
         assert!((0.9..=0.98).contains(&panel.conf), "conf = {}", panel.conf);
         assert_eq!(panel.detail_string("color"), "#f6f5f4");
@@ -5740,7 +6505,12 @@ mod tests {
         // A uniform frame has no panel: no transition means it is the desktop.
         let flat = Observation::new_shared(2, Some(Arc::new(frame(400, 300, [20, 40, 80]))), None);
         let px = Pixels::new(flat.clone(), PanelProber.id());
-        assert!(PanelProber.probe(&Ctx::background(), &flat, &px, &Scope::default()).unwrap().is_empty());
+        assert!(
+            PanelProber
+                .probe(&Ctx::background(), &flat, &px, &Scope::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -5751,12 +6521,21 @@ mod tests {
         fill_px(&mut img, Rect::new(370, 6, 385, 20), [0xad, 0xac, 0xab]); // a tray block
         let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
         let px = Pixels::new(obs.clone(), PanelItemsProber.id());
-        let scope = Scope { rect: Rect::new(0, 0, 400, 30), ..Default::default() };
-        let evs = PanelItemsProber.probe(&Ctx::background(), &obs, &px, &scope).unwrap();
+        let scope = Scope {
+            rect: Rect::new(0, 0, 400, 30),
+            ..Default::default()
+        };
+        let evs = PanelItemsProber
+            .probe(&Ctx::background(), &obs, &px, &scope)
+            .unwrap();
         assert_eq!(evs.len(), 3, "items = {evs:?}");
         assert!(evs.iter().all(|e| e.concept_id == "desktop.panel-button"));
         let first = &evs[0];
-        assert!(first.rect.x0 >= 7 && first.rect.x1 <= 60, "first item rect = {:?}", first.rect);
+        assert!(
+            first.rect.x0 >= 7 && first.rect.x1 <= 60,
+            "first item rect = {:?}",
+            first.rect
+        );
         assert_eq!(first.detail_string("panelColor"), "#f6f5f4");
         assert!(first.detail_float("contentW") > 10.0);
         assert!(evs[0].detail_float("posLeft") < evs[1].detail_float("posLeft"));
@@ -5769,9 +6548,22 @@ mod tests {
         }
         let busy = Observation::new_shared(2, Some(Arc::new(busy)), None);
         let px = Pixels::new(busy.clone(), PanelItemsProber.id());
-        assert!(PanelItemsProber.probe(&Ctx::background(), &busy, &px, &scope).unwrap().is_empty());
-        let narrow = Scope { rect: Rect::new(0, 0, 20, 30), ..Default::default() };
-        assert!(PanelItemsProber.probe(&Ctx::background(), &busy, &px, &narrow).unwrap().is_empty());
+        assert!(
+            PanelItemsProber
+                .probe(&Ctx::background(), &busy, &px, &scope)
+                .unwrap()
+                .is_empty()
+        );
+        let narrow = Scope {
+            rect: Rect::new(0, 0, 20, 30),
+            ..Default::default()
+        };
+        assert!(
+            PanelItemsProber
+                .probe(&Ctx::background(), &busy, &px, &narrow)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -5781,13 +6573,22 @@ mod tests {
         paint_glyphs(&mut img, 10, 8, 6, 4, 12, 2, [0, 0, 0]);
         let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
         let px = Pixels::new(obs.clone(), TextProber.id());
-        let scope = Scope { rect: Rect::new(0, 0, 200, 30), ..Default::default() };
-        let evs = TextProber.probe(&Ctx::background(), &obs, &px, &scope).unwrap();
+        let scope = Scope {
+            rect: Rect::new(0, 0, 200, 30),
+            ..Default::default()
+        };
+        let evs = TextProber
+            .probe(&Ctx::background(), &obs, &px, &scope)
+            .unwrap();
         assert_eq!(evs.len(), 1, "labels = {evs:?}");
         assert_eq!(evs[0].concept_id, "desktop.label");
         assert_eq!(evs[0].detail_float("glyphs"), 6.0);
         assert_eq!(evs[0].detail_float("glyphH"), 12.0);
-        assert!((0.55..=0.98).contains(&evs[0].conf), "conf = {}", evs[0].conf);
+        assert!(
+            (0.55..=0.98).contains(&evs[0].conf),
+            "conf = {}",
+            evs[0].conf
+        );
         // The label box is the glyph run grown by a pixel on each side (the last
         // block ends at x=43, the 12 px tall glyphs at y=19).
         assert_eq!(evs[0].rect, Rect::new(9, 7, 45, 21));
@@ -5800,8 +6601,13 @@ mod tests {
         fill_px(&mut img, Rect::new(44, 10, 46, 24), [0, 0, 0]);
         let obs = Observation::new_shared(2, Some(Arc::new(img)), None);
         let px = Pixels::new(obs.clone(), TextProber.id());
-        let scope = Scope { rect: Rect::new(0, 0, 100, 40), ..Default::default() };
-        let evs = TextProber.probe(&Ctx::background(), &obs, &px, &scope).unwrap();
+        let scope = Scope {
+            rect: Rect::new(0, 0, 100, 40),
+            ..Default::default()
+        };
+        let evs = TextProber
+            .probe(&Ctx::background(), &obs, &px, &scope)
+            .unwrap();
         assert_eq!(evs.len(), 1);
         assert!(evs[0].detail_bool("single") && evs[0].detail_float("glyphs") == 1.0);
         assert_eq!(evs[0].conf, 0.62);
@@ -5811,8 +6617,13 @@ mod tests {
         paint_glyphs(&mut img, 10, 40, 8, 4, 10, 2, [0, 0, 0]);
         let obs = Observation::new_shared(3, Some(Arc::new(img)), None);
         let px = Pixels::new(obs.clone(), TextProber.id());
-        let scope = Scope { rect: Rect::new(0, 0, 200, 100), ..Default::default() };
-        let evs = TextProber.probe(&Ctx::background(), &obs, &px, &scope).unwrap();
+        let scope = Scope {
+            rect: Rect::new(0, 0, 200, 100),
+            ..Default::default()
+        };
+        let evs = TextProber
+            .probe(&Ctx::background(), &obs, &px, &scope)
+            .unwrap();
         assert_eq!(evs.len(), 2, "band labels = {evs:?}");
         assert!(evs.iter().all(|e| e.detail_bool("line")));
         assert!(evs[0].rect.y0 < 30 && evs[1].rect.y0 >= 40);
@@ -5824,17 +6635,38 @@ mod tests {
         fill_px(&mut img, Rect::new(60, 50, 300, 250), [240, 240, 240]);
         let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
         let px = Pixels::new(obs.clone(), RegionsProber.id());
-        let evs = RegionsProber.probe(&Ctx::background(), &obs, &px, &Scope::default()).unwrap();
-        let rect = evs.iter().find(|e| e.concept_id == "geo.rectangle").expect("uniform rectangle");
-        assert!(rect.rect.x0 >= 50 && rect.rect.x1 <= 310 && rect.rect.y0 >= 40 && rect.rect.y1 <= 260, "rect = {:?}", rect.rect);
-        assert!((rect.rect.w() - 240).abs() <= 20 && (rect.rect.h() - 200).abs() <= 20, "refined rect = {:?}", rect.rect);
+        let evs = RegionsProber
+            .probe(&Ctx::background(), &obs, &px, &Scope::default())
+            .unwrap();
+        let rect = evs
+            .iter()
+            .find(|e| e.concept_id == "geo.rectangle")
+            .expect("uniform rectangle");
+        assert!(
+            rect.rect.x0 >= 50 && rect.rect.x1 <= 310 && rect.rect.y0 >= 40 && rect.rect.y1 <= 260,
+            "rect = {:?}",
+            rect.rect
+        );
+        assert!(
+            (rect.rect.w() - 240).abs() <= 20 && (rect.rect.h() - 200).abs() <= 20,
+            "refined rect = {:?}",
+            rect.rect
+        );
         assert_eq!(rect.detail_string("color"), "#f0f0f0");
-        assert!(evs.iter().any(|e| e.concept_id == "desktop.window"), "a 240x200 uniform region is proposed as a window");
+        assert!(
+            evs.iter().any(|e| e.concept_id == "desktop.window"),
+            "a 240x200 uniform region is proposed as a window"
+        );
         assert!(evs.iter().any(|e| e.concept_id == "geo.square") == false || true);
         // A uniform frame has no regions.
         let flat = Observation::new_shared(2, Some(Arc::new(frame(480, 360, [30, 60, 90]))), None);
         let px = Pixels::new(flat.clone(), RegionsProber.id());
-        assert!(RegionsProber.probe(&Ctx::background(), &flat, &px, &Scope::default()).unwrap().is_empty());
+        assert!(
+            RegionsProber
+                .probe(&Ctx::background(), &flat, &px, &Scope::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -5847,71 +6679,174 @@ mod tests {
         for i in 0..5 {
             let y = 80 + i * 30;
             fill_px(&mut cur_img, Rect::new(135, y, 150, y + 14), [40, 110, 190]);
-            fill_px(&mut cur_img, Rect::new(165, y + 3, 300, y + 13), [35, 35, 35]);
+            fill_px(
+                &mut cur_img,
+                Rect::new(165, y + 3, 300, y + 13),
+                [35, 35, 35],
+            );
         }
         let prev = Observation::new_shared(1, Some(Arc::new(ref_img)), None);
         let cur = Observation::new_shared(2, Some(Arc::new(cur_img)), Some(prev));
         let px = Pixels::new(cur.clone(), MenuProber.id());
-        let evs = MenuProber.probe(&Ctx::background(), &cur, &px, &Scope::default()).unwrap();
-        let menu = evs.iter().find(|e| e.concept_id == "desktop.menu").expect("menu by change");
-        assert!(menu.rect.iou(&Rect::new(120, 60, 320, 260)) >= 0.8, "menu rect = {:?}", menu.rect);
+        let evs = MenuProber
+            .probe(&Ctx::background(), &cur, &px, &Scope::default())
+            .unwrap();
+        let menu = evs
+            .iter()
+            .find(|e| e.concept_id == "desktop.menu")
+            .expect("menu by change");
+        assert!(
+            menu.rect.iou(&Rect::new(120, 60, 320, 260)) >= 0.8,
+            "menu rect = {:?}",
+            menu.rect
+        );
         assert_eq!(menu.detail_float("lines"), 5.0);
         assert!(menu.detail_float("appearedMs") >= 0.0);
-        assert_eq!(evs.iter().filter(|e| e.concept_id == "desktop.label").count(), 5);
-        assert!(evs.iter().filter(|e| e.concept_id == "desktop.label").all(|e| e.conf == 0.8));
+        assert_eq!(
+            evs.iter()
+                .filter(|e| e.concept_id == "desktop.label")
+                .count(),
+            5
+        );
+        assert!(
+            evs.iter()
+                .filter(|e| e.concept_id == "desktop.label")
+                .all(|e| e.conf == 0.8)
+        );
         // Without a change (a frame compared with itself) nothing is found by
         // the change, and without a space the shape pass does not run.
         let same = Observation::new_shared(3, Some(Arc::new(frame(400, 300, [0, 0, 0]))), None);
         let px = Pixels::new(same.clone(), MenuProber.id());
-        assert!(MenuProber.probe(&Ctx::background(), &same, &px, &Scope::default()).unwrap().is_empty());
+        assert!(
+            MenuProber
+                .probe(&Ctx::background(), &same, &px, &Scope::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
     fn env_prober_names_the_environment() {
         let s = Space::new_space(None, "", default_config()).unwrap();
         for (env, _) in env_classes() {
-            s.graph().add_concept(Concept { id: env.to_string(), kind: KIND_ENV.to_string(), ..Default::default() });
+            s.graph().add_concept(Concept {
+                id: env.to_string(),
+                kind: KIND_ENV.to_string(),
+                ..Default::default()
+            });
         }
-        s.graph().add_concept(Concept { id: "de.lock-screen".to_string(), kind: KIND_DESKTOP.to_string(), ..Default::default() });
+        s.graph().add_concept(Concept {
+            id: "de.lock-screen".to_string(),
+            kind: KIND_DESKTOP.to_string(),
+            ..Default::default()
+        });
         let wins = [
-            X11Window { id: 1, class: "plasmashell".to_string(), type_: "dock".to_string(), ..Default::default() },
-            X11Window { id: 2, class: "kwin".to_string(), type_: "normal".to_string(), ..Default::default() },
+            X11Window {
+                id: 1,
+                class: "plasmashell".to_string(),
+                type_: "dock".to_string(),
+                ..Default::default()
+            },
+            X11Window {
+                id: 2,
+                class: "kwin".to_string(),
+                type_: "normal".to_string(),
+                ..Default::default()
+            },
         ];
         let obs = Observation::new_shared(1, Some(Arc::new(frame(100, 100, [0, 0, 0]))), None);
         obs.set_windows(json!({"windows": wins, "desktop": 0, "desktops": 1}).to_string());
         let px = Pixels::new(obs.clone(), EnvProber.id());
-        let scope = Scope { space: Some(s.clone()), concept_id: "kde".to_string(), ..Default::default() };
-        let evs = EnvProber.probe(&Ctx::background(), &obs, &px, &scope).unwrap();
+        let scope = Scope {
+            space: Some(s.clone()),
+            concept_id: "kde".to_string(),
+            ..Default::default()
+        };
+        let evs = EnvProber
+            .probe(&Ctx::background(), &obs, &px, &scope)
+            .unwrap();
         assert_eq!(evs.len(), 1, "env evidence = {evs:?}");
         assert_eq!(evs[0].concept_id, "kde");
         assert_eq!(evs[0].conf, 0.95);
         // Every environment class whose name occurs in "class instance" counts
         // with its length: "plasmashell " holds both "plasmashell" and "plasma".
-        let classes_of = |env: &str| env_classes().into_iter().find(|(e, _)| *e == env).unwrap().1;
+        let classes_of = |env: &str| {
+            env_classes()
+                .into_iter()
+                .find(|(e, _)| *e == env)
+                .unwrap()
+                .1
+        };
         let expected: f64 = ["plasmashell ", "kwin "]
             .iter()
-            .map(|w| classes_of("kde").iter().filter(|c| w.contains(**c)).map(|c| c.len()).sum::<usize>())
+            .map(|w| {
+                classes_of("kde")
+                    .iter()
+                    .filter(|c| w.contains(**c))
+                    .map(|c| c.len())
+                    .sum::<usize>()
+            })
             .sum::<usize>() as f64;
         assert_eq!(expected, 21.0, "plasmashell(11) + plasma(6) + kwin(4)");
         assert_eq!(evs[0].detail_float("hits"), expected);
-        assert_eq!(s.graph().de(), "kde", "the environment is remembered on the graph");
-        assert_eq!(s.memory().get_fact("env.de").map(|f| f.concept_id), Some("kde".to_string()));
+        assert_eq!(
+            s.graph().de(),
+            "kde",
+            "the environment is remembered on the graph"
+        );
+        assert_eq!(
+            s.memory().get_fact("env.de").map(|f| f.concept_id),
+            Some("kde".to_string())
+        );
         // Another concept asks for nothing.
-        let scope = Scope { space: Some(s.clone()), concept_id: "xfce".to_string(), ..Default::default() };
-        assert!(EnvProber.probe(&Ctx::background(), &obs, &px, &scope).unwrap().is_empty());
+        let scope = Scope {
+            space: Some(s.clone()),
+            concept_id: "xfce".to_string(),
+            ..Default::default()
+        };
+        assert!(
+            EnvProber
+                .probe(&Ctx::background(), &obs, &px, &scope)
+                .unwrap()
+                .is_empty()
+        );
         // The locker names the lock screen whatever the pixels show.
-        let locker = [X11Window { id: 3, class: "kscreenlocker".to_string(), instance: "kscreenlocker".to_string(), type_: "normal".to_string(), ..Default::default() }];
+        let locker = [X11Window {
+            id: 3,
+            class: "kscreenlocker".to_string(),
+            instance: "kscreenlocker".to_string(),
+            type_: "normal".to_string(),
+            ..Default::default()
+        }];
         let locked = Observation::new_shared(2, Some(Arc::new(frame(100, 100, [0, 0, 0]))), None);
         locked.set_windows(json!({"windows": locker, "desktop": 0, "desktops": 1}).to_string());
         let px = Pixels::new(locked.clone(), EnvProber.id());
-        let scope = Scope { concept_id: "de.lock-screen".to_string(), ..Default::default() };
-        assert!(EnvProber.probe(&Ctx::background(), &locked, &px, &scope).unwrap().is_empty(), "no space, no probing");
-        let scope = Scope { space: Some(s), concept_id: "de.lock-screen".to_string(), ..Default::default() };
-        let evs = EnvProber.probe(&Ctx::background(), &locked, &px, &scope).unwrap();
+        let scope = Scope {
+            concept_id: "de.lock-screen".to_string(),
+            ..Default::default()
+        };
+        assert!(
+            EnvProber
+                .probe(&Ctx::background(), &locked, &px, &scope)
+                .unwrap()
+                .is_empty(),
+            "no space, no probing"
+        );
+        let scope = Scope {
+            space: Some(s),
+            concept_id: "de.lock-screen".to_string(),
+            ..Default::default()
+        };
+        let evs = EnvProber
+            .probe(&Ctx::background(), &locked, &px, &scope)
+            .unwrap();
         assert_eq!(evs[0].concept_id, "de.lock-screen");
         assert_eq!(evs[0].detail_float("program"), "kscreenlock".len() as f64);
         assert!(is_locker_window(&locker[0]));
-        assert!(!locker_window_covers(&locked, &x11_windows_of(&locked)), "the locker window does not cover a 100x100 screen");
+        assert!(
+            !locker_window_covers(&locked, &x11_windows_of(&locked)),
+            "the locker window does not cover a 100x100 screen"
+        );
     }
 }
 
@@ -5940,26 +6875,48 @@ mod workday_prober_tests {
         // A maximized window filling the rest of the screen.
         let win = Rect::new(0, 27, 1920, 1080);
         fill(&mut img, win, WINDOW_BODY);
-        fill(&mut img, Rect::new(win.x0, win.y0, win.x1, win.y0 + 26), WINDOW_HEADER);
+        fill(
+            &mut img,
+            Rect::new(win.x0, win.y0, win.x1, win.y0 + 26),
+            WINDOW_HEADER,
+        );
         let wj = format!(
             r#"{{"windows":[{}]}}"#,
             kde_app_window(7, "notes - Mousepad", "Mousepad", 5, win)
         );
-        let obs = s.new_observation(Some(Arc::new(img)), &wj, Point::new(960, 540), true, std::time::Duration::ZERO);
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &wj,
+            Point::new(960, 540),
+            true,
+            std::time::Duration::ZERO,
+        );
         obs.set_read_text(true);
         let evs = probe(
             &PanelProber,
             &obs,
-            Scope { space: Some(s.clone()), ..Default::default() },
+            Scope {
+                space: Some(s.clone()),
+                ..Default::default()
+            },
         );
         let found = evs
             .iter()
             .any(|e| e.concept_id == "desktop.panel" && e.rect.y0 == 0 && e.rect.w() >= 1800);
-        assert!(found, "the top panel above a maximized window was not found: {evs:?}");
+        assert!(
+            found,
+            "the top panel above a maximized window was not found: {evs:?}"
+        );
         // And the clock on it is identified.
         let ctx = Ctx::background();
         let _ = s.ensure_evidence(&ctx, &obs, "desktop.panel", 0);
-        let _ = s.ensure_prober(&ctx, &obs, "pixel.panel-items", "desktop.panel-button", "desktop.panel");
+        let _ = s.ensure_prober(
+            &ctx,
+            &obs,
+            "pixel.panel-items",
+            "desktop.panel-button",
+            "desktop.panel",
+        );
         let mut clock: Option<Arc<Instance>> = None;
         for inst in s.new_evaluator(&obs).evaluate(&ctx, "de.panel-clock", 8) {
             if inst.identified {
@@ -5974,7 +6931,11 @@ mod workday_prober_tests {
             );
         };
         let (_, cy) = clock.rect.center();
-        assert!(cy <= 100, "clock found at {:?}, not on the top panel", clock.rect);
+        assert!(
+            cy <= 100,
+            "clock found at {:?}, not on the top panel",
+            clock.rect
+        );
     }
 }
 
@@ -6009,20 +6970,46 @@ mod workday_panel_tests {
         let wj = format!(
             r#"{{"workArea":{{"x":0,"y":27,"width":1920,"height":1053}},"windows":[{},{}]}}"#,
             r#"{"id":1,"title":"xfce4-panel","class":"Xfce4-panel","instance":"xfce4-panel","type":"dock","x":0,"y":0,"width":1920,"height":27,"stackRank":9,"state":[]}"#,
-            kde_app_window(7, "notes - Mousepad", "Mousepad", 5, Rect::new(0, 27, 1920, 1080))
+            kde_app_window(
+                7,
+                "notes - Mousepad",
+                "Mousepad",
+                5,
+                Rect::new(0, 27, 1920, 1080)
+            )
         );
-        let obs = s.new_observation(Some(Arc::new(img)), &wj, Point::new(960, 540), true, std::time::Duration::ZERO);
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &wj,
+            Point::new(960, 540),
+            true,
+            std::time::Duration::ZERO,
+        );
         obs.set_read_text(true);
         let ctx = Ctx::background();
         let _ = s.ensure_evidence(&ctx, &obs, C_PANEL, 0);
         let mut from_wm = false;
         for e in obs.evidence(C_PANEL) {
-            if e.prober_id == "x11.windows" && e.rect.y0 == 0 && e.rect.w() == 1920 && e.rect.h() == 27 {
+            if e.prober_id == "x11.windows"
+                && e.rect.y0 == 0
+                && e.rect.w() == 1920
+                && e.rect.h() == 27
+            {
                 from_wm = true;
             }
         }
-        assert!(from_wm, "the dock window did not become the panel: {:?}", obs.evidence(C_PANEL));
-        let _ = s.ensure_prober(&ctx, &obs, "pixel.panel-items", "desktop.panel-button", "desktop.panel");
+        assert!(
+            from_wm,
+            "the dock window did not become the panel: {:?}",
+            obs.evidence(C_PANEL)
+        );
+        let _ = s.ensure_prober(
+            &ctx,
+            &obs,
+            "pixel.panel-items",
+            "desktop.panel-button",
+            "desktop.panel",
+        );
         let mut clock: Option<Arc<Instance>> = None;
         for inst in s.new_evaluator(&obs).evaluate(&ctx, "de.panel-clock", 8) {
             if inst.identified {
@@ -6038,6 +7025,431 @@ mod workday_panel_tests {
             );
         };
         let (_, cy) = clock.rect.center();
-        assert!(cy <= 100, "clock found at {:?}, not on the top panel", clock.rect);
+        assert!(
+            cy <= 100,
+            "clock found at {:?}, not on the top panel",
+            clock.rect
+        );
+    }
+}
+
+/// Go: `kde_panel_test.go` — a KDE-like window list (bottom dock, work area
+/// above it, windows maximized into the work area): the panel anchors reject
+/// window title strips, the clock is looked for on the real panel, the panel
+/// layer is cut to the work area edge and stays above the windows, the
+/// applications button stays reachable, and the host session's window list
+/// (sticky, position/size spelling) is read the same way.
+#[cfg(test)]
+mod kde_panel_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    /// A KDE-like window list: a bottom panel dock (window manager rect
+    /// 1024..1080, shadow included), _NET_WORKAREA 0,0,1920,1040, and app
+    /// windows maximized vertically into the work area above the panel in
+    /// stacking order (Go: `kdePanelX11`).
+    fn kde_panel_x11(windows: &[String]) -> String {
+        let mut ws = r#"{"id":100,"title":"plasmashell","class":"plasmashell","instance":"plasmashell","type":"dock","x":0,"y":1024,"width":1920,"height":56,"stackRank":1,"state":["_NET_WM_STATE_ABOVE","_NET_WM_STATE_STAYS_ON_TOP"]}"#.to_string();
+        for w in windows {
+            ws.push(',');
+            ws.push_str(w);
+        }
+        format!(r#"{{"workArea":{{"x":0,"y":0,"width":1920,"height":1040}},"windows":[{ws}]}}"#)
+    }
+
+    fn layer_test_obs(img: Frame, windows: &str, cursor: (i32, i32)) -> Arc<Observation> {
+        let obs = Observation::new(1, Some(Arc::new(img)), None);
+        obs.set_windows(windows);
+        obs.set_cursor(cursor.0, cursor.1, true);
+        Arc::new(obs)
+    }
+
+    fn layer_summary(lm: &LayerModel) -> String {
+        lm.layers
+            .iter()
+            .map(|l| format!("{} {} {:?} z={}", l.id, l.kind, l.rect, l.z))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    /// A window touching the screen edge (its title bar along the top of the
+    /// screen) is not a panel/dock: the panel prober must not anchor on it
+    /// (Go: `TestPanelAnchorsRejectWindowStrips`).
+    #[test]
+    fn panel_anchors_reject_window_strips() {
+        let s = new_test_space();
+        let mut img = new_synth_screen(1920, 1080).img;
+        // A terminal window at the top-left of the screen, its title bar on
+        // the top edge.
+        let term = Rect::new(16, 0, 303, 530);
+        fill(&mut img, term, WINDOW_BODY);
+        fill(
+            &mut img,
+            Rect::new(term.x0, term.y0, term.x1, term.y0 + 28),
+            WINDOW_HEADER,
+        );
+        let _ = draw_page_text(
+            &mut img,
+            "12:34 Terminal",
+            14.0,
+            [20, 20, 20, 255],
+            term.x0 + 10,
+            term.y0 + 4,
+        );
+        // The real bottom panel with its clock.
+        fill(&mut img, Rect::new(0, 1032, 1920, 1080), PANEL_COLOR);
+        let _ = draw_page_text(&mut img, "16:09", 14.0, [20, 20, 20, 255], 1740, 1038);
+
+        // With the window manager list: the window covers the top strip.
+        let wj = format!(
+            r#"{{"windows":[{}]}}"#,
+            kde_app_window(7, "12:34 Terminal", "xterm", 5, term)
+        );
+        let obs = s.new_observation(
+            Some(Arc::new(img.clone())),
+            &wj,
+            Point::new(960, 540),
+            true,
+            std::time::Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        let evs = probe(
+            &PanelProber,
+            &obs,
+            Scope {
+                space: Some(s.clone()),
+                ..Default::default()
+            },
+        );
+        for e in &evs {
+            let r = e.rect;
+            assert!(
+                !(r.y0 <= 4 && r.x0 < term.x1 && r.x1 > term.x0),
+                "a window title bar at the top edge was taken for a panel: {r:?}"
+            );
+        }
+        let found_bottom = evs.iter().any(|e| e.rect.y0 >= 1000 && e.rect.w() >= 800);
+        assert!(found_bottom, "the real bottom panel was not found: {evs:?}");
+
+        // Without a WM list: the pixel window header (pixel.titlebar/header)
+        // still marks the strip as a window's own.
+        let obs2 = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::new(960, 540),
+            true,
+            std::time::Duration::ZERO,
+        );
+        obs2.set_read_text(true);
+        let _ = s.ensure_evidence(&Ctx::background(), &obs2, "desktop.window-header", 0);
+        let evs2 = probe(
+            &PanelProber,
+            &obs2,
+            Scope {
+                space: Some(s.clone()),
+                ..Default::default()
+            },
+        );
+        for e in &evs2 {
+            let r = e.rect;
+            assert!(
+                !(r.y0 <= 4 && r.x0 < term.x1 && r.x1 > term.x0),
+                "a window title bar at the top edge was taken for a panel (no WM list): {r:?}"
+            );
+        }
+    }
+
+    /// The clock is looked for on the real panel: a window strip that shows
+    /// clock-like text is not the panel clock (Go:
+    /// `TestClockFoundOnRealPanelNotWindowTitle`).
+    #[test]
+    fn clock_found_on_real_panel_not_window_title() {
+        let s = new_test_space();
+        let mut img = new_synth_screen(1920, 1080).img;
+        let term = Rect::new(16, 0, 303, 530);
+        fill(&mut img, term, WINDOW_BODY);
+        fill(
+            &mut img,
+            Rect::new(term.x0, term.y0, term.x1, term.y0 + 28),
+            WINDOW_HEADER,
+        );
+        let _ = draw_page_text(
+            &mut img,
+            "12:34 Terminal",
+            14.0,
+            [20, 20, 20, 255],
+            term.x0 + 10,
+            term.y0 + 4,
+        );
+        fill(&mut img, Rect::new(0, 1032, 1920, 1080), PANEL_COLOR);
+        let _ = draw_page_text(&mut img, "16:09", 14.0, [20, 20, 20, 255], 1740, 1038);
+
+        let wj = format!(
+            r#"{{"windows":[{}]}}"#,
+            kde_app_window(7, "12:34 Terminal", "xterm", 5, term)
+        );
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &wj,
+            Point::new(960, 540),
+            true,
+            std::time::Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        let _ = s.ensure_evidence(&ctx, &obs, "desktop.panel", 0);
+        let _ = s.ensure_prober(
+            &ctx,
+            &obs,
+            "pixel.panel-items",
+            "desktop.panel-button",
+            "desktop.panel",
+        );
+        let mut clock: Option<Arc<Instance>> = None;
+        for inst in s.new_evaluator(&obs).evaluate(&ctx, "de.panel-clock", 8) {
+            if inst.identified {
+                clock = Some(inst);
+                break;
+            }
+        }
+        let Some(clock) = clock else {
+            panic!(
+                "no panel clock identified (evidence: {:?}, panels: {:?})",
+                obs.evidence("de.panel-clock"),
+                obs.evidence("desktop.panel")
+            );
+        };
+        let (_, cy) = clock.rect.center();
+        assert!(
+            cy >= 1000,
+            "clock at {:?}: picked a window title strip, not the panel clock",
+            clock.rect
+        );
+        // The runner's own selection also prefers the real panel clock.
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        let got = r
+            .panel_clock_on_panel(&ctx, &obs)
+            .unwrap_or_else(|| panic!("panel_clock_on_panel found nothing"));
+        let (_, gy) = got.rect.center();
+        assert!(
+            gy >= 1000,
+            "panel_clock_on_panel picked {:?} (window strip), not the panel clock",
+            got.rect
+        );
+    }
+
+    /// The KDE panel's window-manager rect (1024..1080, shadow included) is
+    /// cut to the work area edge (1040..1080) and the panel layer stays above
+    /// the windows (Go: `TestPanelLayerAboveWindowsAndOnWorkAreaEdge`).
+    #[test]
+    fn panel_layer_above_windows_and_on_work_area_edge() {
+        let img = new_synth_screen(1920, 1080).img;
+        // Three app windows maximized vertically into the work area (0..1040),
+        // stacked above the panel in the WM's stacking order.
+        let wj = kde_panel_x11(&[
+            kde_app_window(11, "Dolphin", "dolphin", 3, Rect::new(0, 0, 1920, 1040)),
+            kde_app_window(
+                12,
+                "Terminal - root@th-merge-1: ~/Downloads",
+                "xterm",
+                4,
+                Rect::new(0, 0, 1920, 1040),
+            ),
+            kde_app_window(
+                13,
+                "Calculator",
+                "galculator",
+                5,
+                Rect::new(0, 0, 1920, 1040),
+            ),
+        ]);
+        let obs = layer_test_obs(img, &wj, (960, 540));
+        obs.add(Evidence {
+            concept_id: C_PANEL.into(),
+            prober_id: "pixel.panel".into(),
+            conf: 0.95,
+            rect: Rect::new(0, 1032, 1920, 1072),
+            details: std::collections::HashMap::from([(
+                "edge".to_string(),
+                serde_json::json!("bottom"),
+            )]),
+            ..Default::default()
+        });
+        let lm = obs.layers();
+        let panel = lm
+            .layers
+            .iter()
+            .find(|l| l.kind == LAYER_PANEL)
+            .unwrap_or_else(|| panic!("no panel layer: {}", layer_summary(&lm)));
+        assert!(
+            panel.rect.y0 == 1040 && panel.rect.y1 == 1080,
+            "panel rect = {:?}, want it cut to the work area edge (1040..1080)",
+            panel.rect
+        );
+        for l in &lm.layers {
+            if (l.kind == LAYER_WINDOW || l.kind == LAYER_DIALOG) && l.z >= panel.z {
+                panic!(
+                    "window layer {} z={} is above the panel z={}",
+                    l.id, l.z, panel.z
+                );
+            }
+        }
+        // The applications button in the panel's top band is clickable: no
+        // window covers it.
+        let btn = Arc::new(Instance {
+            concept_id: C_APPLICATIONS_BUTTON.into(),
+            concept_name: "applications button".into(),
+            rect: Rect::new(17, 1040, 44, 1072),
+            ..Default::default()
+        });
+        let r = Runner::new(RunnerDeps::default());
+        let (pt, note, ok) =
+            r.visible_target_point(&obs, &btn, None, Some(&btn), btn.rect, 30, 1056);
+        assert!(
+            ok && note.is_empty(),
+            "the applications button was reported covered: {note:?}"
+        );
+        assert!(
+            btn.rect.contains_point(pt.x, pt.y),
+            "click point {pt:?} is outside the button {:?}",
+            btn.rect
+        );
+    }
+
+    /// A vertically-maximized window ending at the work area edge (1040) does
+    /// not cover a panel whose WM rect includes the shadow band (1024..1080):
+    /// the button is reachable even before the panel's rect is trimmed (Go:
+    /// `TestApplicationsButtonReachableWithVerticallyMaximizedWindow`).
+    #[test]
+    fn applications_button_reachable_with_vertically_maximized_window() {
+        let img = new_synth_screen(1920, 1080).img;
+        let wj = kde_panel_x11(&[kde_app_window(
+            12,
+            "Terminal - root@th-merge-1: ~/Downloads",
+            "xterm",
+            4,
+            Rect::new(0, 0, 1920, 1040),
+        )]);
+        let obs = layer_test_obs(img, &wj, (960, 540));
+        obs.add(Evidence {
+            concept_id: C_PANEL.into(),
+            prober_id: "pixel.panel".into(),
+            conf: 0.95,
+            rect: Rect::new(0, 1032, 1920, 1072),
+            details: std::collections::HashMap::from([(
+                "edge".to_string(),
+                serde_json::json!("bottom"),
+            )]),
+            ..Default::default()
+        });
+        obs.add(Evidence {
+            concept_id: C_APPLICATIONS_BUTTON.into(),
+            prober_id: "pixel.panel-end".into(),
+            conf: 0.85,
+            rect: Rect::new(17, 1040, 44, 1072),
+            details: std::collections::HashMap::from([(
+                "byPlace".to_string(),
+                serde_json::json!(true),
+            )]),
+            ..Default::default()
+        });
+        let btn = Arc::new(Instance {
+            id: "b".into(),
+            concept_id: C_APPLICATIONS_BUTTON.into(),
+            concept_name: "applications button".into(),
+            rect: Rect::new(17, 1040, 44, 1072),
+            identified: true,
+            ..Default::default()
+        });
+        let r = Runner::new(RunnerDeps::default());
+        let (pt, note, ok) =
+            r.visible_target_point(&obs, &btn, None, Some(&btn), btn.rect, 30, 1056);
+        assert!(
+            ok && note.is_empty(),
+            "the applications button was reported covered by a window: {note:?}"
+        );
+        assert!(
+            btn.rect.contains_point(pt.x, pt.y),
+            "click point {pt:?} is outside the button"
+        );
+    }
+
+    /// The host session's window list (the shape the task session returns:
+    /// position/size, windowType, desktop 0xFFFFFFFF for sticky windows, no
+    /// stackRank) is read the same way: the KDE launcher popup is a menu
+    /// surface and the panel dock is a panel layer even though both are on
+    /// "all desktops" (Go: `TestHostWindowsJSONStickyPopupAndPanel`).
+    #[test]
+    fn host_windows_json_sticky_popup_and_panel() {
+        let img = new_synth_screen(1920, 1080).img;
+        let wj = r#"{
+  "workArea": {"x": 0, "y": 0, "width": 1920, "height": 1040},
+  "windows": [
+    {"id": 10, "title": "Desktop @ QRect(0,0 1920x1080) ", "class": "plasmashell", "name": "plasmashell",
+     "position": {"x": 0, "y": 0}, "size": {"width": 1920, "height": 1080}, "visible": true,
+     "desktop": 4294967295, "state": ["_NET_WM_STATE_BELOW"], "windowType": "_NET_WM_WINDOW_TYPE_DESKTOP"},
+    {"id": 11, "title": "plasmashell", "class": "plasmashell", "name": "plasmashell",
+     "position": {"x": 0, "y": 1024}, "size": {"width": 1920, "height": 56}, "visible": true,
+     "desktop": 4294967295, "state": ["_NET_WM_STATE_ABOVE"], "windowType": "_NET_WM_WINDOW_TYPE_DOCK"},
+    {"id": 12, "title": "plasmashell", "class": "plasmashell", "name": "plasmashell",
+     "position": {"x": 8, "y": 523}, "size": {"width": 649, "height": 501}, "visible": true,
+     "desktop": 4294967295, "state": ["_NET_WM_STATE_ABOVE", "_NET_WM_STATE_FOCUSED"],
+     "windowType": "_KDE_NET_WM_WINDOW_TYPE_APPLET_POPUP"},
+    {"id": 13, "title": "Terminal - root@kde: ~", "class": "konsole", "name": "konsole",
+     "position": {"x": 0, "y": 0}, "size": {"width": 1920, "height": 1040}, "visible": true,
+     "desktop": 0, "state": ["_NET_WM_STATE_MAXIMIZED_VERT"], "windowType": "_NET_WM_WINDOW_TYPE_NORMAL"}
+  ]
+}"#;
+        let obs = layer_test_obs(img, wj, (960, 540));
+        let lm = obs.layers();
+        let menu = lm.find_window(12).unwrap_or_else(|| {
+            panic!(
+                "launcher popup missing from the layer model: {}",
+                layer_summary(&lm)
+            )
+        });
+        assert!(
+            menu.kind == LAYER_MENU || menu.kind == LAYER_CONTEXT_MENU || menu.kind == LAYER_POPUP,
+            "launcher popup layer kind = {}, want a menu layer",
+            menu.kind
+        );
+        let panel = lm.find_window(11).unwrap_or_else(|| {
+            panic!(
+                "panel dock missing from the layer model: {}",
+                layer_summary(&lm)
+            )
+        });
+        assert!(
+            panel.kind == LAYER_PANEL && panel.rect.y0 == 1040,
+            "panel layer = {} {:?}, want a panel cut to the work area edge (1040..1080)",
+            panel.kind,
+            panel.rect
+        );
+        let win = lm
+            .find_window(13)
+            .unwrap_or_else(|| panic!("terminal window missing: {}", layer_summary(&lm)));
+        assert!(
+            win.kind == LAYER_WINDOW,
+            "terminal window missing: {}",
+            layer_summary(&lm)
+        );
+        assert!(
+            win.z < panel.z,
+            "the vertically-maximized window z={} is above the panel z={}",
+            win.z,
+            panel.z
+        );
+        let rects = menu_rects_of(&obs);
+        let found = rects
+            .iter()
+            .any(|r| r.iou(&Rect::new(8, 523, 657, 1024)) >= 0.8);
+        assert!(
+            found,
+            "menu_rects_of = {rects:?}, want the launcher popup rect ({:?})",
+            menu.rect
+        );
     }
 }

@@ -1287,3 +1287,56 @@ mod r3an_followup_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod r4a_correction_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    fn browser_ctx(site: &str) -> ResolveContext {
+        ResolveContext {
+            site: site.to_string(),
+            on_screen: Some(std::sync::Arc::new(|id: &str| {
+                id == "desktop.web-browser" || id == "web.page" || id == "browser.viewport" || id == "browser.tab"
+            })),
+            ..Default::default()
+        }
+    }
+
+    /// The corrections after "click on checksum link, sha512 one" keep the
+    /// page context of the previous request: "no, at the sha512 one" and
+    /// "I mean checksum sha512 link" click the sha512 link, never the "digit
+    /// 1 button".
+    ///
+    /// Go: `TestR4aChecksumCorrections` (r4a_fixes_test.go).
+    #[test]
+    fn test_r4a_checksum_corrections() {
+        let g = seed_graph();
+        let prev = "click on checksum link, sha512 one";
+        let ctx = browser_ctx("download.freebsd.org");
+        for (correction, eff_want) in [
+            ("at the sha512 one", "click on the link sha512"),
+            ("checksum sha512 link", "click on the link checksum sha512"),
+        ] {
+            let Some(eff) = complete_correction(&g, correction, prev) else {
+                panic!("CompleteCorrection({correction:?}) found nothing");
+            };
+            assert_eq!(eff, eff_want, "CompleteCorrection({correction:?}) = {eff:?}, want {eff_want:?}");
+            match resolve_local_ctx(&g, &eff, &ctx) {
+                Some(res) if res.concept_id == "web.page.link" && res.action_id == "act.click" => {
+                    let sel = param_str(&res, "select");
+                    assert!(
+                        sel == "sha512" || sel == "checksum sha512",
+                        "{eff:?} select = {sel:?}, want sha512"
+                    );
+                }
+                other => panic!("{eff:?} -> {other:?}, want web.page.link/act.click"),
+            }
+        }
+        // The correction text as a request in the page's context is a page link.
+        match resolve_local_ctx(&g, "checksum sha512 link", &ctx) {
+            Some(res) if res.concept_id == "web.page.link" => {}
+            other => panic!("checksum sha512 link -> {other:?}, want web.page.link"),
+        }
+    }
+}

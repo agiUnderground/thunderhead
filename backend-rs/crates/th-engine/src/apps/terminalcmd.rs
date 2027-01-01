@@ -2335,3 +2335,30 @@ mod tests_end_to_end {
         );
     }
 }
+
+#[cfg(test)]
+mod r5f_terminalcmd_tests {
+    use super::*;
+
+    /// Go `TestFindAndReplaceIsNotTheFindProgram` (r5f_workday3_test.go):
+    /// "find and replace draft with final" is the text editor's own Find and
+    /// Replace, not the `find` program.
+    #[test]
+    fn find_and_replace_is_not_the_find_program() {
+        for text in [
+            "find and replace draft with final",
+            "search and replace draft with final",
+            "replace all occurrences of draft with final",
+            "find & replace draft with final",
+        ] {
+            assert_eq!(
+                verb_command_line(text),
+                "",
+                "verbCommandLine({text:?}), want \"\" (the text editor's Find and Replace)"
+            );
+        }
+        // A real command line still is one.
+        assert_ne!(verb_command_line("find . -name '*.txt'"), "", "verbCommandLine(find . -name '*.txt')");
+        assert_ne!(verb_command_line("grep ERROR /root/app.log"), "", "verbCommandLine(grep …)");
+    }
+}

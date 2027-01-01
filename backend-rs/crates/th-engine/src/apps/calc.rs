@@ -3425,3 +3425,86 @@ mod calc_work_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod r3ah_calc_tests {
+    use super::*;
+
+    /// Go `TestCalcExprBareNumberPercentAndNegative` (r3ah_fixes_test.go).
+    #[test]
+    fn calc_expr_bare_number_percent_and_negative() {
+        let yes: &[(&str, f64)] = &[
+            ("calculate 100", 100.0),
+            ("compute 42", 42.0),
+            ("what is 7", 7.0),
+            ("calc 3.5", 3.5),
+            ("calculate 15 percent of 200", 30.0),
+            ("what is 15% of 200", 30.0),
+            ("how much is 10 percent of 50", 5.0),
+            ("calculate 25 percent", 0.25),
+            ("200 plus 15 percent", 230.0),
+            ("200 - 15%", 170.0),
+            ("calculate -5 + 3", -2.0),
+            ("what is -5 + 3", -2.0),
+            ("calculate 3 * -2", -6.0),
+            ("compute 5 - -3", 8.0),
+            ("calculate 2 + 2", 4.0),
+            ("press 12 plus 34 on the calculator", 46.0),
+            ("how much is 12 / 3", 4.0),
+        ];
+        for (input, want) in yes {
+            let Some(expr) = calc_expr(input) else {
+                panic!("calcExpr({input:?}) = None; want a calculation");
+            };
+            match calc_value(&expr) {
+                Some(got) if almost_equal(got, *want) => {}
+                other => panic!("calcExpr({input:?}) = {expr:?} → {other:?}; want {want}"),
+            }
+        }
+        for input in [
+            "press 77832 on the calculator",
+            "type 100 on the calc",
+            "enter 42 on the calculator",
+            "open 3 calculators",
+            "how much does the calculator cost",
+            "calculate 5 +",
+            "press escape",
+            "open the calculator",
+            "calculate the area of 5 x 5",
+        ] {
+            if let Some(got) = calc_expr(input) {
+                panic!("calcExpr({input:?}) = {got:?}; want None");
+            }
+        }
+        // A number pressed after a key lead is still pressed, not calculated.
+        assert_eq!(
+            calc_press_sequence("type 100 on the calc").as_deref(),
+            Some("100"),
+            "calcPressSequence(\"type 100 on the calc\")"
+        );
+    }
+
+    /// Go `TestCalcValueUnaryMinus` (r3ah_fixes_test.go).
+    #[test]
+    fn calc_value_unary_minus() {
+        let cases: &[(&str, f64)] = &[
+            ("-5+3", -2.0),
+            ("3*-2", -6.0),
+            ("5--3", 8.0),
+            ("-2.5*4", -10.0),
+            ("+7-2", 5.0),
+            ("-0.5", -0.5),
+        ];
+        for (expr, want) in cases {
+            match calc_value(expr) {
+                Some(got) if almost_equal(got, *want) => {}
+                other => panic!("calcValue({expr:?}) = {other:?}; want {want}"),
+            }
+        }
+        for expr in ["-", "5+", "3--", "*2"] {
+            if let Some(got) = calc_value(expr) {
+                panic!("calcValue({expr:?}) = {got}; want None");
+            }
+        }
+    }
+}

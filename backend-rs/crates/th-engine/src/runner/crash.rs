@@ -15,7 +15,11 @@ use chrono::Utc;
 impl Runner {
     /// Returns the crashed-tab instance identified on the frame and the restore
     /// button of the crash page, when they are there (Go's `crashPageOn`).
-    pub fn crash_page_on(&mut self, ctx: &Ctx, obs: &Arc<Observation>) -> (Option<Arc<Instance>>, Option<Arc<Instance>>) {
+    pub fn crash_page_on(
+        &mut self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+    ) -> (Option<Arc<Instance>>, Option<Arc<Instance>>) {
         let ev = self.s.new_evaluator(obs);
         let mut page: Option<Arc<Instance>> = None;
         for inst in ev.evaluate(ctx, "browser.crash-page", 4) {
@@ -71,7 +75,9 @@ impl Runner {
         // its Restore button. The page text says whether this is one.
         if !obs.force_letter_page() {
             let _ = self.s.ensure_evidence(ctx, &obs, "web.page", 0);
-            let _ = self.s.ensure_prober(ctx, &obs, "pixel.page-text", "web.page.button", "web.page");
+            let _ =
+                self.s
+                    .ensure_prober(ctx, &obs, "pixel.page-text", "web.page.button", "web.page");
             if page_text_is_crash(&obs) {
                 obs.set_force_letter_page(true);
             }
@@ -101,9 +107,19 @@ impl Runner {
         );
         if let Some(btn) = &btn {
             let (cx, cy) = btn.rect.center();
-            self.event("act", "browser.crash-reload-button", "pixel.letters", &format!("click Restore This Tab at ({cx},{cy})"));
+            self.event(
+                "act",
+                "browser.crash-reload-button",
+                "pixel.letters",
+                &format!("click Restore This Tab at ({cx},{cy})"),
+            );
             if let Err(e) = act.click(ctx, cx, cy) {
-                self.event("recover", "browser.crash-page", "", &format!("clicking Restore This Tab failed: {e}"));
+                self.event(
+                    "recover",
+                    "browser.crash-page",
+                    "",
+                    &format!("clicking Restore This Tab failed: {e}"),
+                );
                 return false;
             }
         } else {
@@ -118,7 +134,11 @@ impl Runner {
             );
             match self.crash_refresh_key() {
                 Some((key, mods)) => {
-                    let m = if mods.is_empty() { None } else { Some(mods.as_slice()) };
+                    let m = if mods.is_empty() {
+                        None
+                    } else {
+                        Some(mods.as_slice())
+                    };
                     let _ = act.tap_key(ctx, &key, m);
                 }
                 None => return false,
@@ -136,7 +156,12 @@ impl Runner {
                 break;
             };
             if box_changed(&after, &obs, box_) {
-                self.event("recover", "browser.crash-page", "", "the crashed tab is restored: the crash page is gone and the page is back");
+                self.event(
+                    "recover",
+                    "browser.crash-page",
+                    "",
+                    "the crashed tab is restored: the crash page is gone and the page is back",
+                );
                 self.s.memory().record_event(
                     "goal-met",
                     "browser.crash-page",
@@ -149,7 +174,12 @@ impl Runner {
         }
         if let Some(after) = self.observe(ctx, true) {
             if self.crash_page_on(ctx, &after).0.is_none() {
-                self.event("recover", "browser.crash-page", "", "the crash page is gone");
+                self.event(
+                    "recover",
+                    "browser.crash-page",
+                    "",
+                    "the crash page is gone",
+                );
                 self.s.memory().record_event(
                     "goal-met",
                     "browser.crash-page",
@@ -160,7 +190,12 @@ impl Runner {
                 return true;
             }
         }
-        self.event("recover", "browser.crash-page", "", "the crash page is still on screen after clicking Restore This Tab");
+        self.event(
+            "recover",
+            "browser.crash-page",
+            "",
+            "the crash page is still on screen after clicking Restore This Tab",
+        );
         self.s.memory().record_event(
             "goal-missed",
             "browser.crash-page",
@@ -198,7 +233,12 @@ impl Space {
     /// that lies in a button (a desktop.button) — else the one that reads like
     /// a button's caption (a few words), never a whole sentence (Go's
     /// `crashRestoreButton`).
-    pub fn crash_restore_button(&self, ctx: &Ctx, ev: &Evaluator<'_>, obs: &Arc<Observation>) -> Option<Arc<Instance>> {
+    pub fn crash_restore_button(
+        &self,
+        ctx: &Ctx,
+        ev: &Evaluator<'_>,
+        obs: &Arc<Observation>,
+    ) -> Option<Arc<Instance>> {
         let mut cands: Vec<Arc<Instance>> = Vec::new();
         for inst in ev.evaluate(ctx, "browser.crash-reload-button", 8) {
             if inst.identified && !inst.rect.is_empty() {
@@ -232,7 +272,9 @@ impl Space {
         }
         let buttons = obs.evidence("desktop.button");
         let in_button = |inst: &Instance| -> bool {
-            buttons.iter().any(|b| b.rect.contains_rect(&inst.rect) || b.rect.iou(&inst.rect) >= 0.25)
+            buttons
+                .iter()
+                .any(|b| b.rect.contains_rect(&inst.rect) || b.rect.iou(&inst.rect) >= 0.25)
         };
         let words = |inst: &Instance| -> usize {
             match &inst.anchor {
@@ -259,7 +301,10 @@ impl Space {
             }
             let better = match &best {
                 None => true,
-                Some(b) => inst.rect.area() < b.rect.area() || (inst.rect.area() == b.rect.area() && inst.posterior > b.posterior),
+                Some(b) => {
+                    inst.rect.area() < b.rect.area()
+                        || (inst.rect.area() == b.rect.area() && inst.posterior > b.posterior)
+                }
             };
             if better {
                 best = Some(inst.clone());
@@ -289,4 +334,211 @@ pub fn page_text_is_crash(obs: &Observation) -> bool {
         }
     }
     false
+}
+
+/// Go: crash_test.go — crash knowledge, the crash page and its restore button.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// `crashPageScreen` paints the Firefox tab crash page inside a window on
+    /// a desktop and returns the frame and the box of the Restore This Tab
+    /// label.
+    fn crash_page_screen() -> Option<(Frame, Rect)> {
+        let raw = crash_page_test_font()?;
+        let mut img = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_window(Rect::new(100, 100, 1100, 800))
+            .img;
+        draw_test_line(&mut img, &raw, 28, "Gah. Your tab just crashed.", 160, 300);
+        draw_test_line(&mut img, &raw, 18, "We can help!", 160, 380);
+        draw_test_line(
+            &mut img,
+            &raw,
+            18,
+            "Choose Restore This Tab to reload the page.",
+            160,
+            430,
+        );
+        draw_test_line(&mut img, &raw, 20, "Close Tab", 160, 520);
+        let restore = draw_test_line(&mut img, &raw, 20, "Restore This Tab", 360, 520);
+        Some((img, restore))
+    }
+
+    /// `crashedPageLoaded` returns the same screen with the crash page replaced
+    /// by a loaded page.
+    fn crashed_page_loaded() -> Option<Frame> {
+        let (mut img, _) = crash_page_screen()?;
+        fill(
+            &mut img,
+            Rect::new(140, 280, 900, 560),
+            [0x20, 0x80, 0xc0, 255],
+        );
+        Some(img)
+    }
+
+    /// The concept space knows that programs — browsers in particular — can
+    /// crash, and expects the crash dialog/window a crash shows
+    /// (Go: TestCrashKnowledgeConcepts).
+    #[test]
+    fn crash_knowledge_concepts() {
+        let g = seed_graph();
+        for id in [
+            "state.crashed",
+            "crash-dialog",
+            "crash-dialog-message",
+            "crash-report-button",
+            "crash-restart-button",
+            "browser.tab-crashed",
+            "browser.crash-page",
+            "browser.crash-message",
+            "browser.crash-reload-button",
+            "browser.crash-close-button",
+        ] {
+            assert!(g.get(id).is_some(), "concept {id:?} missing");
+        }
+        let has = |from: &str, rel: &str, to: &str| g.out(from, rel).iter().any(|e| e.to == to);
+        for (from, rel, to) in [
+            ("state.crashed", REL_IS_A, "state"),
+            ("program", REL_HAS_STATE, "state.crashed"),
+            ("program", REL_EXPECT, "crash-dialog"),
+            ("desktop.web-browser", REL_HAS_STATE, "state.crashed"),
+            ("desktop.web-browser", REL_EXPECT, "crash-dialog"),
+            ("desktop.web-browser", REL_EXPECT, "browser.crash-page"),
+            ("app.firefox", REL_EXPECT, "crash-dialog"),
+            ("crash-dialog", REL_IS_A, "desktop.dialog"),
+            ("crash-dialog", REL_IS_A, "desktop.window"),
+            ("crash-dialog", REL_HAS_PART, "crash-dialog-message"),
+            ("crash-dialog", REL_HAS_PART, "crash-report-button"),
+            ("crash-dialog", REL_HAS_PART, "crash-restart-button"),
+            ("crash-dialog", REL_HAS_STATE, "state.crashed"),
+            ("crash-dialog-message", REL_IS_A, C_LABEL),
+            ("crash-report-button", REL_IS_A, "desktop.button"),
+            ("crash-report-button", REL_AFFORDS, "act.click"),
+            ("crash-restart-button", REL_IS_A, "desktop.button"),
+            ("crash-restart-button", REL_AFFORDS, "act.click"),
+        ] {
+            assert!(has(from, rel, to), "missing edge {from} -{rel}-> {to}");
+        }
+        // The crashed-tab state is one part of the tab, not a duplicate edge.
+        let n = g
+            .out("browser.tab", REL_HAS_STATE)
+            .iter()
+            .filter(|e| e.to == "browser.tab-crashed")
+            .count();
+        assert_eq!(
+            n, 1,
+            "browser.tab has {n} has-state edges to browser.tab-crashed, want 1"
+        );
+    }
+
+    /// The crash page and its Restore This Tab button are recognized from the
+    /// pixels of the words on them (Go: TestCrashPageRecognizedFromPixels).
+    #[test]
+    fn crash_page_recognized_from_pixels() {
+        let Some((img, restore_box)) = crash_page_screen() else {
+            return;
+        };
+        let s = new_test_space();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        if let Err(e) = s.ensure_prober(
+            &ctx,
+            &obs,
+            "pixel.letters",
+            "desktop.label",
+            "desktop.label",
+        ) {
+            panic!("ensureProber: {e}");
+        }
+        let ev = s.new_evaluator(&obs);
+        let page = ev
+            .evaluate(&ctx, "browser.crash-page", 4)
+            .into_iter()
+            .find(|i| i.identified)
+            .expect("the crash page was not recognized from its words");
+        let c = s
+            .graph()
+            .get("browser.crash-page")
+            .expect("browser.crash-page");
+        assert!(
+            c.salient,
+            "the crash page must be looked for on every full look"
+        );
+        let btn = s
+            .crash_restore_button(&ctx, &ev, &obs)
+            .expect("the Restore This Tab button was not recognized");
+        assert!(
+            btn.rect.iou(&restore_box) >= 0.4,
+            "restore button at {:?}, want the Restore This Tab label at {restore_box:?}",
+            btn.rect
+        );
+        assert!(
+            page.rect.iou(&btn.rect) <= 0.2,
+            "the button must be its own thing, not the page: page {:?} button {:?}",
+            page.rect,
+            btn.rect
+        );
+    }
+
+    /// A crashed tab is restored the way a person would: the Restore This Tab
+    /// button is clicked and the page loads
+    /// (Go: TestRecoverCrashedTabClicksRestore).
+    #[test]
+    fn recover_crashed_tab_clicks_restore() {
+        let (Some((crash_img, restore_box)), Some(page_img)) =
+            (crash_page_screen(), crashed_page_loaded())
+        else {
+            return;
+        };
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(crash_img), Arc::new(page_img)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "crash-1".into(),
+            request: "restore the tab".into(),
+            reporter: Some(rep),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(2),
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        });
+        assert!(
+            r.recover_crashed_tab(&Ctx::background(), None),
+            "the crashed tab was not restored"
+        );
+        let clicks = act.clicks();
+        assert_eq!(
+            clicks.len(),
+            1,
+            "clicks = {clicks:?}, want one click on Restore This Tab"
+        );
+        let (cx, cy) = restore_box.center();
+        assert!(
+            (cx - clicks[0].0).abs() <= restore_box.w() / 2
+                && (cy - clicks[0].1).abs() <= restore_box.h() / 2,
+            "clicked {:?}, not the Restore This Tab label at {restore_box:?}",
+            clicks[0]
+        );
+    }
 }

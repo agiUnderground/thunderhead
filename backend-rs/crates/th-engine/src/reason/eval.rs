@@ -7,11 +7,12 @@
 
 use crate::*;
 
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 // Chain item statuses.
 pub const STATUS_ASSUMED: &str = "assumed";
@@ -127,14 +128,18 @@ impl Default for Instance {
 /// Evaluator runs the requirement chain of concepts against one observation.
 pub struct Evaluator<'a> {
     s: &'a Space,
-    obs: &'a Observation,
+    obs: &'a Arc<Observation>,
     seq: AtomicI32,
 }
 
 impl Space {
     /// Creates an evaluator for an observation.
-    pub fn new_evaluator<'a>(&'a self, obs: &'a Observation) -> Evaluator<'a> {
-        Evaluator { s: self, obs, seq: AtomicI32::new(0) }
+    pub fn new_evaluator<'a>(&'a self, obs: &'a Arc<Observation>) -> Evaluator<'a> {
+        Evaluator {
+            s: self,
+            obs,
+            seq: AtomicI32::new(0),
+        }
     }
 }
 
@@ -155,17 +160,32 @@ impl<'a> Evaluator<'a> {
     /// pass as any program (a browser window as Thunar). A program is proposed
     /// by its own evidence: its window's class/title, its label or its taught
     /// pattern.
-    pub fn evaluate_direct(&self, ctx: &Ctx, concept_id: &str, max_anchors: i32) -> Vec<Arc<Instance>> {
+    pub fn evaluate_direct(
+        &self,
+        ctx: &Ctx,
+        concept_id: &str,
+        max_anchors: i32,
+    ) -> Vec<Arc<Instance>> {
         self.evaluate_impl(ctx, concept_id, max_anchors, true)
     }
 
-    fn evaluate_impl(&self, ctx: &Ctx, concept_id: &str, max_anchors: i32, direct_only: bool) -> Vec<Arc<Instance>> {
+    fn evaluate_impl(
+        &self,
+        ctx: &Ctx,
+        concept_id: &str,
+        max_anchors: i32,
+        direct_only: bool,
+    ) -> Vec<Arc<Instance>> {
         let g = self.s.graph();
         let c = match g.get(concept_id) {
             Some(c) => c,
             None => return Vec::new(),
         };
-        let max_anchors = if max_anchors <= 0 { self.s.config().max_anchors } else { max_anchors };
+        let max_anchors = if max_anchors <= 0 {
+            self.s.config().max_anchors
+        } else {
+            max_anchors
+        };
         let mut anchors: Vec<Arc<Evidence>> = Vec::new();
         // Evidence offered for the concept itself (a label naming it, a header
         // button prober saying "this is the maximize button") is what it is;
@@ -197,7 +217,9 @@ impl<'a> Evaluator<'a> {
         // "icon" at the size of a letter (each glyph of a menu bar is a
         // compact cluster) would otherwise crowd the real icons out of the
         // candidates and be dragged in their place.
-        if g.is_a(concept_id, "desktop.icon") || g.has_part_to(concept_id, "desktop.icon") && concept_id == "desktop.icon" {
+        if g.is_a(concept_id, "desktop.icon")
+            || g.has_part_to(concept_id, "desktop.icon") && concept_id == "desktop.icon"
+        {
             anchors.retain(|a| a.rect.w() >= 24 && a.rect.h() >= 24);
         }
         let mut anchors = top_evidence(&anchors, max_anchors.max(0) as usize, 0.2);
@@ -299,7 +321,8 @@ impl<'a> Evaluator<'a> {
                 if !e.optional {
                     rejected = true;
                     inst.rejected = true;
-                    inst.reject_reason = format!("hard requirement not confirmed: {}", item.concept_name);
+                    inst.reject_reason =
+                        format!("hard requirement not confirmed: {}", item.concept_name);
                 }
             }
             if item.status != STATUS_ASSUMED {
@@ -336,11 +359,12 @@ impl<'a> Evaluator<'a> {
         let g = s.graph();
         let mut sources: Vec<String> = Vec::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut add_source = |id: &str, sources: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
-            if !id.is_empty() && seen.insert(id.to_string()) {
-                sources.push(id.to_string());
-            }
-        };
+        let mut add_source =
+            |id: &str, sources: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
+                if !id.is_empty() && seen.insert(id.to_string()) {
+                    sources.push(id.to_string());
+                }
+            };
         if let Some(anchor) = &inst.anchor {
             add_source(&anchor.prober_id, &mut sources, &mut seen);
         }
@@ -460,7 +484,10 @@ impl<'a> Evaluator<'a> {
                 None => {
                     // A reference that cannot be observed (a workspace, the
                     // whole display) neither confirms nor refutes the instance.
-                    if !of.is_empty() && g.anchor_concepts(&of).is_empty() && self.obs.evidence(&of).is_empty() {
+                    if !of.is_empty()
+                        && g.anchor_concepts(&of).is_empty()
+                        && self.obs.evidence(&of).is_empty()
+                    {
                         return (0.5, Vec::new(), "structural".into());
                     }
                     return (0.02, Vec::new(), format!("no reference instance of {}", of));
@@ -514,9 +541,11 @@ impl<'a> Evaluator<'a> {
                 cands.extend(self.obs.evidence(sub));
             }
         }
-        let where_map = e.meta_where();
+        let where_map: Option<std::collections::HashMap<String, Value>> = e
+            .meta_where()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
         for cand in cands {
-            let matches = match where_map {
+            let matches = match &where_map {
                 Some(m) => cand.matches(m),
                 None => true,
             };
@@ -552,7 +581,8 @@ impl<'a> Evaluator<'a> {
         let mut best_score = 0.0f64;
         let obs_area = (self.obs.w as f64) * (self.obs.h as f64);
         for cand in self.obs.evidence(concept_id) {
-            let mut score = cand.rect.intersection(&inst.rect).area() as f64 / inst.rect.area().max(1) as f64;
+            let mut score =
+                cand.rect.intersection(&inst.rect).area() as f64 / inst.rect.area().max(1) as f64;
             if score >= 1.0 {
                 // Fully inside several (a strip within the panel): the largest
                 // is the reference — a clock is not at the left end of a strip
@@ -562,8 +592,10 @@ impl<'a> Evaluator<'a> {
             if score == 0.0 {
                 // Touching: a header on top of its window body, a strip next
                 // to it.
-                let touching = ((cand.rect.y1 - inst.rect.y0).abs() <= 4 || (inst.rect.y1 - cand.rect.y0).abs() <= 4)
-                    && cand.rect.x1.min(inst.rect.x1) - cand.rect.x0.max(inst.rect.x0) >= inst.rect.w() * 60 / 100;
+                let touching = ((cand.rect.y1 - inst.rect.y0).abs() <= 4
+                    || (inst.rect.y1 - cand.rect.y0).abs() <= 4)
+                    && cand.rect.x1.min(inst.rect.x1) - cand.rect.x0.max(inst.rect.x0)
+                        >= inst.rect.w() * 60 / 100;
                 if touching {
                     score = 0.5;
                 }
@@ -612,19 +644,26 @@ pub fn spatially_related(e: &Edge, inst: &Instance, cand: &Evidence) -> bool {
     match e.relation.as_str() {
         REL_HAS_PART => {
             let (cx, cy) = cand.rect.center();
-            if inst.rect.pad(3).contains_point(cx, cy) || inst.rect.containment_of(&cand.rect) >= 0.6 {
+            if inst.rect.pad(3).contains_point(cx, cy)
+                || inst.rect.containment_of(&cand.rect) >= 0.6
+            {
                 return true;
             }
             // A part attached to the top edge (a window's header above its
             // body).
             let over = inst.rect.x1.min(cand.rect.x1) - inst.rect.x0.max(cand.rect.x0);
-            cand.rect.y1 >= inst.rect.y0 - 2 && cand.rect.y1 <= inst.rect.y0 + 4 && over >= inst.rect.w() * 60 / 100
+            cand.rect.y1 >= inst.rect.y0 - 2
+                && cand.rect.y1 <= inst.rect.y0 + 4
+                && over >= inst.rect.w() * 60 / 100
         }
-        REL_HAS_SHAPE => inst.rect.iou(&cand.rect) >= 0.4 || cand.rect.containment_of(&inst.rect) >= 0.8,
+        REL_HAS_SHAPE => {
+            inst.rect.iou(&cand.rect) >= 0.4 || cand.rect.containment_of(&inst.rect) >= 0.8
+        }
         _ => {
             // requires: overlapping, or one contains the other
             inst.rect.overlaps(&cand.rect)
-                && (inst.rect.containment_of(&cand.rect) >= 0.6 || cand.rect.containment_of(&inst.rect) >= 0.6)
+                && (inst.rect.containment_of(&cand.rect) >= 0.6
+                    || cand.rect.containment_of(&inst.rect) >= 0.6)
         }
     }
 }
@@ -678,10 +717,18 @@ pub fn spatial_conf(relation: &str, a: Rect, reference: Rect) -> f64 {
             let dy = (cy - rcy).abs() as f64 / (reference.h() / 2).max(1) as f64;
             clamp01(1.0 - (dx + dy) / 2.0)
         }
-        "rel.top-left" => spatial_conf("rel.top", a, reference).min(spatial_conf("rel.left", a, reference)),
-        "rel.top-right" => spatial_conf("rel.top", a, reference).min(spatial_conf("rel.right", a, reference)),
-        "rel.bottom-left" => spatial_conf("rel.bottom", a, reference).min(spatial_conf("rel.left", a, reference)),
-        "rel.bottom-right" => spatial_conf("rel.bottom", a, reference).min(spatial_conf("rel.right", a, reference)),
+        "rel.top-left" => {
+            spatial_conf("rel.top", a, reference).min(spatial_conf("rel.left", a, reference))
+        }
+        "rel.top-right" => {
+            spatial_conf("rel.top", a, reference).min(spatial_conf("rel.right", a, reference))
+        }
+        "rel.bottom-left" => {
+            spatial_conf("rel.bottom", a, reference).min(spatial_conf("rel.left", a, reference))
+        }
+        "rel.bottom-right" => {
+            spatial_conf("rel.bottom", a, reference).min(spatial_conf("rel.right", a, reference))
+        }
         "rel.left-end" => clamp01(1.0 - (cx - reference.x0) as f64 / (0.15 * rw)),
         "rel.right-end" => clamp01(1.0 - (reference.x1 - cx) as f64 / (0.15 * rw)),
 
@@ -758,7 +805,10 @@ pub fn spatial_conf(relation: &str, a: Rect, reference: Rect) -> f64 {
             if a.area() <= reference.area() {
                 return 0.05;
             }
-            clamp01(0.5 + 0.5 * ((a.area() - reference.area()) as f64 / reference.area() as f64).min(1.0))
+            clamp01(
+                0.5 + 0.5
+                    * ((a.area() - reference.area()) as f64 / reference.area() as f64).min(1.0),
+            )
         }
         "rel.smaller-than" => {
             if a.area() >= reference.area() {
@@ -830,7 +880,10 @@ mod tests {
         assert!(spatial_conf("rel.outside", inside, ref_r) < 0.05);
         assert!(spatial_conf("rel.near", Rect::new(302, 100, 330, 160), ref_r) > 0.7);
         assert!(spatial_conf("rel.above", Rect::new(120, 40, 200, 80), ref_r) > 0.8);
-        assert_eq!(spatial_conf("rel.above", Rect::new(120, 150, 200, 180), ref_r), 0.02);
+        assert_eq!(
+            spatial_conf("rel.above", Rect::new(120, 150, 200, 180), ref_r),
+            0.02
+        );
         assert_eq!(spatial_conf("rel.nope", inside, ref_r), 0.5);
         assert_eq!(spatial_conf("rel.inside", Rect::default(), ref_r), 0.02);
         assert!(spatial_conf("rel.larger-than", ref_r, inside) > 0.5);
@@ -842,15 +895,32 @@ mod tests {
         // Perfect evidence for a certain requirement: large positive LLR.
         assert!(log_lr(0.95, 0.9, 0.1) > 3.0);
         assert_eq!(log_lr(0.5, 0.5, 0.5), 0.0);
-        assert_eq!(rect_distance(Rect::new(0, 0, 10, 10), Rect::new(5, 5, 15, 15)), 0.0);
-        assert!((rect_distance(Rect::new(0, 0, 10, 10), Rect::new(13, 14, 20, 20)) - 5.0).abs() < 1e-9);
+        assert_eq!(
+            rect_distance(Rect::new(0, 0, 10, 10), Rect::new(5, 5, 15, 15)),
+            0.0
+        );
+        assert!(
+            (rect_distance(Rect::new(0, 0, 10, 10), Rect::new(13, 14, 20, 20)) - 5.0).abs() < 1e-9
+        );
     }
 
     #[test]
     fn dedupe_anchors_keeps_one_per_region() {
-        let a = Arc::new(Evidence { rect: Rect::new(10, 10, 100, 50), conf: 0.9, ..Default::default() });
-        let b = Arc::new(Evidence { rect: Rect::new(12, 11, 101, 51), conf: 0.8, ..Default::default() });
-        let c = Arc::new(Evidence { rect: Rect::new(300, 300, 400, 400), conf: 0.7, ..Default::default() });
+        let a = Arc::new(Evidence {
+            rect: Rect::new(10, 10, 100, 50),
+            conf: 0.9,
+            ..Default::default()
+        });
+        let b = Arc::new(Evidence {
+            rect: Rect::new(12, 11, 101, 51),
+            conf: 0.8,
+            ..Default::default()
+        });
+        let c = Arc::new(Evidence {
+            rect: Rect::new(300, 300, 400, 400),
+            conf: 0.7,
+            ..Default::default()
+        });
         let out = dedupe_anchors(vec![a, b, c]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].conf, 0.9);
@@ -858,14 +928,164 @@ mod tests {
 
     #[test]
     fn spatially_related_respects_the_relation() {
-        let inst = Instance { rect: Rect::new(100, 100, 400, 300), ..Default::default() };
-        let inside = Evidence { rect: Rect::new(120, 120, 180, 150), ..Default::default() };
-        let outside = Evidence { rect: Rect::new(600, 600, 700, 700), ..Default::default() };
-        let has_part = Edge { relation: REL_HAS_PART.into(), ..Default::default() };
+        let inst = Instance {
+            rect: Rect::new(100, 100, 400, 300),
+            ..Default::default()
+        };
+        let inside = Evidence {
+            rect: Rect::new(120, 120, 180, 150),
+            ..Default::default()
+        };
+        let outside = Evidence {
+            rect: Rect::new(600, 600, 700, 700),
+            ..Default::default()
+        };
+        let has_part = Edge {
+            relation: REL_HAS_PART.into(),
+            ..Default::default()
+        };
         assert!(spatially_related(&has_part, &inst, &inside));
         assert!(!spatially_related(&has_part, &inst, &outside));
-        let req = Edge { relation: REL_REQUIRES.into(), ..Default::default() };
+        let req = Edge {
+            relation: REL_REQUIRES.into(),
+            ..Default::default()
+        };
         assert!(spatially_related(&req, &inst, &inside));
         assert!(!spatially_related(&req, &inst, &outside));
+    }
+}
+
+/// Go: interrupt_test.go's TestSettleCorroborationAndContradiction.
+#[cfg(test)]
+mod settle_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// settle: evidence from two independent probers corroborates an instance
+    /// and lifts it; a candidate held up only by the prober that proposed it,
+    /// weakly, is discounted; a concept the graph says excludes it,
+    /// confidently evidenced on the same spot, counts against it.
+    #[test]
+    fn settle_corroboration_and_contradiction() {
+        let s = new_test_space();
+        let img = new_synth_screen(1920, 1080).img;
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            "",
+            Point::default(),
+            false,
+            Duration::ZERO,
+        );
+        let ev = s.new_evaluator(&obs);
+        let rect = Rect::new(400, 200, 1200, 800);
+
+        let mk = || -> Instance {
+            Instance {
+                concept_id: "desktop.window".into(),
+                concept_name: "window".into(),
+                rect,
+                anchor: Some(Arc::new(Evidence {
+                    concept_id: "desktop.window".into(),
+                    prober_id: "pixel.regions".into(),
+                    conf: 0.55,
+                    rect,
+                    ..Default::default()
+                })),
+                chain: vec![Arc::new(ChainItem {
+                    order: 0,
+                    relation: "candidate".into(),
+                    status: STATUS_SATISFIED.into(),
+                    concept_id: "desktop.window".into(),
+                    evidence: vec![Arc::new(Evidence {
+                        concept_id: "desktop.window".into(),
+                        prober_id: "pixel.regions".into(),
+                        conf: 0.55,
+                        rect,
+                        ..Default::default()
+                    })],
+                    ..Default::default()
+                })],
+                ..Default::default()
+            }
+        };
+
+        // One weak source: discounted below the raw odds.
+        let mut one = mk();
+        one.log_odds = 1.5;
+        ev.settle(&mut one);
+        assert!(
+            !one.corroborated && one.sources.len() == 1,
+            "one source: corroborated={} sources={:?}",
+            one.corroborated,
+            one.sources
+        );
+        assert!(
+            one.log_odds < 1.5,
+            "a lone weak prober must be discounted: logOdds = {}",
+            one.log_odds
+        );
+
+        // Two independent probers: corroborated, the belief rises.
+        let mut two = mk();
+        two.log_odds = 1.5;
+        two.chain.push(Arc::new(ChainItem {
+            order: 1,
+            relation: REL_HAS_PART.into(),
+            status: STATUS_SATISFIED.into(),
+            concept_id: "desktop.window-header".into(),
+            evidence: vec![Arc::new(Evidence {
+                concept_id: "desktop.window-header".into(),
+                prober_id: "pixel.header".into(),
+                conf: 0.8,
+                rect: Rect::new(400, 200, 1200, 228),
+                ..Default::default()
+            })],
+            ..Default::default()
+        }));
+        ev.settle(&mut two);
+        assert!(
+            two.corroborated && two.sources.len() == 2,
+            "two sources: corroborated={} sources={:?}",
+            two.corroborated,
+            two.sources
+        );
+        assert!(
+            two.log_odds > 1.5,
+            "independent confirmation must lift the belief: logOdds = {}",
+            two.log_odds
+        );
+
+        // Contradiction: a concept that excludes this one is confidently on
+        // the same spot (state.open / state.closed are an exclusive pair).
+        obs.add(Evidence {
+            concept_id: "state.closed".into(),
+            prober_id: "test".into(),
+            conf: 0.9,
+            rect,
+            ..Default::default()
+        });
+        let mut contra = Instance {
+            concept_id: "state.open".into(),
+            concept_name: "open".into(),
+            rect,
+            anchor: Some(Arc::new(Evidence {
+                concept_id: "state.open".into(),
+                prober_id: "test".into(),
+                conf: 0.9,
+                rect,
+                ..Default::default()
+            })),
+            log_odds: 1.5,
+            ..Default::default()
+        };
+        ev.settle(&mut contra);
+        assert!(
+            contra.log_odds < 1.0,
+            "a contradicting concept on the same spot must count against it: logOdds = {}",
+            contra.log_odds
+        );
     }
 }

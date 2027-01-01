@@ -371,3 +371,72 @@ mod workday_readback_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setting_readback_command_turns_a_set_into_a_get() {
+        // xfconf: the query without its -s value.
+        let cmd = "xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/color1 --create -s '#ff8000'";
+        assert_eq!(
+            setting_readback_command(cmd, "#ff8000").as_deref(),
+            Some("xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/color1")
+        );
+        // The shell set-up before it (a per-monitor variable) is kept.
+        let cmd = "MON=HDMI-1; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$MON/workspace0/color1 -s \"#ff8000\"";
+        assert_eq!(
+            setting_readback_command(cmd, "ff8000").as_deref(),
+            Some("MON=HDMI-1; xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor$MON/workspace0/color1")
+        );
+        // A flat image of the color names it in its path.
+        let cmd = "xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/last-image -s /usr/share/backgrounds/colorff8000.png";
+        assert_eq!(
+            setting_readback_command(cmd, "#ff8000").as_deref(),
+            Some("xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/last-image")
+        );
+        // gsettings: set becomes get.
+        let cmd = "gsettings set org.gnome.desktop.background primary-color '#ff8000'";
+        assert_eq!(
+            setting_readback_command(cmd, "#ff8000").as_deref(),
+            Some("gsettings get org.gnome.desktop.background primary-color")
+        );
+        // Another color is not what the command wrote.
+        assert!(setting_readback_command(cmd, "#00ff00").is_none());
+        assert!(setting_readback_command("", "#ff8000").is_none());
+        assert!(setting_readback_command(cmd, "#").is_none());
+    }
+
+    #[test]
+    fn screen_covered_share_counts_the_application_windows() {
+        let obs = Observation::new_shared(0, None, None);
+        obs.set_windows(r#"{"windows":[]}"#);
+        assert_eq!(screen_covered_share(&obs), 0.0);
+        let obs = Observation::new_shared(0, None, None);
+        obs.set_windows(r#"{"windows":[{"id":1,"title":"Term","class":"Xfce4-terminal","type":"normal","x":0,"y":0,"width":1920,"height":1080}]}"#);
+        // The observation carries no pixels: its w/h are 0 until a frame is
+        // wrapped. Build it from a frame instead.
+        let obs2 = Observation::new_shared(2, Some(Arc::new(Frame::filled(1920, 1080, [0, 0, 0, 255]))), None);
+        obs2.set_windows(r#"{"windows":[{"id":1,"title":"Term","class":"Xfce4-terminal","type":"normal","x":0,"y":0,"width":1920,"height":1080}]}"#);
+        assert_eq!(screen_covered_share(&obs2), 1.0);
+        let _ = obs;
+        // Half the screen covered by a window on the left.
+        let obs3 = Observation::new_shared(3, Some(Arc::new(Frame::filled(1000, 1000, [0, 0, 0, 255]))), None);
+        obs3.set_windows(r#"{"windows":[{"id":1,"title":"Term","class":"Xfce4-terminal","type":"normal","x":0,"y":0,"width":500,"height":1000}]}"#);
+        let share = screen_covered_share(&obs3);
+        assert!((0.4..=0.6).contains(&share), "half covered, got {share}");
+    }
+
+    #[test]
+    fn covering_window_ids_skips_other_desktops_and_minimized_windows() {
+        let obs = Observation::new_shared(0, None, None);
+        obs.set_windows(
+            r#"{"desktop":0,"windows":[
+                {"id":1,"title":"Term","class":"Xfce4-terminal","type":"normal","x":0,"y":0,"width":400,"height":300,"desktop":0},
+                {"id":2,"title":"Other","class":"x","type":"normal","x":0,"y":0,"width":400,"height":300,"desktop":1},
+                {"id":3,"title":"Min","class":"x","type":"normal","x":0,"y":0,"width":400,"height":300,"desktop":0,"minimized":true}]}"#,
+        );
+        assert_eq!(covering_window_ids(&obs), vec![1]);
+    }
+}

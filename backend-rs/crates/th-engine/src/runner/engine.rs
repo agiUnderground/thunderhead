@@ -5,11 +5,11 @@
 //! wraps a task around it, and the host actuator performs primitive actions
 //! through `th-x11`.
 
-use crate::*;
 use crate::probe::probe::round_to;
+use crate::*;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -63,7 +63,13 @@ pub trait Reporter: Send + Sync {
         actions: Option<Vec<Map<String, Value>>>,
     );
     /// Report a single action payload for the live UI.
-    fn update_action(&self, task_id: &str, subtask_id: i32, action_index: i32, action: Map<String, Value>);
+    fn update_action(
+        &self,
+        task_id: &str,
+        subtask_id: i32,
+        action_index: i32,
+        action: Map<String, Value>,
+    );
     /// Broadcast an engine-defined progress event.
     fn emit(&self, update_type: &str, data: Value);
     /// Report token usage statistics.
@@ -297,13 +303,15 @@ impl Runner {
     }
 }
 
-
 // windowGeom (ui/windowgeom.rs), CloseDialog (ui/closedialog.rs) and
 // ScreenObstruction (ui/obstruction.rs) are defined with their Go types.
 
 impl std::fmt::Debug for Runner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Runner").field("task_id", &self.deps.task_id).field("request", &self.deps.request).finish()
+        f.debug_struct("Runner")
+            .field("task_id", &self.deps.task_id)
+            .field("request", &self.deps.request)
+            .finish()
     }
 }
 
@@ -398,15 +406,23 @@ impl Engine {
         // "undo" takes the previous task back: its actions are inverted.
         if is_undo(&request) && !task.previous_task_id.is_empty() {
             let chain = ChainReporter::new(Some(rep.clone()));
-            chain.reporter().update_subtask(&task.id, 1, "Undo the previous task", true, None);
+            chain
+                .reporter()
+                .update_subtask(&task.id, 1, "Undo the previous task", true, None);
             if let Err(err) = undo_previous(ctx, task, deps, &s) {
                 // "nothing to take back" is an answer to the undo, not a
                 // failure.
                 if err.to_string().starts_with("nothing to take back") {
-                    chain.reporter().update_task_status(&task.id, STATUS_COMPLETED, &err.to_string());
+                    chain.reporter().update_task_status(
+                        &task.id,
+                        STATUS_COMPLETED,
+                        &err.to_string(),
+                    );
                     return Ok(());
                 }
-                chain.reporter().update_task_status(&task.id, STATUS_BROKEN, &err.to_string());
+                chain
+                    .reporter()
+                    .update_task_status(&task.id, STATUS_BROKEN, &err.to_string());
                 return Err(err);
             }
             return Ok(());
@@ -423,7 +439,9 @@ impl Engine {
                 // A correction of what was clicked on a page ("no, at the
                 // sha512 one") is the previous page request done differently.
                 let mut fixed_opt: Option<String> = None;
-                if !page_element_kind_word(&task.previous_message).is_empty() && leading_action_word(&rest).is_empty() {
+                if !page_element_kind_word(&task.previous_message).is_empty()
+                    && leading_action_word(&rest).is_empty()
+                {
                     fixed_opt = complete_correction(s.graph(), &rest, &task.previous_message);
                 }
                 if let Some(fixed) = fixed_opt {
@@ -432,14 +450,17 @@ impl Engine {
                     ));
                     request = fixed;
                     frame = parse_semantics(s.graph(), &request);
-                } else if resolve_local_ctx(s.graph(), &rest, &ResolveContext::default()).is_some() {
+                } else if resolve_local_ctx(s.graph(), &rest, &ResolveContext::default()).is_some()
+                {
                     logf(format!(
                         "correction {request:?} read as {rest:?} (replaces the previous request {:?})",
                         task.previous_message
                     ));
                     request = rest;
                     frame = parse_semantics(s.graph(), &request);
-                } else if let Some(fixed) = complete_correction(s.graph(), &rest, &task.previous_message) {
+                } else if let Some(fixed) =
+                    complete_correction(s.graph(), &rest, &task.previous_message)
+                {
                     logf(format!(
                         "correction {request:?} read as {fixed:?} (the previous request done differently)"
                     ));
@@ -474,7 +495,9 @@ impl Engine {
             let (found, msg) = resume_request(&s);
             match found {
                 Some((cmd, goal)) => {
-                    logf(format!("resume {request:?} read as {cmd:?} (the next goal left undone)"));
+                    logf(format!(
+                        "resume {request:?} read as {cmd:?} (the next goal left undone)"
+                    ));
                     request = cmd;
                     resumed_goal = Some(goal);
                     frame = parse_semantics(s.graph(), &request);
@@ -491,7 +514,10 @@ impl Engine {
                 if let Some(corrected) =
                     complete_correction(s.graph(), &fb.correction, &task.previous_message)
                 {
-                    logf(format!("feedback correction {:?} read as {corrected:?}", fb.correction));
+                    logf(format!(
+                        "feedback correction {:?} read as {corrected:?}",
+                        fb.correction
+                    ));
                     request = corrected;
                     frame = parse_semantics(s.graph(), &request);
                 }
@@ -506,7 +532,9 @@ impl Engine {
         if frame.kind != SEM_QUESTION {
             let (expanded, ok) = s.memory().expand_remembered(&request);
             if ok {
-                logf(format!("remembered name expanded in {request:?}: {expanded:?}"));
+                logf(format!(
+                    "remembered name expanded in {request:?}: {expanded:?}"
+                ));
                 request = expanded;
                 frame = parse_semantics(s.graph(), &request);
             }
@@ -523,13 +551,20 @@ impl Engine {
         if let (Some(resumed), Some(tg)) = (&resumed_goal, &task_goal) {
             // Finishing the resumed task finishes the goal it was resumed for.
             let resumed_id = resumed.id.clone();
-            s.memory().update_goal(&tg.id, |g| g.parent_id = resumed_id.clone());
+            s.memory()
+                .update_goal(&tg.id, |g| g.parent_id = resumed_id.clone());
         }
         // A request that is one calculation is done on the calculator as a
         // calculation — its keys, =, the result read from the display.
         if let Some(expr) = calc_expr(&request) {
             let sub = subgoal_for(&s, &task.id, task_goal.as_ref(), &request, Some(&frame));
-            let mut rn = calc_runner(&s, &task.id, &request, Some(rep.clone()), Some(sess.clone()));
+            let mut rn = calc_runner(
+                &s,
+                &task.id,
+                &request,
+                Some(rep.clone()),
+                Some(sess.clone()),
+            );
             match rn.calculate(ctx, &expr) {
                 Err(err) => {
                     fail_goal_if(Some(s.memory()), sub.as_ref(), &err.to_string());
@@ -554,7 +589,13 @@ impl Engine {
         let key = calc_unary_key_request(&request);
         if !key.is_empty() {
             let sub = subgoal_for(&s, &task.id, task_goal.as_ref(), &request, Some(&frame));
-            let mut rn = calc_runner(&s, &task.id, &request, Some(rep.clone()), Some(sess.clone()));
+            let mut rn = calc_runner(
+                &s,
+                &task.id,
+                &request,
+                Some(rep.clone()),
+                Some(sess.clone()),
+            );
             let res = Resolution {
                 concept_id: key.clone(),
                 concept_name: short_name(&key),
@@ -576,7 +617,13 @@ impl Engine {
         // calculation from what the calculator shows.
         if let Some((op, num)) = calc_bare_operation(&request) {
             let sub = subgoal_for(&s, &task.id, task_goal.as_ref(), &request, Some(&frame));
-            let mut rn = calc_runner(&s, &task.id, &request, Some(rep.clone()), Some(sess.clone()));
+            let mut rn = calc_runner(
+                &s,
+                &task.id,
+                &request,
+                Some(rep.clone()),
+                Some(sess.clone()),
+            );
             let mut start = String::new();
             if let Some(f) = s.memory().get_fact("last.calc") {
                 if let Some(v) = f.value.as_str() {
@@ -654,13 +701,15 @@ impl Engine {
                 if semantic_only_kind(&c_frame) {
                     let created = s.memory().apply_semantics(&c_frame, &task.id, "");
                     let msg = semantic_confirmation(Some(&c_frame), &created);
-                    let sub = subgoal_for(&s, &task.id, task_goal.as_ref(), &clause, Some(&c_frame));
+                    let sub =
+                        subgoal_for(&s, &task.id, task_goal.as_ref(), &clause, Some(&c_frame));
                     complete_goal_if(Some(s.memory()), sub.as_ref(), &msg);
                     results.push(format!("{}. {} — {}", i + 1, clause, msg));
                     continue;
                 }
                 if let Some(expr) = calc_expr(&clause) {
-                    let sub = subgoal_for(&s, &task.id, task_goal.as_ref(), &clause, Some(&c_frame));
+                    let sub =
+                        subgoal_for(&s, &task.id, task_goal.as_ref(), &clause, Some(&c_frame));
                     chain.reporter().update_subtask(
                         &task.id,
                         1,
@@ -668,15 +717,22 @@ impl Engine {
                         true,
                         None,
                     );
-                    let mut rn =
-                        calc_runner(&s, &task.id, &format!("calculate {expr}"), cdeps.reporter.clone(), cdeps.session.clone());
+                    let mut rn = calc_runner(
+                        &s,
+                        &task.id,
+                        &format!("calculate {expr}"),
+                        cdeps.reporter.clone(),
+                        cdeps.session.clone(),
+                    );
                     match rn.calculate(ctx, &expr) {
                         Err(err) => {
                             fail_goal_if(Some(s.memory()), sub.as_ref(), &err.to_string());
                             fail_goal_if(Some(s.memory()), task_goal.as_ref(), &err.to_string());
                             results.push(format!("{}. {} — {}", i + 1, clause, err));
                             let joined = results.join("; ");
-                            chain.reporter().update_task_status(&task.id, STATUS_BROKEN, &joined);
+                            chain
+                                .reporter()
+                                .update_task_status(&task.id, STATUS_BROKEN, &joined);
                             anyhow::bail!("{joined}");
                         }
                         Ok(res) => {
@@ -697,7 +753,13 @@ impl Engine {
                             .unwrap_or_default();
                         if is_numeric_reading(&last_text) {
                             let expr = format!("{last_text}{op}{num}");
-                            let sub = subgoal_for(&s, &task.id, task_goal.as_ref(), &clause, Some(&c_frame));
+                            let sub = subgoal_for(
+                                &s,
+                                &task.id,
+                                task_goal.as_ref(),
+                                &clause,
+                                Some(&c_frame),
+                            );
                             chain.reporter().update_subtask(
                                 &task.id,
                                 1,
@@ -715,15 +777,28 @@ impl Engine {
                             match rn.calculate(ctx, &expr) {
                                 Err(err) => {
                                     fail_goal_if(Some(s.memory()), sub.as_ref(), &err.to_string());
-                                    fail_goal_if(Some(s.memory()), task_goal.as_ref(), &err.to_string());
+                                    fail_goal_if(
+                                        Some(s.memory()),
+                                        task_goal.as_ref(),
+                                        &err.to_string(),
+                                    );
                                     results.push(format!("{}. {} — {}", i + 1, clause, err));
                                     let joined = results.join("; ");
-                                    chain.reporter().update_task_status(&task.id, STATUS_BROKEN, &joined);
+                                    chain.reporter().update_task_status(
+                                        &task.id,
+                                        STATUS_BROKEN,
+                                        &joined,
+                                    );
                                     anyhow::bail!("{joined}");
                                 }
                                 Ok(res) => {
                                     complete_goal_if(Some(s.memory()), sub.as_ref(), &res.display);
-                                    results.push(format!("{}. {} — {}", i + 1, clause, res.display));
+                                    results.push(format!(
+                                        "{}. {} — {}",
+                                        i + 1,
+                                        clause,
+                                        res.display
+                                    ));
                                     calc_results.push(res);
                                     continue;
                                 }
@@ -743,7 +818,11 @@ impl Engine {
                     results.push(format!("{}. {} — {}", i + 1, clause, answer));
                     answer_calc(ctx, &s, &cdeps, &answer);
                     complete_goal_if(Some(s.memory()), task_goal.as_ref(), &answer);
-                    chain.reporter().update_task_status(&task.id, STATUS_COMPLETED, &results.join("; "));
+                    chain.reporter().update_task_status(
+                        &task.id,
+                        STATUS_COMPLETED,
+                        &results.join("; "),
+                    );
                     return Ok(());
                 }
                 // A conditional clause ("if the terminal is open, close it"):
@@ -753,8 +832,14 @@ impl Engine {
                 let (cond_action, cond, negate, has_cond) = split_conditional_clause(&clause);
                 if has_cond {
                     let win_deps = condition_deps(deps);
-                    let (holds, subj_name, why, ok) =
-                        condition_holds_now(ctx, &s, win_deps.as_ref(), &cond, negate, &cond_action);
+                    let (holds, subj_name, why, ok) = condition_holds_now(
+                        ctx,
+                        &s,
+                        win_deps.as_ref(),
+                        &cond,
+                        negate,
+                        &cond_action,
+                    );
                     if ok {
                         if !holds {
                             let sub = subgoal_for(
@@ -785,7 +870,10 @@ impl Engine {
                             && resolve_local_ctx(
                                 s.graph(),
                                 &act,
-                                &ResolveContext { whole: request.clone(), ..Default::default() },
+                                &ResolveContext {
+                                    whole: request.clone(),
+                                    ..Default::default()
+                                },
                             )
                             .is_none()
                         {
@@ -811,8 +899,13 @@ impl Engine {
                 // "search what is vlc, go to its official website": a
                 // possessive ("its website") is the thing the step before was
                 // about.
-                if let Some(eff) = possessive_request(&clause, &resolution_subject(Some(s.graph().as_ref()), last.as_ref())) {
-                    logf(format!("clause {clause:?} read as {eff:?} (possessive from the step before)"));
+                if let Some(eff) = possessive_request(
+                    &clause,
+                    &resolution_subject(Some(s.graph().as_ref()), last.as_ref()),
+                ) {
+                    logf(format!(
+                        "clause {clause:?} read as {eff:?} (possessive from the step before)"
+                    ));
                     clause = eff;
                     c_frame = parse_semantics(s.graph(), &clause);
                 }
@@ -821,7 +914,9 @@ impl Engine {
                 if !subj.is_empty() && bare_official_site(&clause) {
                     let eff = with_official_site_of(&clause, &subj);
                     if eff != clause {
-                        logf(format!("clause {clause:?} read as {eff:?} (official website of the step before)"));
+                        logf(format!(
+                            "clause {clause:?} read as {eff:?} (official website of the step before)"
+                        ));
                         clause = eff;
                         c_frame = parse_semantics(s.graph(), &clause);
                     }
@@ -831,7 +926,9 @@ impl Engine {
                 // its own is done on the same thing.
                 if has_bare_pronoun(&clause) {
                     let tgt = pronoun_target(&clause, last.as_ref(), last_created.as_ref());
-                    if !tgt.is_empty() && !clause_owns_pronoun_object(Some(s.graph().as_ref()), &clause) {
+                    if !tgt.is_empty()
+                        && !clause_owns_pronoun_object(Some(s.graph().as_ref()), &clause)
+                    {
                         clause = replace_pronoun(&clause, &tgt);
                         c_frame = parse_semantics(s.graph(), &clause);
                     }
@@ -839,13 +936,20 @@ impl Engine {
                     if resolve_local_ctx(
                         s.graph(),
                         &clause,
-                        &ResolveContext { whole: request.clone(), ..Default::default() },
+                        &ResolveContext {
+                            whole: request.clone(),
+                            ..Default::default()
+                        },
                     )
                     .is_none()
                         && !leading_action_word(&clause).is_empty()
                     {
-                        if let Some(eff) = complete_with(s.graph(), &clause, &l.concept_name, &where_of(Some(l))) {
-                            logf(format!("clause {clause:?} read as {eff:?} (subject from the step before)"));
+                        if let Some(eff) =
+                            complete_with(s.graph(), &clause, &l.concept_name, &where_of(Some(l)))
+                        {
+                            logf(format!(
+                                "clause {clause:?} read as {eff:?} (subject from the step before)"
+                            ));
                             clause = eff;
                             c_frame = parse_semantics(s.graph(), &clause);
                         }
@@ -853,8 +957,12 @@ impl Engine {
                 }
                 // "move one terminal to the left and one to the right": the
                 // second clause carries the placement verb over.
-                if let Some(eff) = carried_placement_clause(s.graph(), &clause, last.as_ref(), &request) {
-                    logf(format!("clause {clause:?} read as {eff:?} (the placement of the step before)"));
+                if let Some(eff) =
+                    carried_placement_clause(s.graph(), &clause, last.as_ref(), &request)
+                {
+                    logf(format!(
+                        "clause {clause:?} read as {eff:?} (the placement of the step before)"
+                    ));
                     clause = eff;
                     c_frame = parse_semantics(s.graph(), &clause);
                 }
@@ -872,8 +980,11 @@ impl Engine {
                 // "type example.org in the address bar and press enter": the
                 // address-bar way already pressed Enter.
                 if let Some(l) = &last {
-                    if clause_is_bare_enter(s.graph(), &clause) && step_submitted_with_enter(s.graph(), Some(l)) {
-                        let msg = "already done by the step before: the address was submitted with Enter";
+                    if clause_is_bare_enter(s.graph(), &clause)
+                        && step_submitted_with_enter(s.graph(), Some(l))
+                    {
+                        let msg =
+                            "already done by the step before: the address was submitted with Enter";
                         complete_goal_if(Some(s.memory()), sub.as_ref(), msg);
                         results.push(format!("{}. {} — {}", i + 1, orig_clause, msg));
                         continue;
@@ -930,7 +1041,9 @@ impl Engine {
                         ));
                     }
                     let joined = results.join("; ");
-                    chain.reporter().update_task_status(&task.id, STATUS_BROKEN, &joined);
+                    chain
+                        .reporter()
+                        .update_task_status(&task.id, STATUS_BROKEN, &joined);
                     anyhow::bail!("{joined}");
                 }
                 if chain.ended() {
@@ -949,9 +1062,11 @@ impl Engine {
                         i + 1,
                         clause
                     ));
-                    chain
-                        .reporter()
-                        .update_task_status(&task.id, &chain.last_status(), &results.join("; "));
+                    chain.reporter().update_task_status(
+                        &task.id,
+                        &chain.last_status(),
+                        &results.join("; "),
+                    );
                     return Ok(());
                 }
                 // What the clause reported is kept in the task's answer.
@@ -969,7 +1084,9 @@ impl Engine {
                 }
             }
             complete_goal_if(Some(s.memory()), task_goal.as_ref(), &results.join("; "));
-            chain.reporter().update_task_status(&task.id, STATUS_COMPLETED, &results.join("; "));
+            chain
+                .reporter()
+                .update_task_status(&task.id, STATUS_COMPLETED, &results.join("; "));
             return Ok(());
         }
         let sub = subgoal_for(&s, &task.id, task_goal.as_ref(), &request, Some(&frame));
@@ -1024,7 +1141,8 @@ impl Runner {
 pub fn wants_another(request: &str) -> bool {
     for m in WORD_SPLIT.find_iter(&request.to_lowercase()) {
         match m.as_str() {
-            "another" | "second" | "third" | "fourth" | "new" | "additional" | "extra" | "more" | "again" => {
+            "another" | "second" | "third" | "fourth" | "new" | "additional" | "extra" | "more"
+            | "again" => {
                 return true;
             }
             _ => {}
@@ -1064,7 +1182,9 @@ pub fn names_own_item(request: &str) -> bool {
     if !low.contains("create") && !low.contains("make") && !low.contains("new") {
         return false;
     }
-    [" called ", " named ", " with the name "].iter().any(|p| low.contains(p))
+    [" called ", " named ", " with the name "]
+        .iter()
+        .any(|p| low.contains(p))
 }
 
 /// Puts the thing the previous step was about in place of "its" before
@@ -1079,9 +1199,14 @@ pub fn replace_its_window(clause: &str, name: &str) -> String {
         return clause.to_string();
     };
     let end = i + "its window".len();
-    format!("{}{} window{}", &clause[..i], name, &clause[end.min(clause.len())..])
-        .trim()
-        .to_string()
+    format!(
+        "{}{} window{}",
+        &clause[..i],
+        name,
+        &clause[end.min(clause.len())..]
+    )
+    .trim()
+    .to_string()
 }
 
 /// Whether the resolution works in the web browser open now.
@@ -1119,7 +1244,8 @@ pub fn r_names_terminal(s: &Space, res: Option<&Resolution>) -> bool {
     let Some(res) = res else {
         return false;
     };
-    s.graph().is_a(&res.concept_id, "desktop.terminal") || s.graph().is_a(&res.act_on, "desktop.terminal")
+    s.graph().is_a(&res.concept_id, "desktop.terminal")
+        || s.graph().is_a(&res.act_on, "desktop.terminal")
 }
 
 /// Whether the request itself names a terminal ("update the packages in the
@@ -1227,7 +1353,13 @@ impl Reporter for ChainReporter {
         }
     }
 
-    fn update_action(&self, task_id: &str, subtask_id: i32, action_index: i32, action: Map<String, Value>) {
+    fn update_action(
+        &self,
+        task_id: &str,
+        subtask_id: i32,
+        action_index: i32,
+        action: Map<String, Value>,
+    ) {
         if let Some(r) = &self.0.reporter {
             r.update_action(task_id, subtask_id, action_index, action);
         }
@@ -1246,7 +1378,10 @@ impl Reporter for ChainReporter {
     }
 
     fn get_user_assist(&self, task_id: &str) -> Option<String> {
-        self.0.reporter.as_ref().and_then(|r| r.get_user_assist(task_id))
+        self.0
+            .reporter
+            .as_ref()
+            .and_then(|r| r.get_user_assist(task_id))
     }
 
     fn cleanup_user_assist(&self, task_id: &str) {
@@ -1273,7 +1408,18 @@ pub fn run_one(
     in_terminal: bool,
     hints: Option<&VisualHints>,
 ) -> anyhow::Result<Option<Resolution>> {
-    run_one_in_context(ctx, task, deps, s, request, index, total, in_terminal, request, hints)
+    run_one_in_context(
+        ctx,
+        task,
+        deps,
+        s,
+        request,
+        index,
+        total,
+        in_terminal,
+        request,
+        hints,
+    )
 }
 
 /// Runs one clause of a request; `context_of` is the whole request.
@@ -1289,7 +1435,19 @@ pub fn run_one_in_context(
     context_of: &str,
     hints: Option<&VisualHints>,
 ) -> anyhow::Result<Option<Resolution>> {
-    run_one_part(ctx, task, deps, s, request, index, total, in_terminal, context_of, hints, false)
+    run_one_part(
+        ctx,
+        task,
+        deps,
+        s,
+        request,
+        index,
+        total,
+        in_terminal,
+        context_of,
+        hints,
+        false,
+    )
 }
 
 /// Runs one inverse step of an undo: it is the user's own explicit request to
@@ -1304,7 +1462,9 @@ pub fn run_one_undo(
     total: usize,
     context_of: &str,
 ) -> anyhow::Result<Option<Resolution>> {
-    run_one_part(ctx, task, deps, s, request, index, total, false, context_of, None, true)
+    run_one_part(
+        ctx, task, deps, s, request, index, total, false, context_of, None, true,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1378,20 +1538,26 @@ pub fn run_one_part(
 }
 
 /// The capture capability of a session, as a runner closure.
-fn capture_fn(sess: &Arc<dyn Session>) -> Arc<dyn Fn(&Ctx) -> anyhow::Result<Arc<Frame>> + Send + Sync> {
+fn capture_fn(
+    sess: &Arc<dyn Session>,
+) -> Arc<dyn Fn(&Ctx) -> anyhow::Result<Arc<Frame>> + Send + Sync> {
     let sess = sess.clone();
     Arc::new(move |ctx: &Ctx| sess.capture_screenshot(ctx))
 }
 
 /// The window-list capability of a session, as a runner closure.
-fn windows_fn(sess: &Arc<dyn Session>) -> Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> {
+fn windows_fn(
+    sess: &Arc<dyn Session>,
+) -> Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> {
     let sess = sess.clone();
     Arc::new(move |ctx: &Ctx| sess.windows_json(ctx))
 }
 
 /// The cursor as the X server reports it, when the session answers (Go's
 /// `sessionCursor`).
-pub(crate) fn session_cursor(sess: &Arc<dyn Session>) -> Arc<dyn Fn() -> Option<Point> + Send + Sync> {
+pub(crate) fn session_cursor(
+    sess: &Arc<dyn Session>,
+) -> Arc<dyn Fn() -> Option<Point> + Send + Sync> {
     let sess = sess.clone();
     Arc::new(move || {
         let (x, y) = sess.cursor_position();
@@ -1500,7 +1666,8 @@ pub(crate) fn robotgo_toggle_up() -> anyhow::Result<()> {
 }
 
 fn key_mods(mods: Option<&[String]>) -> Vec<&str> {
-    mods.map(|m| m.iter().map(|s| s.as_str()).collect()).unwrap_or_default()
+    mods.map(|m| m.iter().map(|s| s.as_str()).collect())
+        .unwrap_or_default()
 }
 
 impl Actuator for HostActuator {
@@ -1614,7 +1781,11 @@ impl Actuator for HostActuator {
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         let errtext = String::from_utf8_lossy(&out.stderr).trim().to_string();
         if !out.status.success() {
-            let detail = if errtext.is_empty() { text.trim().to_string() } else { errtext };
+            let detail = if errtext.is_empty() {
+                text.trim().to_string()
+            } else {
+                errtext
+            };
             anyhow::bail!("{command}: {}: {detail}", out.status);
         }
         Ok(text)
@@ -1623,7 +1794,11 @@ impl Actuator for HostActuator {
     fn run_sync(&self, ctx: &Ctx, command: &str) -> anyhow::Result<()> {
         let output = run_shell_command(ctx, command)?;
         if !output.status.success() {
-            anyhow::bail!("{command}: {}: {}", output.status, String::from_utf8_lossy(&output.stdout).trim());
+            anyhow::bail!(
+                "{command}: {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout).trim()
+            );
         }
         Ok(())
     }
@@ -1647,7 +1822,10 @@ impl Actuator for HostActuator {
                     if status.success() {
                         return Ok(());
                     }
-                    let out = child.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+                    let out = child
+                        .wait_with_output()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                        .unwrap_or_default();
                     anyhow::bail!("{command}: {status}: {}", out.trim());
                 }
                 Ok(None) => {
@@ -1713,7 +1891,11 @@ pub(crate) fn run_shell_command(ctx: &Ctx, command: &str) -> anyhow::Result<std:
     }
     stdout.extend_from_slice(&stderr);
     let status = child.wait()?;
-    Ok(std::process::Output { status, stdout, stderr: Vec::new() })
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr: Vec::new(),
+    })
 }
 
 static SESSION_ENV_ONCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -1737,11 +1919,15 @@ pub fn session_bus_address() -> String {
         return String::new();
     };
     for e in entries.flatten() {
-        let Some(name) = e.file_name().into_string().ok() else { continue };
+        let Some(name) = e.file_name().into_string().ok() else {
+            continue;
+        };
         if !name.chars().next().is_some_and(|c| c.is_ascii_digit()) {
             continue;
         }
-        let Ok(raw) = std::fs::read(format!("/proc/{name}/environ")) else { continue };
+        let Ok(raw) = std::fs::read(format!("/proc/{name}/environ")) else {
+            continue;
+        };
         for kv in raw.split(|b| *b == 0) {
             let kv = String::from_utf8_lossy(kv);
             if let Some(addr) = kv.strip_prefix("DBUS_SESSION_BUS_ADDRESS=") {
@@ -1799,7 +1985,10 @@ impl Runner {
         if deps.emit.is_none() {
             if let Some(rep) = deps.reporter.clone() {
                 deps.emit = Some(Arc::new(move |snap: &Snapshot| {
-                    rep.emit("conceptSpace", serde_json::to_value(snap).unwrap_or(Value::Null));
+                    rep.emit(
+                        "conceptSpace",
+                        serde_json::to_value(snap).unwrap_or(Value::Null),
+                    );
                 }));
             }
         }
@@ -1824,7 +2013,8 @@ impl Runner {
         // dialog guard reads the X tree directly then); a synthetic desktop's
         // list is complete as given.
         let host_x11 = deps.host_x11;
-        let host_actuator = deps.host_actuator || deps.actuator.as_ref().is_some_and(|a| a.is_host());
+        let host_actuator =
+            deps.host_actuator || deps.actuator.as_ref().is_some_and(|a| a.is_host());
         let raw = deps.actuator.clone();
         let r = Runner {
             deps,
@@ -1901,11 +2091,16 @@ impl Runner {
         }
         let _task_guard = TaskGuard(self.s.clone());
         if self.deps.capture.is_some() && !self.deps.no_sentinel {
-            self.s.start_sentinel(self.deps.capture.clone().expect("capture"), default_sentinel_config());
+            self.s.start_sentinel(
+                self.deps.capture.clone().expect("capture"),
+                default_sentinel_config(),
+            );
         }
         // The world timeline spans episodes: mark where this one begins.
         let ep_request = self.ep_ref().request.clone();
-        self.s.memory().record_event("task-start", "", "", &format!("request: {ep_request}"), 0);
+        self.s
+            .memory()
+            .record_event("task-start", "", "", &format!("request: {ep_request}"), 0);
         // The semantic reading of the clause: the appearance it describes
         // becomes a soft prior for the visual probers, and what it says is
         // kept in semantic memory.
@@ -1916,7 +2111,12 @@ impl Runner {
         // A request that works in the browser is connected to the browser that
         // is open now: the open browser is the context the request belongs to.
         {
-            let mut frame = self.ep_ref().semantics.as_deref().cloned().unwrap_or_default();
+            let mut frame = self
+                .ep_ref()
+                .semantics
+                .as_deref()
+                .cloned()
+                .unwrap_or_default();
             self.bind_semantic_context(&mut frame);
             self.ep_mut().semantics = Some(Box::new(frame));
         }
@@ -1924,11 +2124,18 @@ impl Runner {
             if !h.is_empty() {
                 self.s.set_visual_hints(Some(h.clone()));
             }
-        } else if let Some(v) = self.ep_ref().semantics.as_ref().and_then(|s| s.visual.clone()) {
+        } else if let Some(v) = self
+            .ep_ref()
+            .semantics
+            .as_ref()
+            .and_then(|s| s.visual.clone())
+        {
             self.s.set_visual_hints(Some(*v));
         }
         if let Some(sem) = self.ep_ref().semantics.as_deref().cloned() {
-            self.s.memory().apply_semantics(&sem, &self.deps.task_id, &self.ep_ref().id);
+            self.s
+                .memory()
+                .apply_semantics(&sem, &self.deps.task_id, &self.ep_ref().id);
         }
         // A question about what the engine did or what the user asked it to
         // keep is answered from memory, never by looking at the screen.
@@ -1968,7 +2175,10 @@ impl Runner {
                     "resolve",
                     &q.about,
                     "local",
-                    &format!("a question about the {}: a fact the concept space knows how to read", name.to_lowercase()),
+                    &format!(
+                        "a question about the {}: a fact the concept space knows how to read",
+                        name.to_lowercase()
+                    ),
                 );
             }
         }
@@ -2009,7 +2219,11 @@ impl Runner {
         // A described look says what context it is looked for in.
         if let Some(kind) = res.params.get("scope").and_then(|v| v.as_str()) {
             if !kind.is_empty() {
-                let win = res.params.get("window").and_then(|v| v.as_str()).unwrap_or("");
+                let win = res
+                    .params
+                    .get("window")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 self.s.set_look_scope(kind, win);
             } else {
                 self.s.set_look_scope("", "");
@@ -2061,7 +2275,10 @@ impl Runner {
         // request that would break it is refused before anything is tried.
         if !self.deps.undo {
             if let Some(blocked) = self.s.memory().constraint_blocks(&res.action_id, &act_on) {
-                let why = format!("not done: it would break what you asked me to keep ({:?})", blocked.text);
+                let why = format!(
+                    "not done: it would break what you asked me to keep ({:?})",
+                    blocked.text
+                );
                 self.event("judge", &res.concept_id, "", &why);
                 return Err(self.fail(ctx, &why));
             }
@@ -2075,7 +2292,12 @@ impl Runner {
         }
         let (level, cwhy) = self.criticality(&res);
         if critical_rank(&level) >= 3 && !confirmed(&self.deps.request) {
-            self.event("judge", &res.concept_id, "", &format!("refused without confirmation: {cwhy}"));
+            self.event(
+                "judge",
+                &res.concept_id,
+                "",
+                &format!("refused without confirmation: {cwhy}"),
+            );
             return Err(self.fail(
                 ctx,
                 &format!(
@@ -2090,7 +2312,9 @@ impl Runner {
             if obs.is_none() && ctx.is_done() {
                 return Err(self.cancel(ctx));
             }
-            if !self.on_screen("de.lock-screen") || !obs.as_ref().is_some_and(|o| lock_screen_covers(o)) {
+            if !self.on_screen("de.lock-screen")
+                || !obs.as_ref().is_some_and(|o| lock_screen_covers(o))
+            {
                 return self.finish(STATUS_COMPLETED, "screen is already unlocked");
             }
             if self.unlock_screen(ctx) {
@@ -2140,7 +2364,9 @@ impl Runner {
         }
         // Updating the packages: a person opens a terminal and runs the update
         // there, visibly.
-        if (res.action_id == "act.update" || res.action_id == "act.upgrade") && !self.deps.behind_the_scenes {
+        if (res.action_id == "act.update" || res.action_id == "act.upgrade")
+            && !self.deps.behind_the_scenes
+        {
             let (handled, err) = self.package_update_step(ctx, &res, &act_on);
             if handled {
                 return err;
@@ -2212,14 +2438,25 @@ impl Runner {
             return err;
         }
         // Unknown/unlisted program launch.
-        if res.params.get("unknownProgram").and_then(|v| v.as_bool()).unwrap_or(false)
+        if res
+            .params
+            .get("unknownProgram")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
             && (res.action_id == "act.open" || res.action_id == "act.run")
         {
             return self.handle_unknown_program(ctx, &res);
         }
         // Search on the web, or a file/folder on this computer's disk.
-        if (res.action_id == "act.find" || res.action_id == "act.search") && res.params.contains_key("query") {
-            if res.params.get("web").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if (res.action_id == "act.find" || res.action_id == "act.search")
+            && res.params.contains_key("query")
+        {
+            if res
+                .params
+                .get("web")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
                 return self.web_search(ctx, &res);
             }
             return self.find_in_filesystem(ctx, &res);
@@ -2237,8 +2474,12 @@ impl Runner {
             self.bring_to_front(ctx, "desktop.web-browser", "web browser");
         }
         // Showing the time / panel clock.
-        if (res.concept_id == "de.panel-clock" || res.concept_id == "time" || res.concept_id == "fn.show-time")
-            && (res.action_id == "act.open" || res.action_id == "act.click" || res.action_id == "act.ask")
+        if (res.concept_id == "de.panel-clock"
+            || res.concept_id == "time"
+            || res.concept_id == "fn.show-time")
+            && (res.action_id == "act.open"
+                || res.action_id == "act.click"
+                || res.action_id == "act.ask")
         {
             return self.show_time(ctx, &res);
         }
@@ -2285,29 +2526,55 @@ impl Runner {
             }
             "act.close-tab" => {
                 if self.closing_browser_tab(&res, &act_on) {
-                    if res.params.get("newTab").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    if res
+                        .params
+                        .get("newTab")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
                         return self.close_new_browser_tabs(ctx, &res);
                     }
-                    if res.params.get("others").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    if res
+                        .params
+                        .get("others")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
                         return self.close_other_browser_tabs(ctx, &res);
                     }
                     if let Some(n) = res.params.get("count").and_then(|v| v.as_i64()) {
                         if n > 1 {
-                            let previous = res.params.get("previous").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let previous = res
+                                .params
+                                .get("previous")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
                             return self.close_browser_tabs(ctx, &res, n as i32, previous);
                         }
                     }
-                    if res.params.get("select").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()) {
+                    if res
+                        .params
+                        .get("select")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.is_empty())
+                    {
                         return self.close_named_browser_tab(ctx, &res);
                     }
-                    if res.params.get("tabPos").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()) {
+                    if res
+                        .params
+                        .get("tabPos")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.is_empty())
+                    {
                         return self.close_named_browser_tab(ctx, &res);
                     }
                     return self.close_browser_tab(ctx, &res);
                 }
             }
             "act.new-tab" => {
-                if self.s.graph().is_a(&act_on, "desktop.web-browser") || act_on == "desktop.web-browser" {
+                if self.s.graph().is_a(&act_on, "desktop.web-browser")
+                    || act_on == "desktop.web-browser"
+                {
                     if let Some(obs) = self.action_observation() {
                         if !self.browser_windows(&obs).is_empty() {
                             return self.open_browser_tabs(ctx, &res);
@@ -2316,7 +2583,9 @@ impl Runner {
                 }
             }
             "act.reopen-tab" => {
-                if self.s.graph().is_a(&act_on, "desktop.web-browser") || act_on == "desktop.web-browser" {
+                if self.s.graph().is_a(&act_on, "desktop.web-browser")
+                    || act_on == "desktop.web-browser"
+                {
                     return self.reopen_browser_tab(ctx, &res);
                 }
             }
@@ -2371,9 +2640,16 @@ impl Runner {
             }
             "act.close-all" | "act.close-others" => {
                 let except = res.action_id == "act.close-all" && says_except(&self.deps.request);
-                return self.close_all(ctx, &res, false, res.action_id == "act.close-others" || except);
+                return self.close_all(
+                    ctx,
+                    &res,
+                    false,
+                    res.action_id == "act.close-others" || except,
+                );
             }
-            "act.minimize-all" | "act.show-desktop" => return self.close_all(ctx, &res, true, false),
+            "act.minimize-all" | "act.show-desktop" => {
+                return self.close_all(ctx, &res, true, false);
+            }
             "act.reveal" => {
                 return self.close_all(ctx, &res, false, false);
             }
@@ -2412,7 +2688,8 @@ impl Runner {
         if res.action_id == "act.open" && self.s.graph().is_a(&res.concept_id, "program") {
             if let Some(obs) = self.observe(ctx, true) {
                 if !ctx.is_done() {
-                    self.open_baseline = self.visible_program_windows(&obs, &res.concept_id).len() as i32;
+                    self.open_baseline =
+                        self.visible_program_windows(&obs, &res.concept_id).len() as i32;
                     if self.open_baseline == 0 {
                         let min = self.minimized_windows(&obs, &res.concept_id, "");
                         if !min.is_empty() {
@@ -2426,7 +2703,8 @@ impl Runner {
                                     min.len()
                                 ),
                             );
-                            let shown = self.show_minimized(ctx, &res.concept_id, &res.concept_name);
+                            let shown =
+                                self.show_minimized(ctx, &res.concept_id, &res.concept_name);
                             if shown.0 {
                                 return self.finish(
                                     STATUS_COMPLETED,
@@ -2458,12 +2736,21 @@ impl Runner {
             if let Some(obs) = self.observe(ctx, true) {
                 if !ctx.is_done() {
                     let min = self.minimized_windows(&obs, &res.concept_id, "");
-                    if !min.is_empty() && self.visible_program_windows(&obs, &res.concept_id).is_empty() {
-                        let (ok, why) = self.restore_minimized_window(ctx, &min[0], &res.concept_name);
+                    if !min.is_empty()
+                        && self
+                            .visible_program_windows(&obs, &res.concept_id)
+                            .is_empty()
+                    {
+                        let (ok, why) =
+                            self.restore_minimized_window(ctx, &min[0], &res.concept_name);
                         if ok {
                             return self.finish(
                                 STATUS_COMPLETED,
-                                &format!("{}: {} was minimized; {why}", self.ep_ref().request, res.concept_name),
+                                &format!(
+                                    "{}: {} was minimized; {why}",
+                                    self.ep_ref().request,
+                                    res.concept_name
+                                ),
                             );
                         }
                     }
@@ -2486,22 +2773,42 @@ impl Runner {
                 if shown {
                     return self.finish(
                         STATUS_COMPLETED,
-                        &format!("{}: {} was already open; {why}", self.ep_ref().request, res.concept_name),
+                        &format!(
+                            "{}: {} was already open; {why}",
+                            self.ep_ref().request,
+                            res.concept_name
+                        ),
                     );
                 }
             }
-            let mut what = format!("already so — {} is on screen, nothing to do", res.concept_name);
+            let mut what = format!(
+                "already so — {} is on screen, nothing to do",
+                res.concept_name
+            );
             if matches!(
                 res.action_id.as_str(),
-                "act.close" | "act.close-all" | "act.minimize" | "act.minimize-all" | "act.show-desktop"
+                "act.close"
+                    | "act.close-all"
+                    | "act.minimize"
+                    | "act.minimize-all"
+                    | "act.show-desktop"
             ) {
-                what = format!("nothing to {} — no {} is on screen", res.action_name, res.concept_name);
+                what = format!(
+                    "nothing to {} — no {} is on screen",
+                    res.action_name, res.concept_name
+                );
             }
-            return self.finish(STATUS_COMPLETED, &format!("{}: {what}", self.ep_ref().request));
+            return self.finish(
+                STATUS_COMPLETED,
+                &format!("{}: {what}", self.ep_ref().request),
+            );
         }
         // A program that refuses to run as root: its known fix is applied
         // first, in the visible terminal (closed after), or the request fails.
-        if res.action_id == "act.open" && self.s.graph().is_a(&res.concept_id, "program") && self.any_command_installed(&res.concept_id) {
+        if res.action_id == "act.open"
+            && self.s.graph().is_a(&res.concept_id, "program")
+            && self.any_command_installed(&res.concept_id)
+        {
             let owned = self.term_owned;
             let why = self.allow_root_launch(ctx, &res, &res.concept_id);
             if !why.is_empty() {
@@ -2515,7 +2822,12 @@ impl Runner {
         if plans.is_empty() {
             // The concept space has no way: ask outside for the missing
             // knowledge, then look again.
-            self.event("judge", &res.concept_id, "", "no way is known; asking outside for one");
+            self.event(
+                "judge",
+                &res.concept_id,
+                "",
+                "no way is known; asking outside for one",
+            );
             self.ask_outside(ctx, &res, &act_on);
             plans = self.s.plans(&res.action_id, &act_on);
         }
@@ -2540,7 +2852,12 @@ impl Runner {
         }
         for (i, p) in plans.iter().enumerate() {
             let desc = self.describe_plan(p);
-            self.event("plan", &res.concept_id, "", &format!("way {}/{}: {desc}", i + 1, plans.len()));
+            self.event(
+                "plan",
+                &res.concept_id,
+                "",
+                &format!("way {}/{}: {desc}", i + 1, plans.len()),
+            );
         }
 
         self.set_phase(PHASE_OBSERVE);
@@ -2614,7 +2931,9 @@ impl Runner {
         // goal is executable is planned from both ends and walked step by step.
         let facts = self.plan_facts(self.s.latest_frame().as_ref());
         let (_, missing) = self.goal_executable(&res, &facts);
-        if (!missing.is_empty() || self.usable_plans(&plans, &res, &act_on).is_empty()) && !removing_goal(&res.action_id) {
+        if (!missing.is_empty() || self.usable_plans(&plans, &res, &act_on).is_empty())
+            && !removing_goal(&res.action_id)
+        {
             let path = self.plan_path(&res, &facts);
             if !path.is_empty() {
                 let reqs: Vec<String> = path.iter().map(|st| st.request.clone()).collect();
@@ -2642,7 +2961,13 @@ impl Runner {
                     }
                     self.subtask(
                         2,
-                        &format!("Path step {} of {}: {} ({})", i + 1, path.len(), st.request, st.why),
+                        &format!(
+                            "Path step {} of {}: {} ({})",
+                            i + 1,
+                            path.len(),
+                            st.request,
+                            st.why
+                        ),
                         true,
                         None,
                     );
@@ -2654,13 +2979,22 @@ impl Runner {
                     self.s.set_look_target(&saved_target);
                     self.s.set_look_scope(&saved_scope_kind, &saved_scope_win);
                     if let Err(e) = res_run {
-                        Err(self.fail(ctx, &format!("{goal} needs {} first, and that step did not succeed: {e}", st.request)));
+                        Err(self.fail(
+                            ctx,
+                            &format!(
+                                "{goal} needs {} first, and that step did not succeed: {e}",
+                                st.request
+                            ),
+                        ));
                     }
                     let nep = nr.episode();
                     if !nep.outcome.is_empty() && nep.outcome != STATUS_COMPLETED {
                         Err(self.fail(
                             ctx,
-                            &format!("{goal} needs {} first, and that step did not succeed: {}", st.request, nep.summary),
+                            &format!(
+                                "{goal} needs {} first, and that step did not succeed: {}",
+                                st.request, nep.summary
+                            ),
                         ));
                     }
                     sleep_ctx(ctx, Duration::from_millis(300));
@@ -2727,7 +3061,11 @@ impl Runner {
                 notes.clear();
                 self.subtask(
                     2,
-                    &format!("Try again (round {}): observe screen and recognize {}", round + 1, res.concept_name),
+                    &format!(
+                        "Try again (round {}): observe screen and recognize {}",
+                        round + 1,
+                        res.concept_name
+                    ),
                     true,
                     None,
                 );
@@ -2758,7 +3096,12 @@ impl Runner {
                 let way_key = || format!("{}|{}", plan.edge_id, self.describe_plan(&plan));
                 if way_fails.get(&way_key()).copied().unwrap_or(0) >= 2 {
                     let desc = self.describe_plan(&plan);
-                    self.event("plan", &res.concept_id, "", &format!("way {desc} dropped: it failed twice"));
+                    self.event(
+                        "plan",
+                        &res.concept_id,
+                        "",
+                        &format!("way {desc} dropped: it failed twice"),
+                    );
                     dropped += 1;
                     continue;
                 }
@@ -2778,12 +3121,23 @@ impl Runner {
                         "",
                         "a context menu is already open: right-clicking again would close it; the menu is closed and this way given up",
                     );
-                    self.close_after(ctx, &Plan { target: C_MENU.to_string(), ..Default::default() });
+                    self.close_after(
+                        ctx,
+                        &Plan {
+                            target: C_MENU.to_string(),
+                            ..Default::default()
+                        },
+                    );
                     *way_fails.entry(way_key()).or_insert(0) += 2;
                     continue;
                 }
                 let desc = self.describe_plan(&plan);
-                self.event("plan", &res.concept_id, "", &format!("try way {}/{}: {desc}", pi + 1, usable.len()));
+                self.event(
+                    "plan",
+                    &res.concept_id,
+                    "",
+                    &format!("try way {}/{}: {desc}", pi + 1, usable.len()),
+                );
                 // A menu an earlier way opened is closed before a way that does
                 // not use it.
                 if pi > 0
@@ -2791,12 +3145,23 @@ impl Runner {
                     && !self.s.graph().is_a(&plan.target, C_MENU)
                     && plan.target != "desktop.menu-entry"
                 {
-                    self.close_after(ctx, &Plan { target: C_MENU.to_string(), ..Default::default() });
+                    self.close_after(
+                        ctx,
+                        &Plan {
+                            target: C_MENU.to_string(),
+                            ..Default::default()
+                        },
+                    );
                 }
                 let mut cmds = self.commands_for(&res, &plan);
                 if plan.primitive == "act.run" && cmds.is_empty() {
                     let desc = self.describe_plan(&plan);
-                    self.event("plan", &res.concept_id, "", &format!("way {desc} skipped: no command is known for it"));
+                    self.event(
+                        "plan",
+                        &res.concept_id,
+                        "",
+                        &format!("way {desc} skipped: no command is known for it"),
+                    );
                     continue;
                 }
                 let mut tries: i32 = 2; // up to two instances per way…
@@ -2866,12 +3231,17 @@ impl Runner {
                                     "recognize",
                                     &plan.target,
                                     "",
-                                    &format!("the way acts on the {name} on screen, for the {}", res.concept_name),
+                                    &format!(
+                                        "the way acts on the {name} on screen, for the {}",
+                                        res.concept_name
+                                    ),
                                 );
                                 inst = Some(direct);
                             }
                         }
-                        if inst.is_none() && !self.reached.get(&plan.target).copied().unwrap_or(false) {
+                        if inst.is_none()
+                            && !self.reached.get(&plan.target).copied().unwrap_or(false)
+                        {
                             self.reached.insert(plan.target.clone(), true);
                             if self.produce(ctx, &res, &plan) {
                                 // What the way needs was brought on screen: look
@@ -2898,18 +3268,24 @@ impl Runner {
                         }
                     } else {
                         inst = self.recognize(ctx, &act_on);
-                        if inst.is_none() && !plan.target.is_empty() && plan.primitive == "act.run" {
+                        if inst.is_none() && !plan.target.is_empty() && plan.primitive == "act.run"
+                        {
                             // The way runs a command where the desktop runs
                             // commands: that place (its run dialog) is acted on.
                             inst = self.recognize(ctx, &plan.target);
-                            if inst.is_none() && !self.reached.get(&plan.target).copied().unwrap_or(false) {
+                            if inst.is_none()
+                                && !self.reached.get(&plan.target).copied().unwrap_or(false)
+                            {
                                 self.reached.insert(plan.target.clone(), true);
                                 if self.produce(ctx, &res, &plan) {
                                     continue;
                                 }
                             }
                             if inst.is_none() {
-                                notes.push(format!("no {} could be opened to run a command", short_name(&plan.target)));
+                                notes.push(format!(
+                                    "no {} could be opened to run a command",
+                                    short_name(&plan.target)
+                                ));
                                 break;
                             }
                         }
@@ -3032,15 +3408,25 @@ impl Runner {
                         }
                     }
                     let Some(inst) = inst else {
-                        self.subtask(2, &format!("No instance of {} identified", res.concept_name), false, None);
+                        self.subtask(
+                            2,
+                            &format!("No instance of {} identified", res.concept_name),
+                            false,
+                            None,
+                        );
                         if !self.selector_miss.is_empty() {
                             notes.push(self.selector_miss.clone());
                         }
                         if notes.is_empty() {
-                            if self.s.graph().is_a(&act_on, "program") && self.s.graph().has_part_to(&act_on, C_WINDOW) {
+                            if self.s.graph().is_a(&act_on, "program")
+                                && self.s.graph().has_part_to(&act_on, C_WINDOW)
+                            {
                                 // A program is on screen through its window: with
                                 // no window there is nothing of it to see.
-                                notes.push(format!("no window of the {} on screen", res.concept_name));
+                                notes.push(format!(
+                                    "no window of the {} on screen",
+                                    res.concept_name
+                                ));
                             } else {
                                 notes.push(format!(
                                     "no instance of {:?} on screen ({})",
@@ -3078,7 +3464,12 @@ impl Runner {
                     if let Err(e) = self.s.flush() {
                         logf(format!("flush failed: {e}"));
                     }
-                    self.subtask(5, &format!("Learned from {} outcome", att.outcome), false, None);
+                    self.subtask(
+                        5,
+                        &format!("Learned from {} outcome", att.outcome),
+                        false,
+                        None,
+                    );
                     if !ok
                         && res.action_id == "act.open"
                         && self.s.graph().is_a(&act_on, "program")
@@ -3136,7 +3527,11 @@ impl Runner {
                                         let desc = self.describe_plan(&plan);
                                         return self.finish(
                                             STATUS_COMPLETED,
-                                            &format!("{}: {desc}; {}", self.ep_ref().request, self.verify_note),
+                                            &format!(
+                                                "{}: {desc}; {}",
+                                                self.ep_ref().request,
+                                                self.verify_note
+                                            ),
                                         );
                                     }
                                 }
@@ -3214,7 +3609,12 @@ impl Runner {
             if dropped > 0 && dropped == usable.len() {
                 // The supervisor: every way has failed twice — another round
                 // would only repeat what is known not to work.
-                self.event("judge", &res.concept_id, "", "every way has failed twice: stop here rather than repeat them");
+                self.event(
+                    "judge",
+                    &res.concept_id,
+                    "",
+                    "every way has failed twice: stop here rather than repeat them",
+                );
                 break;
             }
             // Fast-fail if we tried to open a known program that has no
@@ -3244,9 +3644,15 @@ impl Runner {
             notes.push("no usable way".to_string());
         }
         if timed_out() {
-            notes.push(format!("gave up after {} of trying", fmt_duration_secs(self.deps.max_time)));
+            notes.push(format!(
+                "gave up after {} of trying",
+                fmt_duration_secs(self.deps.max_time)
+            ));
         }
-        Err(self.fail(ctx, &format!("{goal} did not succeed: {}", uniq_strings(notes).join("; "))))
+        Err(self.fail(
+            ctx,
+            &format!("{goal} did not succeed: {}", uniq_strings(notes).join("; ")),
+        ))
     }
 }
 
@@ -3305,7 +3711,9 @@ impl Runner {
         let cur = self.deps.cursor.as_ref().and_then(|c| c());
         let has_cursor = cur.is_some();
         let cur = cur.unwrap_or_default();
-        let obs = self.s.new_observation(Some(img), &windows, cur, has_cursor, latency);
+        let obs = self
+            .s
+            .new_observation(Some(img), &windows, cur, has_cursor, latency);
         obs.set_host_x11(self.host_x11);
         obs.set_read_text(full);
         if !full {
@@ -3401,15 +3809,25 @@ impl Runner {
                     }
                 }
             }
-            kept.sort_by(|a, b| b.posterior.partial_cmp(&a.posterior).unwrap_or(std::cmp::Ordering::Equal));
-            seen.sort_by(|a, b| b.posterior.partial_cmp(&a.posterior).unwrap_or(std::cmp::Ordering::Equal));
+            kept.sort_by(|a, b| {
+                b.posterior
+                    .partial_cmp(&a.posterior)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            seen.sort_by(|a, b| {
+                b.posterior
+                    .partial_cmp(&a.posterior)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
             self.ep_mut().on_screen = kept.clone();
             self.seen = seen.clone();
             self.s.set_seen_on_screen(kept.clone());
             // Working memory follows what is on screen even when nothing
             // moved: last-seen times stay fresh and anything no longer
             // identified is marked gone.
-            self.s.memory().sync_observation(obs.at, &seen, self.s.graph());
+            self.s
+                .memory()
+                .sync_observation(obs.at, &seen, self.s.graph());
             // A panel and an open menu keep their pixel evidence on the frame
             // too: their probers are cheap.
             for id in [C_PANEL, C_MENU, "de.lock-screen"] {
@@ -3439,10 +3857,24 @@ impl Runner {
             // page's own bounds first so the letter reader skips the page's
             // labels.
             if !self.browser_windows(obs).is_empty() {
-                let _ = self.s.ensure_evidence(&Ctx::background(), obs, "web.page", 0);
-                let _ = self.s.ensure_prober(&Ctx::background(), obs, "pixel.page-text", "web.page.button", "web.page");
+                let _ = self
+                    .s
+                    .ensure_evidence(&Ctx::background(), obs, "web.page", 0);
+                let _ = self.s.ensure_prober(
+                    &Ctx::background(),
+                    obs,
+                    "pixel.page-text",
+                    "web.page.button",
+                    "web.page",
+                );
             }
-            let _ = self.s.ensure_prober(&Ctx::background(), obs, "pixel.letters", "desktop.label", "desktop.label");
+            let _ = self.s.ensure_prober(
+                &Ctx::background(),
+                obs,
+                "pixel.letters",
+                "desktop.label",
+                "desktop.label",
+            );
             // The keys around the digits read, before anything is evaluated.
             self.s.pad_keys_from_digits(obs);
         }
@@ -3458,7 +3890,11 @@ impl Runner {
                 }
             }
         }
-        on_screen.sort_by(|a, b| b.posterior.partial_cmp(&a.posterior).unwrap_or(std::cmp::Ordering::Equal));
+        on_screen.sort_by(|a, b| {
+            b.posterior
+                .partial_cmp(&a.posterior)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         // Everything identified is what working memory tracks. The on-screen
         // summary below is only what the UI shows, capped.
         self.seen = on_screen.clone();
@@ -3499,7 +3935,11 @@ impl Runner {
                 Arc::new(i)
             })
             .collect();
-        on_screen.sort_by(|a, b| b.posterior.partial_cmp(&a.posterior).unwrap_or(std::cmp::Ordering::Equal));
+        on_screen.sort_by(|a, b| {
+            b.posterior
+                .partial_cmp(&a.posterior)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         self.ep_mut().on_screen = on_screen.clone();
         self.s.set_seen_on_screen(on_screen);
         // Keys are the buttons around their digits; the digit buttons the
@@ -3507,13 +3947,19 @@ impl Runner {
         self.s.pad_keys_from_digits(obs);
         self.s.infer_pad_digits(obs);
         let seen = self.seen.clone();
-        self.s.memory().sync_observation(obs.at, &seen, self.s.graph());
+        self.s
+            .memory()
+            .sync_observation(obs.at, &seen, self.s.graph());
         if spike {
             self.event(
                 "spike",
                 "",
                 "",
-                &format!("entropy {:.3} ≥ {:.3}: concepts revalidated", entropy, self.s.config().entropy_spike),
+                &format!(
+                    "entropy {:.3} ≥ {:.3}: concepts revalidated",
+                    entropy,
+                    self.s.config().entropy_spike
+                ),
             );
         }
         if let Some(t) = self.ep_ref().target.as_ref().map(|t| t.concept_id.clone()) {
@@ -3572,7 +4018,11 @@ pub fn drop_same_rect(list: Vec<Arc<Instance>>, drop: &str, keep: &str) -> Vec<A
 /// come before the second of any.
 pub fn one_of_each_kind_first(list: Vec<Arc<Instance>>) -> Vec<Arc<Instance>> {
     let mut sorted = list;
-    sorted.sort_by(|a, b| b.posterior.partial_cmp(&a.posterior).unwrap_or(std::cmp::Ordering::Equal));
+    sorted.sort_by(|a, b| {
+        b.posterior
+            .partial_cmp(&a.posterior)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     let mut seen_kind: HashMap<String, i32> = HashMap::new();
     let mut first: Vec<Arc<Instance>> = Vec::new();
     let mut rest: Vec<Arc<Instance>> = Vec::new();
@@ -3593,7 +4043,9 @@ pub fn one_of_each_kind_first(list: Vec<Arc<Instance>>) -> Vec<Arc<Instance>> {
 /// a tooltip under it): then the pointer stays where the action put it.
 pub fn cursor_expectation(exps: &[Arc<ExpectationState>]) -> bool {
     exps.iter().any(|e| {
-        e.concept_id == "desktop.cursor" || e.relation == "cursor-on-acted" || e.concept_id == "desktop.tooltip"
+        e.concept_id == "desktop.cursor"
+            || e.relation == "cursor-on-acted"
+            || e.concept_id == "desktop.tooltip"
     })
 }
 
@@ -3618,14 +4070,21 @@ impl Runner {
     /// Whether any of a concept's probers reads the environment rather than
     /// pixels.
     pub fn has_env_prober(&self, c: &Concept) -> bool {
-        c.probers
-            .iter()
-            .any(|pid| self.s.registry().get(pid).is_some_and(|p| p.kind() == "env"))
+        c.probers.iter().any(|pid| {
+            self.s
+                .registry()
+                .get(pid)
+                .is_some_and(|p| p.kind() == "env")
+        })
     }
 
     /// Evaluates the target concept of the episode.
     pub fn evaluate_target(&mut self, obs: &Arc<Observation>, concept_id: &str) {
-        let mut instances = self.s.new_evaluator(obs).evaluate(&Ctx::background(), concept_id, self.s.config().max_anchors);
+        let mut instances = self.s.new_evaluator(obs).evaluate(
+            &Ctx::background(),
+            concept_id,
+            self.s.config().max_anchors,
+        );
         instances.truncate(6);
         self.ep_mut().instances = instances.clone();
         if let Some(first) = instances.first() {
@@ -3635,7 +4094,10 @@ impl Runner {
                 self.best_chain = first.chain.clone();
                 for item in &first.chain {
                     if item.status == STATUS_FAILED {
-                        self.best_reason = format!("best candidate failed {:?} ({})", item.concept_name, item.note);
+                        self.best_reason = format!(
+                            "best candidate failed {:?} ({})",
+                            item.concept_name, item.note
+                        );
                         break;
                     }
                 }
@@ -3663,14 +4125,21 @@ impl Runner {
             .cloned()
             .collect();
         for inst in prev {
-            if inst.concept_id != concept_id || !inst.identified || inst.rejected || self.was_failed(inst.rect) {
+            if inst.concept_id != concept_id
+                || !inst.identified
+                || inst.rejected
+                || self.was_failed(inst.rect)
+            {
                 continue;
             }
             if instance_minimized(&inst) {
                 continue;
             }
             if !obs.same_pixels
-                && inst.anchor.as_ref().is_some_and(|a| a.detail_bool("fullyOccluded"))
+                && inst
+                    .anchor
+                    .as_ref()
+                    .is_some_and(|a| a.detail_bool("fullyOccluded"))
             {
                 continue;
             }
@@ -3716,7 +4185,10 @@ impl Runner {
             "recognize",
             concept_id,
             "",
-            &format!("the frame carried no evidence (nothing changed): looked for the {} here", c.name),
+            &format!(
+                "the frame carried no evidence (nothing changed): looked for the {} here",
+                c.name
+            ),
         );
         ran
     }
@@ -3741,10 +4213,21 @@ impl Runner {
                 learned += 1;
             }
         }
-        let cmd = self.plan.params.get("cmd").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let cmd = self
+            .plan
+            .params
+            .get("cmd")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         if !cmd.is_empty() {
             let cmd_hit = hit || att.outcome != "error";
-            let act_on = self.ep_ref().target.as_ref().map(|t| t.act_on.clone()).unwrap_or_default();
+            let act_on = self
+                .ep_ref()
+                .target
+                .as_ref()
+                .map(|t| t.act_on.clone())
+                .unwrap_or_default();
             let mut lineage = vec![act_on.clone()];
             lineage.extend(self.s.graph().lineage(&act_on));
             for cid in lineage {
@@ -3783,7 +4266,13 @@ impl Runner {
     }
 
     /// Reports a subtask to the task host.
-    pub fn subtask(&mut self, id: i32, desc: &str, active: bool, action: Option<Map<String, Value>>) {
+    pub fn subtask(
+        &mut self,
+        id: i32,
+        desc: &str,
+        active: bool,
+        action: Option<Map<String, Value>>,
+    ) {
         let Some(rep) = &self.deps.reporter else {
             return;
         };
@@ -3843,7 +4332,9 @@ impl Runner {
     pub fn record_action(&mut self, concept_id: &str, concept_name: &str, summary: &str) {
         self.last_action_at = Utc::now();
         self.event("act", concept_id, "", summary);
-        self.s.memory().record_action(concept_id, concept_name, summary);
+        self.s
+            .memory()
+            .record_action(concept_id, concept_name, summary);
     }
 
     /// The display name of a concept (its id when unknown).
@@ -3872,7 +4363,10 @@ impl Runner {
 
     /// The pixels probed to confirm the last expectation.
     pub fn last_probe_count(&self) -> usize {
-        self.s.latest_frame().map(|f| f.pixels_probed()).unwrap_or(0)
+        self.s
+            .latest_frame()
+            .map(|f| f.pixels_probed())
+            .unwrap_or(0)
     }
 
     /// The name of the first expected outcome.
@@ -3919,16 +4413,23 @@ impl Runner {
             None => (String::new(), String::new()),
         };
         let dur_ms = (Utc::now() - self.ep_ref().started_at).num_milliseconds();
-        self.s
-            .memory()
-            .record_event("task-end", &target, &target_name, &format!("{status}: {msg}"), dur_ms);
+        self.s.memory().record_event(
+            "task-end",
+            &target,
+            &target_name,
+            &format!("{status}: {msg}"),
+            dur_ms,
+        );
         // A file-system step remembers what it changed on disk and which
         // windows were opened, before the episode is written down.
         if let Some(fs_res) = self.fs_step_res.clone() {
             if status == STATUS_COMPLETED {
                 let fctx = self.task_ctx();
                 self.record_fs_effect(&fctx, &fs_res);
-                if matches!(fs_res.action_id.as_str(), "act.open" | "act.create" | "act.rename" | "act.delete") {
+                if matches!(
+                    fs_res.action_id.as_str(),
+                    "act.open" | "act.create" | "act.rename" | "act.delete"
+                ) {
                     let idx = self.ep_ref().attempts.len() as i32 + 1;
                     let att = Attempt {
                         index: idx,
@@ -3955,8 +4456,18 @@ impl Runner {
         let rec = EpisodeRecord {
             id: self.ep_ref().id.clone(),
             task_id: self.ep_ref().task_id.clone(),
-            target: self.ep_ref().target.as_ref().map(|t| t.concept_id.clone()).unwrap_or_default(),
-            action: self.ep_ref().target.as_ref().map(|t| t.action_id.clone()).unwrap_or_default(),
+            target: self
+                .ep_ref()
+                .target
+                .as_ref()
+                .map(|t| t.concept_id.clone())
+                .unwrap_or_default(),
+            action: self
+                .ep_ref()
+                .target
+                .as_ref()
+                .map(|t| t.action_id.clone())
+                .unwrap_or_default(),
             status: status.to_string(),
             attempts: self.ep_ref().attempts.len() as i32,
             started_at: self.ep_ref().started_at,
@@ -3965,7 +4476,8 @@ impl Runner {
             detail: Some(detail),
         };
         self.s.push_episode(rec);
-        self.s.set_current_episode(Some(Arc::new(self.ep_ref().clone())));
+        self.s
+            .set_current_episode(Some(Arc::new(self.ep_ref().clone())));
         self.emit(true);
         if let Some(rep) = &self.deps.reporter {
             rep.update_task_status(&self.deps.task_id, status, &msg);
@@ -4073,11 +4585,7 @@ pub fn fmt_rect(r: Rect) -> String {
 
 /// A bool as 0.0 / 1.0 (Go's `boolF`).
 pub fn bool_f(b: bool) -> f64 {
-    if b {
-        1.0
-    } else {
-        0.0
-    }
+    if b { 1.0 } else { 0.0 }
 }
 
 /// The label of a wait duration in ms (Go's `waitLabel`).
@@ -4100,7 +4608,10 @@ pub fn settling(pending: &[Arc<ExpectationState>]) -> bool {
 /// Whether an action removes a goal: such a goal is never reached by bringing
 /// its target on screen first (Go's `removingGoal`).
 pub fn removing_goal(action_id: &str) -> bool {
-    matches!(action_id, "act.close" | "act.minimize" | "act.close-all" | "act.minimize-all" | "act.show-desktop")
+    matches!(
+        action_id,
+        "act.close" | "act.minimize" | "act.close-all" | "act.minimize-all" | "act.show-desktop"
+    )
 }
 
 /// Whether the request names one window of its program rather than the
@@ -4110,7 +4621,10 @@ pub fn singles_out_one_window(request: &str) -> bool {
     let low = request.to_lowercase();
     let toks = tokenize(&low);
     for t in &toks {
-        if matches!(t.as_str(), "window" | "one" | "this" | "that" | "active" | "focused" | "current") {
+        if matches!(
+            t.as_str(),
+            "window" | "one" | "this" | "that" | "active" | "focused" | "current"
+        ) {
             return true;
         }
     }
@@ -4123,9 +4637,11 @@ pub fn singles_out_one_window(request: &str) -> bool {
 /// The application window ids of the window manager's list: what undo
 /// compares before and after an action (Go's `appWindowIDs`).
 pub fn app_window_ids(ws: &[X11Window]) -> Vec<u32> {
-    ws.iter().filter(|w| w.app() && !w.minimized && w.id != 0).map(|w| w.id).collect()
+    ws.iter()
+        .filter(|w| w.app() && !w.minimized && w.id != 0)
+        .map(|w| w.id)
+        .collect()
 }
-
 
 // ---------------------------------------------------------------------------
 // Plans: describePlan, fillPlanCommand (Go 2311-2371)
@@ -4134,11 +4650,21 @@ pub fn app_window_ids(ws: &[X11Window]) -> Vec<u32> {
 impl Runner {
     /// Fills a command way's template for the request and keeps the filled
     /// command in the plan (Go's `fillPlanCommand`).
-    pub fn fill_plan_command(&mut self, res: &Resolution, plan: &mut Plan) -> anyhow::Result<String> {
-        let tmpl = plan.params.get("cmd").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    pub fn fill_plan_command(
+        &mut self,
+        res: &Resolution,
+        plan: &mut Plan,
+    ) -> anyhow::Result<String> {
+        let tmpl = plan
+            .params
+            .get("cmd")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let filled = self.fill_command(res, &tmpl)?;
         if !filled.is_empty() {
-            plan.params.insert("cmd".into(), Value::String(filled.clone()));
+            plan.params
+                .insert("cmd".into(), Value::String(filled.clone()));
         }
         Ok(filled)
     }
@@ -4154,7 +4680,11 @@ impl Runner {
             }
             short_name(id)
         };
-        let dir = p.params.get("direction").and_then(|v| v.as_str()).unwrap_or("");
+        let dir = p
+            .params
+            .get("direction")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let sp = p.params.get("speed").and_then(|v| v.as_str()).unwrap_or("");
         let mut speed_part = String::new();
         if !dir.is_empty() {
@@ -4212,7 +4742,9 @@ impl Runner {
             let Some(obs) = self.observe(ctx, true) else {
                 return (None, None);
             };
-            let mut pairs = self.s.representatives(ctx, Some(&obs), &res.concept_id, &plan.target);
+            let mut pairs = self
+                .s
+                .representatives(ctx, Some(&obs), &res.concept_id, &plan.target);
             // The representative whose pattern matched best is tried first.
             pairs.sort_by(|a, b| {
                 let ca = a.1.anchor.as_ref().map(|e| e.conf).unwrap_or(0.0);
@@ -4337,7 +4869,10 @@ impl Runner {
                                 "learn",
                                 &owner,
                                 "pixel.prototype",
-                                &format!("pattern of the {} captured ({})", target.concept_name, res.concept_name),
+                                &format!(
+                                    "pattern of the {} captured ({})",
+                                    target.concept_name, res.concept_name
+                                ),
                             );
                         }
                     }
@@ -4355,7 +4890,10 @@ impl Runner {
                                 "learn",
                                 &res.concept_id,
                                 "pixel.prototype",
-                                &format!("pattern of the resulting {} captured for {}", e.concept_name, res.concept_name),
+                                &format!(
+                                    "pattern of the resulting {} captured for {}",
+                                    e.concept_name, res.concept_name
+                                ),
                             );
                         }
                     }
@@ -4367,7 +4905,13 @@ impl Runner {
     /// Opens what the ways need and what is not on screen: for every
     /// requirement that the concept space knows a program command for, the
     /// program is started and looked for. Reports whether anything was opened.
-    pub fn open_requirements(&mut self, ctx: &Ctx, plans: &[Plan], res: &Resolution, act_on: &str) -> bool {
+    pub fn open_requirements(
+        &mut self,
+        ctx: &Ctx,
+        plans: &[Plan],
+        res: &Resolution,
+        act_on: &str,
+    ) -> bool {
         let mut opened = false;
         let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
         for p in plans {
@@ -4393,7 +4937,10 @@ impl Runner {
                     concept_name: c.name.clone(),
                     ..Default::default()
                 },
-                &Plan { command: true, ..Default::default() },
+                &Plan {
+                    command: true,
+                    ..Default::default()
+                },
             );
             if cands.is_empty() {
                 continue;
@@ -4402,11 +4949,18 @@ impl Runner {
                 "plan",
                 &res.concept_id,
                 "",
-                &format!("{} is needed first and not on screen: starting it ({})", c.name, cands[0]),
+                &format!(
+                    "{} is needed first and not on screen: starting it ({})",
+                    c.name, cands[0]
+                ),
             );
             self.subtask(
                 2,
-                &format!("Open the {} (needed to {})", c.name.to_lowercase(), res.action_name),
+                &format!(
+                    "Open the {} (needed to {})",
+                    c.name.to_lowercase(),
+                    res.action_name
+                ),
                 true,
                 None,
             );
@@ -4414,7 +4968,12 @@ impl Runner {
                 return false;
             };
             if let Err(err) = act.run(ctx, &cands[0]) {
-                self.event("plan", &req, "", &format!("could not start {}: {err}", c.name));
+                self.event(
+                    "plan",
+                    &req,
+                    "",
+                    &format!("could not start {}: {err}", c.name),
+                );
                 continue;
             }
             for _ in 0..6 {
@@ -4428,7 +4987,12 @@ impl Runner {
             }
             if self.on_screen(&req) {
                 opened = true;
-                self.event("met", &req, "", &format!("the {} is on screen now", c.name.to_lowercase()));
+                self.event(
+                    "met",
+                    &req,
+                    "",
+                    &format!("the {} is on screen now", c.name.to_lowercase()),
+                );
             }
         }
         opened
@@ -4446,7 +5010,11 @@ impl Runner {
         // host in the background is the last resort.
         let program = self.s.graph().is_a(&res.act_on, "program");
         let rank = |p: &Plan| -> i32 {
-            let host_cmd = p.command && p.params.get("host").and_then(|v| v.as_bool()).unwrap_or(false);
+            let host_cmd = p.command
+                && p.params
+                    .get("host")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
             let generic = p.scope.is_empty() && p.target.is_empty();
             if host_cmd && !program {
                 2
@@ -4471,7 +5039,10 @@ impl Runner {
                     "plan",
                     &res.concept_id,
                     "",
-                    &format!("way {desc} skipped: no command for {} is known", res.concept_name),
+                    &format!(
+                        "way {desc} skipped: no command for {} is known",
+                        res.concept_name
+                    ),
                 );
                 continue;
             }
@@ -4494,8 +5065,10 @@ impl Runner {
         // A way that runs the program's own installed command needs nothing
         // found on screen first, so it leads over everything that still
         // depends on a menu, a launcher, an application finder or a dialog.
-        let cmds_cache: Vec<(Plan, Vec<String>)> =
-            out.iter().map(|p| (p.clone(), self.commands_for(res, p))).collect();
+        let cmds_cache: Vec<(Plan, Vec<String>)> = out
+            .iter()
+            .map(|p| (p.clone(), self.commands_for(res, p)))
+            .collect();
         let is_direct_command = |p: &Plan, cmds: &[String]| -> bool {
             if !p.command || !p.target.is_empty() {
                 return false;
@@ -4511,7 +5084,10 @@ impl Runner {
         };
         // Giving the background (the desktop's surface) a color: the
         // desktop's own command sets it; a right-click only opens its menu.
-        if res.action_id == "act.set" && is_color_setting(res) && is_background_thing(self.s.graph(), &res.concept_id) {
+        if res.action_id == "act.set"
+            && is_color_setting(res)
+            && is_background_thing(self.s.graph(), &res.concept_id)
+        {
             let has_cmd = out.iter().any(|p| p.primitive == "act.run" && p.command);
             if has_cmd {
                 let mut kept = Vec::new();
@@ -4625,7 +5201,12 @@ impl Runner {
         if let Some(mut res) = resolve_local_ctx(&graph, &self.deps.request, &rc) {
             res.by = "local".to_string();
             let tokens = res.tokens.join(" ");
-            self.event("resolve", &res.concept_id, "", &format!("local tokenizer: {tokens}"));
+            self.event(
+                "resolve",
+                &res.concept_id,
+                "",
+                &format!("local tokenizer: {tokens}"),
+            );
             self.emit(true);
             return Some(res);
         }
@@ -4683,7 +5264,11 @@ pub fn is_color_setting(res: &Resolution) -> bool {
     if res.params.get("property").and_then(|v| v.as_str()) == Some("color") {
         return true;
     }
-    let v = res.params.get("value").and_then(|v| v.as_str()).unwrap_or("");
+    let v = res
+        .params
+        .get("value")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     v == "random" || v.starts_with("color.")
 }
 
@@ -4692,7 +5277,9 @@ pub fn is_color_setting(res: &Resolution) -> bool {
 pub fn is_background_thing(g: &Graph, id: &str) -> bool {
     let mut lineage = vec![id.to_string()];
     lineage.extend(g.lineage(id));
-    lineage.iter().any(|cid| cid == "background" || cid == "desktop.wallpaper")
+    lineage
+        .iter()
+        .any(|cid| cid == "background" || cid == "desktop.wallpaper")
 }
 
 // ---------------------------------------------------------------------------
@@ -4755,7 +5342,9 @@ impl Runner {
                 || concept_id == C_WINDOW
                 || self.s.graph().is_a(concept_id, C_WINDOW);
             let real_window = |inst: &Arc<Instance>| -> bool {
-                inst.anchor.as_ref().is_some_and(|a| a.prober_id == "x11.windows")
+                inst.anchor
+                    .as_ref()
+                    .is_some_and(|a| a.prober_id == "x11.windows")
             };
             // A described look is what the request is about: what the look
             // prober found and how well it fits ranks the candidates first.
@@ -4768,11 +5357,16 @@ impl Runner {
                     // found.
                     let overlap = e.rect.intersection(&inst.rect).area();
                     let same = e.rect.iou(&inst.rect) >= 0.7
-                        || ((e.rect.x0 - inst.rect.x0).abs() <= 6 && (e.rect.y0 - inst.rect.y0).abs() <= 6)
+                        || ((e.rect.x0 - inst.rect.x0).abs() <= 6
+                            && (e.rect.y0 - inst.rect.y0).abs() <= 6)
                         || (inst.rect.area() > 0 && overlap * 10 >= inst.rect.area() * 7)
                         || (e.rect.area() > 0 && overlap * 10 >= e.rect.area() * 7);
                     if same {
-                        let s = e.details.get("lookScore").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let s = e
+                            .details
+                            .get("lookScore")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
                         return (s, true);
                     }
                 }
@@ -4806,10 +5400,15 @@ impl Runner {
                 // A page element named by its kind may be a link of the page
                 // where the page draws no filled button (and the other way
                 // round).
-                let sib = if concept_id == "web.page.link" { "web.page.button" } else { "web.page.link" };
+                let sib = if concept_id == "web.page.link" {
+                    "web.page.button"
+                } else {
+                    "web.page.link"
+                };
                 instances.extend(self.program_instances(ctx, &obs, sib, max_anchors));
             }
-            if instances.is_empty() && i == 0 && !window_like && obs.evidence(concept_id).is_empty() {
+            if instances.is_empty() && i == 0 && !window_like && obs.evidence(concept_id).is_empty()
+            {
                 // A frame that did not change since the last full look keeps
                 // no pixel evidence: what was identified on it before still is
                 // there, at the same place.
@@ -4885,20 +5484,28 @@ impl Runner {
                 let (na, nb) = (r.instance_text_match(a), r.instance_text_match(b));
                 if na != nb {
                     return na > nb;
-                } else if na > 0 && ((a.rect.y0 - b.rect.y0).abs() > 6 || (a.rect.x0 - b.rect.x0).abs() > 6) {
+                } else if na > 0
+                    && ((a.rect.y0 - b.rect.y0).abs() > 6 || (a.rect.x0 - b.rect.x0).abs() > 6)
+                {
                     if (a.rect.y0 - b.rect.y0).abs() > 6 {
                         return a.rect.y0 < b.rect.y0;
                     }
                     return a.rect.x0 < b.rect.x0;
                 }
                 // The instance where the request says it is comes first.
-                let (ka, kb) = (corner_score(&where_, a.rect, &obs), corner_score(&where_, b.rect, &obs));
+                let (ka, kb) = (
+                    corner_score(&where_, a.rect, &obs),
+                    corner_score(&where_, b.rect, &obs),
+                );
                 if ka != kb {
                     return ka > kb;
                 }
                 // Then what was named or learned over what merely looks the
                 // part.
-                let (ta, tb) = (anchor_trust(a.anchor.as_deref()), anchor_trust(b.anchor.as_deref()));
+                let (ta, tb) = (
+                    anchor_trust(a.anchor.as_deref()),
+                    anchor_trust(b.anchor.as_deref()),
+                );
                 if ta != tb {
                     return ta > tb;
                 }
@@ -4954,7 +5561,10 @@ impl Runner {
                 }
                 // An icon hidden behind a window is not an icon on the desktop.
                 if self.s.graph().is_a(&inst.concept_id, "desktop.icon")
-                    && inst.anchor.as_ref().is_some_and(|a| a.detail_bool("fullyOccluded"))
+                    && inst
+                        .anchor
+                        .as_ref()
+                        .is_some_and(|a| a.detail_bool("fullyOccluded"))
                 {
                     self.event(
                         "recognize",
@@ -4972,7 +5582,10 @@ impl Runner {
                     continue;
                 }
                 if concept_id == "background" {
-                    if best.as_ref().is_none_or(|b| inst.rect.area() > b.rect.area()) {
+                    if best
+                        .as_ref()
+                        .is_none_or(|b| inst.rect.area() > b.rect.area())
+                    {
                         best = Some(inst);
                     }
                     continue;
@@ -4998,7 +5611,8 @@ impl Runner {
                 // scrolled down and read again.
                 if self.s.graph().is_a(concept_id, "web.page.link")
                     && !sel.is_empty()
-                    && (text_pick.is_none() || !self.phrase_match(text_pick.as_ref().expect("checked")))
+                    && (text_pick.is_none()
+                        || !self.phrase_match(text_pick.as_ref().expect("checked")))
                     && page_scrolls < 4
                 {
                     if self.scroll_page_down(ctx, &obs) {
@@ -5007,7 +5621,10 @@ impl Runner {
                     }
                 }
                 if let Some(tp) = &text_pick {
-                    if !self.phrase_match(tp) && contains_page_anchor(&sel) && !self.anchor_words_matched(tp) {
+                    if !self.phrase_match(tp)
+                        && contains_page_anchor(&sel)
+                        && !self.anchor_words_matched(tp)
+                    {
                         // The named version is not among the links on the page:
                         // the nearest one (another version) is not clicked in
                         // its place.
@@ -5028,7 +5645,11 @@ impl Runner {
                             kind = low.strip_prefix("page ").unwrap_or(&low).to_string();
                         }
                     }
-                    let things = if candidates == 1 { kind.clone() } else { format!("{kind}s") };
+                    let things = if candidates == 1 {
+                        kind.clone()
+                    } else {
+                        format!("{kind}s")
+                    };
                     self.selector_miss = format!(
                         "no {kind} matching {:?} on the page ({candidates} {things} seen, none reads as that)",
                         sel.join(" ")
@@ -5047,7 +5668,10 @@ impl Runner {
             }
             // A desktop icon hidden behind the windows on the workspace: the
             // desktop is shown and the icon is looked for again.
-            if i == 0 && self.s.graph().is_a(concept_id, "desktop.icon") && self.uncover_desktop(ctx) {
+            if i == 0
+                && self.s.graph().is_a(concept_id, "desktop.icon")
+                && self.uncover_desktop(ctx)
+            {
                 continue;
             }
             if i < self.deps.recognize_attempts - 1 && !sleep_ctx(ctx, self.deps.retry_delay) {
@@ -5072,9 +5696,21 @@ impl Runner {
             return String::new();
         };
         match t.action_id.as_str() {
-            "act.move" | "act.drag" => t.params.get("where").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            "act.center" | "act.resize" | "act.tile" | "act.cover" | "act.maximize" => String::new(),
-            _ => t.params.get("where").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            "act.move" | "act.drag" => t
+                .params
+                .get("where")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            "act.center" | "act.resize" | "act.tile" | "act.cover" | "act.maximize" => {
+                String::new()
+            }
+            _ => t
+                .params
+                .get("where")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
         }
     }
 }
@@ -5090,12 +5726,20 @@ pub fn pick_nth_instance(cands: &[Arc<Instance>], nth: i32) -> Option<Arc<Instan
         .filter(|c| c.anchor.as_ref().is_some_and(|a| a.detail_bool("heading")))
         .cloned()
         .collect();
-    let pool: &[Arc<Instance>] = if headings.is_empty() { cands } else { &headings };
+    let pool: &[Arc<Instance>] = if headings.is_empty() {
+        cands
+    } else {
+        &headings
+    };
     let band = |y: i32| -> i32 { y / 12 };
     // One row per line of text: the leftmost word of each.
     let mut rows: Vec<(Arc<Instance>, String, i32)> = Vec::new();
     for c in pool {
-        let mut key = c.anchor.as_ref().map(|a| a.detail_string("line")).unwrap_or_default();
+        let mut key = c
+            .anchor
+            .as_ref()
+            .map(|a| a.detail_string("line"))
+            .unwrap_or_default();
         if key.is_empty() {
             key = format!("y{}", band(c.rect.y0));
         }
@@ -5175,12 +5819,23 @@ impl Runner {
     /// Looks a question or a name up on the web: the browser is opened (or
     /// brought forward) and the search engine's page for the words is shown.
     pub fn web_search(&mut self, ctx: &Ctx, res: &Resolution) -> anyhow::Result<()> {
-        let query = res.params.get("query").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let query = res
+            .params
+            .get("query")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
         if query.is_empty() {
             return Err(self.fail(ctx, "no words were given to search the web for"));
         }
         let u = format!("https://duckduckgo.com/?q={}", url_encode(&query));
-        self.event("plan", "web.search-engine", "browser", &format!("web search for {query:?}: {u}"));
+        self.event(
+            "plan",
+            "web.search-engine",
+            "browser",
+            &format!("web search for {query:?}: {u}"),
+        );
         // The browser already shows this search's results: the search is done.
         let shown = self.browser_address(ctx);
         if shown.to_lowercase().contains("duckduckgo.com") && address_has_query(&shown, &query) {
@@ -5192,15 +5847,26 @@ impl Runner {
             );
             return self.finish(
                 STATUS_COMPLETED,
-                &format!("searched the web for {query:?}: the browser shows the search engine's results"),
+                &format!(
+                    "searched the web for {query:?}: the browser shows the search engine's results"
+                ),
             );
         }
-        if let Err(err) = self.run_sub_request(ctx, &format!("go to {u}"), &format!("searching the web for {query}")) {
-            return Err(self.fail(ctx, &format!("the web search for {query:?} did not open: {err}")));
+        if let Err(err) = self.run_sub_request(
+            ctx,
+            &format!("go to {u}"),
+            &format!("searching the web for {query}"),
+        ) {
+            return Err(self.fail(
+                ctx,
+                &format!("the web search for {query:?} did not open: {err}"),
+            ));
         }
         self.finish(
             STATUS_COMPLETED,
-            &format!("searched the web for {query:?}: the browser shows the search engine's results"),
+            &format!(
+                "searched the web for {query:?}: the browser shows the search engine's results"
+            ),
         )
     }
 
@@ -5258,7 +5924,12 @@ impl Runner {
             }
         }
         if spot.x < 0 {
-            self.event("act", "desktop", "", "no empty spot of the desktop was found to clear the icon's selection");
+            self.event(
+                "act",
+                "desktop",
+                "",
+                "no empty spot of the desktop was found to clear the icon's selection",
+            );
             return;
         }
         if act.move_to(ctx, spot.x, spot.y).is_err() {
@@ -5384,7 +6055,12 @@ impl Runner {
 
     /// Among the identified instances of a concept on the recognition frame,
     /// one that contains an instance of the part the way acts on.
-    pub fn instance_with_part(&mut self, ctx: &Ctx, concept_id: &str, plan: &Plan) -> Option<Arc<Instance>> {
+    pub fn instance_with_part(
+        &mut self,
+        ctx: &Ctx,
+        concept_id: &str,
+        plan: &Plan,
+    ) -> Option<Arc<Instance>> {
         let mut part = plan.target.clone();
         if part.is_empty() {
             part = plan.scope.clone();
@@ -5410,7 +6086,11 @@ impl Runner {
             }
             let mut within = self.s.extent_on(ctx, Some(&recog_ref), &inst);
             within.y0 = 0.max(within.y0 - 60);
-            if self.s.find_inside(ctx, Some(&recog_ref), &part, within).is_some() {
+            if self
+                .s
+                .find_inside(ctx, Some(&recog_ref), &part, within)
+                .is_some()
+            {
                 // The instance where the request says it is comes first; with
                 // no place named, the window in front (active); only then the
                 // largest.
@@ -5440,7 +6120,11 @@ impl Runner {
     /// with its task list read as a header over a window, or the whole screen
     /// read as a window. The window manager's own windows are never bogus.
     pub fn bogus_window(&self, obs: &Observation, inst: &Instance) -> bool {
-        if inst.anchor.as_ref().is_some_and(|a| a.prober_id == "x11.windows") {
+        if inst
+            .anchor
+            .as_ref()
+            .is_some_and(|a| a.prober_id == "x11.windows")
+        {
             return false;
         }
         if self.covered_by_panel(obs, inst.rect) {
@@ -5488,7 +6172,9 @@ impl Runner {
         if id == 0 {
             return false;
         }
-        x11_windows_of(obs).iter().any(|w| w.id == id && !w.minimized)
+        x11_windows_of(obs)
+            .iter()
+            .any(|w| w.id == id && !w.minimized)
     }
 
     /// Whether the acted concept is still present but hidden behind another
@@ -5546,16 +6232,30 @@ impl Runner {
         let occ = lm.occluders(target_rect, Some(owner));
         let names: Vec<String> = occ
             .iter()
-            .map(|o| if o.title.is_empty() { o.kind.clone() } else { o.title.clone() })
+            .map(|o| {
+                if o.title.is_empty() {
+                    o.kind.clone()
+                } else {
+                    o.title.clone()
+                }
+            })
             .collect();
         if !names.is_empty() {
             return (
                 pt,
-                format!("the {} is fully covered by {}", inst.concept_name, names.join(", ")),
+                format!(
+                    "the {} is fully covered by {}",
+                    inst.concept_name,
+                    names.join(", ")
+                ),
                 false,
             );
         }
-        (pt, format!("the {} has no visible part", inst.concept_name), false)
+        (
+            pt,
+            format!("the {} has no visible part", inst.concept_name),
+            false,
+        )
     }
 
     /// Performs the action of a way and waits for its expectation. A pointer
@@ -5596,7 +6296,11 @@ impl Runner {
 pub fn plan_uses_pointer(pl: &Plan) -> bool {
     match pl.primitive.as_str() {
         "act.move" | "act.click" | "act.double-click" | "act.right-click" | "act.scroll" => true,
-        "act.type" => pl.params.get("key").and_then(|v| v.as_str()).is_none_or(|k| k.is_empty()),
+        "act.type" => pl
+            .params
+            .get("key")
+            .and_then(|v| v.as_str())
+            .is_none_or(|k| k.is_empty()),
         _ => false,
     }
 }
@@ -5607,7 +6311,10 @@ pub fn layer_concept_matches(concept_id: &str, kind: &str) -> bool {
         C_WINDOW | "program" => kind == LAYER_WINDOW || kind == LAYER_DIALOG,
         "desktop.dialog" => kind == LAYER_DIALOG,
         C_MENU | "desktop.context-menu" | "desktop.dropdown" | "desktop.applications-menu" => {
-            kind == LAYER_MENU || kind == LAYER_CONTEXT_MENU || kind == LAYER_WINDOW_MENU || kind == LAYER_POPUP
+            kind == LAYER_MENU
+                || kind == LAYER_CONTEXT_MENU
+                || kind == LAYER_WINDOW_MENU
+                || kind == LAYER_POPUP
         }
         C_PANEL | "desktop.dock" => kind == LAYER_PANEL,
         C_ICON => kind == LAYER_ICON,
@@ -5620,7 +6327,9 @@ pub(crate) fn url_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             b' ' => out.push('+'),
             _ => out.push_str(&format!("%{b:02X}")),
         }
@@ -5668,7 +6377,11 @@ impl Runner {
             && is_color_setting(res)
             && (is_background_thing(self.s.graph(), &res.concept_id)
                 || is_background_thing(self.s.graph(), &res.act_on))
-            && plan.params.get("host").and_then(|v| v.as_bool()).unwrap_or(false)
+            && plan
+                .params
+                .get("host")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
         {
             self.uncover_desktop_for_background(ctx);
         }
@@ -5724,7 +6437,9 @@ impl Runner {
                 // The way acts on the representative (icon/launcher) of the
                 // target. A target found inside what represents it is acted on
                 // where it is, not in the middle of the menu.
-                if !(rep.rect.pad(6).contains_point(cx, cy) && inst.rect.area() < rep.rect.area() / 2) {
+                if !(rep.rect.pad(6).contains_point(cx, cy)
+                    && inst.rect.area() < rep.rect.area() / 2)
+                {
                     sub = Some(rep.clone());
                     target_rect = rep.rect;
                     let (sx, sy) = rep.rect.center();
@@ -5736,13 +6451,19 @@ impl Runner {
             // The way acts on a part of the target (e.g. its close button).
             let mut within = self.s.extent_on(ctx, self.recog_ref.as_ref(), &inst);
             within.y0 = 0.max(within.y0 - 60); // the title bar is above the client area
-            if inst.anchor.as_ref().is_some_and(|a| a.prober_id == "x11.windows") {
+            if inst
+                .anchor
+                .as_ref()
+                .is_some_and(|a| a.prober_id == "x11.windows")
+            {
                 // A window the window manager lists has exact geometry: its
                 // own parts lie on it or in its header band.
                 within = inst.rect;
                 within.y0 = 0.max(within.y0 - 60);
             }
-            let found = self.s.find_inside(ctx, self.recog_ref.as_ref(), &plan.target, within);
+            let found = self
+                .s
+                .find_inside(ctx, self.recog_ref.as_ref(), &plan.target, within);
             if let Some(s) = &found {
                 let (scx, scy) = s.rect.center();
                 if !within.pad(80).contains_point(scx, scy) {
@@ -5768,7 +6489,9 @@ impl Runner {
             if sub.is_none() {
                 // A window the window manager lists can be maximized by its id
                 // when its maximize button cannot be read from the pixels.
-                if plan.target == "desktop.window-button.maximize" && res.action_id == "act.maximize" {
+                if plan.target == "desktop.window-button.maximize"
+                    && res.action_id == "act.maximize"
+                {
                     let wid = x11_window_id_of(&inst);
                     if wid != 0 && self.maximize_window_by_id(ctx, wid) {
                         att.outcome = "met".to_string();
@@ -5905,8 +6628,16 @@ impl Runner {
             }
             "act.scroll" => {
                 let mut amount = -3;
-                let dir = res.params.get("direction").and_then(|v| v.as_str()).unwrap_or("");
-                let speed = res.params.get("speed").and_then(|v| v.as_str()).unwrap_or("");
+                let dir = res
+                    .params
+                    .get("direction")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let speed = res
+                    .params
+                    .get("speed")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 if dir == "up" {
                     amount = 3;
                 }
@@ -5951,26 +6682,28 @@ impl Runner {
                         }
                         let placed = place_target_free(res, plan, w.rect(), work, &obs_g, w.id);
                         match placed {
-                            Ok(target) => match self.apply_window_geometry(ctx, &obs_g, w.id, target, res) {
-                                Ok(g) => {
-                                    self.last_geom = Some(g.clone());
-                                    geom_applied = true;
-                                    drag_desc = format!(
-                                        "{}: window manager placed the frame at ({},{}) {}x{}",
-                                        plan.goal,
-                                        g.actual.x0,
-                                        g.actual.y0,
-                                        g.actual.w(),
-                                        g.actual.h()
-                                    );
-                                    let (gx, gy) = g.actual.center();
-                                    cx = gx;
-                                    cy = gy;
-                                    payload = action_payload("windowGeometry", cx, cy);
+                            Ok(target) => {
+                                match self.apply_window_geometry(ctx, &obs_g, w.id, target, res) {
+                                    Ok(g) => {
+                                        self.last_geom = Some(g.clone());
+                                        geom_applied = true;
+                                        drag_desc = format!(
+                                            "{}: window manager placed the frame at ({},{}) {}x{}",
+                                            plan.goal,
+                                            g.actual.x0,
+                                            g.actual.y0,
+                                            g.actual.w(),
+                                            g.actual.h()
+                                        );
+                                        let (gx, gy) = g.actual.center();
+                                        cx = gx;
+                                        cy = gy;
+                                        payload = action_payload("windowGeometry", cx, cy);
+                                    }
+                                    Err(e) if !is_geometry_failed(&e) => act_err = Some(e),
+                                    Err(_) => {}
                                 }
-                                Err(e) if !is_geometry_failed(&e) => act_err = Some(e),
-                                Err(_) => {}
-                            },
+                            }
                             Err(e) if is_already_there(&e) => {
                                 self.event(
                                     "act",
@@ -6028,8 +6761,12 @@ impl Runner {
                 if act_err.is_none() && cmd.is_empty() {
                     act_err = Some(anyhow::anyhow!("no command to run"));
                 } else if act_err.is_none() {
-                    let host = params.get("host").and_then(|v| v.as_bool()).unwrap_or(false);
-                    if host && self.deps.prefer_terminal && self.terminal_for_command(ctx).is_some() {
+                    let host = params
+                        .get("host")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if host && self.deps.prefer_terminal && self.terminal_for_command(ctx).is_some()
+                    {
                         // The command is typed in the terminal, where the user
                         // sees it run.
                         cmd = root_browser_flags(&cmd);
@@ -6108,8 +6845,17 @@ impl Runner {
                 }
             }
             "act.type" => {
-                let mut text = res.params.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                if let Some(t) = params.get("text").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                let mut text = res
+                    .params
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(t) = params
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                {
                     if !t.is_empty() {
                         let mut t = t;
                         // "{name}" is the thing's own name as a person would
@@ -6155,7 +6901,17 @@ impl Runner {
                     for key in &keys {
                         if let Some((k, m)) = normalize_key(key) {
                             if let Some(a) = &act {
-                                act_err = a.tap_key(ctx, &k, if m.is_empty() { None } else { Some(m.as_slice()) }).err();
+                                act_err = a
+                                    .tap_key(
+                                        ctx,
+                                        &k,
+                                        if m.is_empty() {
+                                            None
+                                        } else {
+                                            Some(m.as_slice())
+                                        },
+                                    )
+                                    .err();
                             }
                         } else {
                             act_err = Some(anyhow::anyhow!("unknown key {key:?}"));
@@ -6169,18 +6925,37 @@ impl Runner {
                         sleep_ctx(ctx, Duration::from_millis(250));
                         if let Some(a) = &act {
                             act_err = a.type_text(ctx, &text).err();
-                            if act_err.is_none() && params.get("enter").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            if act_err.is_none()
+                                && params
+                                    .get("enter")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false)
+                            {
                                 act_err = a.tap_key(ctx, "enter", None).err();
                             }
                         }
                     }
-                } else if let Some(key) = params.get("key").and_then(|v| v.as_str()).filter(|k| !k.is_empty()) {
+                } else if let Some(key) = params
+                    .get("key")
+                    .and_then(|v| v.as_str())
+                    .filter(|k| !k.is_empty())
+                {
                     // A way that opens a field with a key, then types: ensure
                     // the target window has keyboard focus first.
                     self.ensure_focused(ctx, &inst);
                     if let Some((k, m)) = normalize_key(key.trim_start_matches('+')) {
                         if let Some(a) = &act {
-                            act_err = a.tap_key(ctx, &k, if m.is_empty() { None } else { Some(m.as_slice()) }).err();
+                            act_err = a
+                                .tap_key(
+                                    ctx,
+                                    &k,
+                                    if m.is_empty() {
+                                        None
+                                    } else {
+                                        Some(m.as_slice())
+                                    },
+                                )
+                                .err();
                         }
                     } else {
                         act_err = Some(anyhow::anyhow!("unknown key {key:?}"));
@@ -6189,7 +6964,12 @@ impl Runner {
                         sleep_ctx(ctx, Duration::from_millis(350));
                         if let Some(a) = &act {
                             act_err = a.type_text(ctx, &text).err();
-                            if act_err.is_none() && params.get("enter").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            if act_err.is_none()
+                                && params
+                                    .get("enter")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false)
+                            {
                                 act_err = a.tap_key(ctx, "enter", None).err();
                             }
                         }
@@ -6199,7 +6979,12 @@ impl Runner {
                         Err(e) => act_err = Some(e),
                         Ok(()) => {
                             act_err = a.type_text(ctx, &text).err();
-                            if act_err.is_none() && params.get("enter").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            if act_err.is_none()
+                                && params
+                                    .get("enter")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false)
+                            {
                                 act_err = a.tap_key(ctx, "enter", None).err();
                             }
                         }
@@ -6209,9 +6994,13 @@ impl Runner {
                 payload.insert("inputString".into(), Value::String(text));
             }
             "act.key" => {
-                let raw_key = params.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let mut key = raw_key.clone();
+                let raw_key = params
+                    .get("key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let mut mods: Vec<String> = Vec::new();
+                let mut key;
                 match normalize_key(&raw_key) {
                     Some((k, m)) => {
                         // A way may name a combination or a bare key.
@@ -6221,16 +7010,27 @@ impl Runner {
                     None => key = raw_key.trim_start_matches('+').to_string(),
                 }
                 if key.is_empty() {
-                    key = res.params.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    key = res
+                        .params
+                        .get("key")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
                 }
                 if mods.is_empty() {
                     if let Some(Value::Array(m)) = params.get("mods") {
-                        mods = m.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                        mods = m
+                            .iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .collect();
                     }
                 }
                 if mods.is_empty() {
                     if let Some(Value::Array(m)) = res.params.get("mods") {
-                        mods = m.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+                        mods = m
+                            .iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .collect();
                     }
                 }
                 if key.is_empty() {
@@ -6242,7 +7042,11 @@ impl Runner {
                         self.ensure_focused(ctx, &inst);
                     }
                     if let Some(a) = &act {
-                        let m = if mods.is_empty() { None } else { Some(mods.as_slice()) };
+                        let m = if mods.is_empty() {
+                            None
+                        } else {
+                            Some(mods.as_slice())
+                        };
                         act_err = a.tap_key(ctx, &key, m).err();
                     }
                 }
@@ -6283,7 +7087,10 @@ impl Runner {
                     self.s.memory().set_fact(
                         "focused.rect",
                         &inst.concept_id,
-                        serde_json::json!(format!("{} {} {} {}", inst.rect.x0, inst.rect.y0, inst.rect.x1, inst.rect.y1)),
+                        serde_json::json!(format!(
+                            "{} {} {} {}",
+                            inst.rect.x0, inst.rect.y0, inst.rect.x1, inst.rect.y1
+                        )),
                         0.9,
                         "action",
                         Duration::from_secs(30),
@@ -6296,24 +7103,36 @@ impl Runner {
         if let Some(k) = payload.get("keyTapString").and_then(|v| v.as_str()) {
             let desc = format!("{}: {k}", plan.goal);
             self.event("act", &inst.concept_id, "", &desc);
-            self.s.memory().record_action(&inst.concept_id, &inst.concept_name, &desc);
+            self.s
+                .memory()
+                .record_action(&inst.concept_id, &inst.concept_name, &desc);
         } else if plan.primitive == "act.run" {
-            let input = payload.get("inputString").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let input = payload
+                .get("inputString")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let desc = format!("{}: {input}", plan.goal);
             self.event("act", &inst.concept_id, "", &desc);
-            self.s.memory().record_action(&inst.concept_id, &inst.concept_name, &desc);
+            self.s
+                .memory()
+                .record_action(&inst.concept_id, &inst.concept_name, &desc);
         } else {
             let mut desc = format!("{}: {} at ({cx},{cy})", plan.goal, plan.primitive);
             if !drag_desc.is_empty() {
                 desc = drag_desc.clone();
             }
             self.event("act", &inst.concept_id, "", &desc);
-            self.s.memory().record_action(&inst.concept_id, &inst.concept_name, &desc);
+            self.s
+                .memory()
+                .record_action(&inst.concept_id, &inst.concept_name, &desc);
         }
-        if act_err.is_none() && plan.params.get("thenClick").and_then(|v| v.as_str()) == Some("fm.new-folder-entry") {
+        if act_err.is_none()
+            && plan.params.get("thenClick").and_then(|v| v.as_str()) == Some("fm.new-folder-entry")
+        {
             // A second click follows the first: the entry its menu offers.
             sleep_ctx(ctx, Duration::from_millis(700));
-            if let Some(obs) = self.observe(ctx, false) {
+            if self.observe(ctx, false).is_some() {
                 if ctx.is_live() {
                     if let Some(entry) = self.recognize(ctx, "fm.new-folder-entry") {
                         if let Some(a) = &act {
@@ -6322,20 +7141,33 @@ impl Runner {
                             self.record_action(
                                 &entry.concept_id,
                                 &entry.concept_name,
-                                &format!("{}: {} chosen at ({ex},{ey})", plan.goal, entry.concept_name),
+                                &format!(
+                                    "{}: {} chosen at ({ex},{ey})",
+                                    plan.goal, entry.concept_name
+                                ),
                             );
                         }
                     } else {
-                        act_err = Some(anyhow::anyhow!("no Create Folder entry in the context menu"));
+                        act_err = Some(anyhow::anyhow!(
+                            "no Create Folder entry in the context menu"
+                        ));
                     }
                 }
             }
         }
         if act_err.is_none()
-            && matches!(plan.params.get("thenType").and_then(|v| v.as_str()), Some("name") | Some("password"))
+            && matches!(
+                plan.params.get("thenType").and_then(|v| v.as_str()),
+                Some("name") | Some("password")
+            )
         {
             // A control that opens a name field (New Folder) or a lock screen.
-            let mut text = res.params.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let mut text = res
+                .params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             if plan.params.get("thenType").and_then(|v| v.as_str()) == Some("password") {
                 text = desktop_password();
             } else if text.is_empty() {
@@ -6374,8 +7206,11 @@ impl Runner {
         let mut exps = self.expectations(res, plan, &inst);
         if typed_in_terminal {
             // A command typed in a terminal is confirmed by what it is for.
-            let real: Vec<Arc<ExpectationState>> =
-                exps.iter().filter(|e| e.concept_id != "change").cloned().collect();
+            let real: Vec<Arc<ExpectationState>> = exps
+                .iter()
+                .filter(|e| e.concept_id != "change")
+                .cloned()
+                .collect();
             if !real.is_empty() {
                 exps = real;
             } else if let Some(c) = self.s.graph().get("desktop.output") {
@@ -6403,7 +7238,13 @@ impl Runner {
                 posterior: 1.0,
                 ..Default::default()
             });
-            self.event_nums("met", &e.concept_id, "time", &name, &[e.min_ms, e.max_ms, e.actual_ms]);
+            self.event_nums(
+                "met",
+                &e.concept_id,
+                "time",
+                &name,
+                &[e.min_ms, e.max_ms, e.actual_ms],
+            );
             exps = vec![e];
         }
         let exit_verified = plan.primitive == "act.run"
@@ -6425,7 +7266,13 @@ impl Runner {
                 posterior: 1.0,
                 ..Default::default()
             });
-            self.event_nums("met", &e.concept_id, "", &name, &[e.min_ms, e.max_ms, e.actual_ms]);
+            self.event_nums(
+                "met",
+                &e.concept_id,
+                "",
+                &name,
+                &[e.min_ms, e.max_ms, e.actual_ms],
+            );
             exps = vec![e];
         }
         self.ep_mut().expectations = exps.clone();
@@ -6439,14 +7286,31 @@ impl Runner {
                 *e = Arc::new(ev);
                 let nm = format!("{} expected", e.concept_name);
                 names.push(nm);
-                self.event_nums("expect", &e.concept_id, "", &format!("{} is expected (a dialog the way opens; not awaited on its own)", e.concept_name), &[0, 0, 0]);
+                self.event_nums(
+                    "expect",
+                    &e.concept_id,
+                    "",
+                    &format!(
+                        "{} is expected (a dialog the way opens; not awaited on its own)",
+                        e.concept_name
+                    ),
+                    &[0, 0, 0],
+                );
                 continue;
             }
             let mut ev = (**e).clone();
             ev.status = "waiting".to_string();
             *e = Arc::new(ev);
-            let what = if e.gone { format!("{} gone", e.concept_name) } else { e.concept_name.clone() };
-            names.push(format!("{what} in {:.1}–{:.1}s", e.min_ms as f64 / 1000.0, e.max_ms as f64 / 1000.0));
+            let what = if e.gone {
+                format!("{} gone", e.concept_name)
+            } else {
+                e.concept_name.clone()
+            };
+            names.push(format!(
+                "{what} in {:.1}–{:.1}s",
+                e.min_ms as f64 / 1000.0,
+                e.max_ms as f64 / 1000.0
+            ));
             self.event_nums("expect", &e.concept_id, "", &what, &[e.min_ms, e.max_ms, 0]);
         }
         self.ep_mut().expectations = exps.clone();
@@ -6547,12 +7411,16 @@ impl Runner {
         // retries the same action once.
         if !met
             && self.interrupted.is_none()
-            && matches!(plan.primitive.as_str(), "act.click" | "act.double-click" | "act.right-click")
+            && matches!(
+                plan.primitive.as_str(),
+                "act.click" | "act.double-click" | "act.right-click"
+            )
         {
             if let Some(cur) = self.observe(ctx, false) {
                 if let Some(rr) = &self.recog_ref {
                     if cur.w == rr.w && cur.h == rr.h {
-                        if sentinel_diff(&cur, rr) == 0 && !box_changed(&cur, rr, inst.rect.pad(8)) {
+                        if sentinel_diff(&cur, rr) == 0 && !box_changed(&cur, rr, inst.rect.pad(8))
+                        {
                             att.no_effect = true;
                         }
                     }
@@ -6596,7 +7464,12 @@ impl Runner {
             self.event("judge", "", "", "the pointer is grabbed by another client: clicks go nowhere; ending the stale grab");
             if !release_pointer_grab(ctx, self.raw.as_deref()) {
                 let de = self.active_de();
-                self.event("recover", "", "", &format!("the grab holds after Escape: restarting the window manager ({de})"));
+                self.event(
+                    "recover",
+                    "",
+                    "",
+                    &format!("the grab holds after Escape: restarting the window manager ({de})"),
+                );
                 restart_window_manager(&de);
                 sleep_ctx(ctx, Duration::from_millis(2500));
                 self.failed.clear();
@@ -6714,7 +7587,11 @@ impl Runner {
             }
             self.subtask(
                 4,
-                &format!("Expected {} observed after {}ms", names.join(", "), att.latency_ms),
+                &format!(
+                    "Expected {} observed after {}ms",
+                    names.join(", "),
+                    att.latency_ms
+                ),
                 false,
                 None,
             );
@@ -6724,12 +7601,21 @@ impl Runner {
                 if let Some(a) = &act {
                     let _ = a.tap_key(ctx, "esc", None); // the run dialog stays open otherwise
                 }
-                self.event("explore", "desktop.run-dialog", "", "run dialog dismissed after the launch was not confirmed");
+                self.event(
+                    "explore",
+                    "desktop.run-dialog",
+                    "",
+                    "run dialog dismissed after the launch was not confirmed",
+                );
             }
             let mut notes: Vec<String> = Vec::new();
             for e in &exps {
                 if e.status == "missed" {
-                    notes.push(format!("{} not confirmed within {:.1}s", e.concept_name, e.max_ms as f64 / 1000.0));
+                    notes.push(format!(
+                        "{} not confirmed within {:.1}s",
+                        e.concept_name,
+                        e.max_ms as f64 / 1000.0
+                    ));
                 }
             }
             att.note = notes.join("; ");
@@ -6742,7 +7628,13 @@ impl Runner {
             }
             let dur = (Utc::now() - act_start).num_milliseconds();
             let note = att.note.clone();
-            self.s.memory().record_event("goal-missed", &res.concept_id, &res.concept_name, &note, dur);
+            self.s.memory().record_event(
+                "goal-missed",
+                &res.concept_id,
+                &res.concept_name,
+                &note,
+                dur,
+            );
             self.subtask(4, &note, false, None);
         }
         (met, att)
@@ -6782,7 +7674,12 @@ impl Runner {
     /// Derives the expected consequences of the goal (or of the primitive
     /// that performs it) from the target concept's lineage. Without any, the
     /// screen must merely change.
-    pub fn expectations(&mut self, res: &Resolution, plan: &Plan, inst: &Arc<Instance>) -> Vec<Arc<ExpectationState>> {
+    pub fn expectations(
+        &mut self,
+        res: &Resolution,
+        plan: &Plan,
+        inst: &Arc<Instance>,
+    ) -> Vec<Arc<ExpectationState>> {
         // Downloading a file from a page: the click starts a download and the
         // file lands in the downloads folder.
         if plan.primitive == "act.click" && self.page_click(res, Some(inst.as_ref())) {
@@ -6874,7 +7771,11 @@ impl Runner {
                     }
                 }
                 // A thing with an inner state takes time to do what it is for.
-                let mut for_cids = vec![res.concept_id.clone(), res.act_on.clone(), plan.scope.clone()];
+                let mut for_cids = vec![
+                    res.concept_id.clone(),
+                    res.act_on.clone(),
+                    plan.scope.clone(),
+                ];
                 for_cids.extend(g.lineage(&res.act_on));
                 for cid2 in for_cids {
                     for f in g.out(&cid2, REL_DESIGNED_FOR) {
@@ -6912,10 +7813,22 @@ impl Runner {
         }
         // Opening a site in a browser: what confirms it is the site the
         // browser's address bar shows now.
-        if (res.action_id == "act.open" || res.action_id == "act.click") && g.is_a(&res.concept_id, "web.site") {
-            let mut dom = res.params.get("domain").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if (res.action_id == "act.open" || res.action_id == "act.click")
+            && g.is_a(&res.concept_id, "web.site")
+        {
+            let mut dom = res
+                .params
+                .get("domain")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             if dom.is_empty() {
-                dom = res.params.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                dom = res
+                    .params
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
             }
             if !dom.is_empty() {
                 out.retain(|e| !(e.concept_id == "browser.tab" && e.relation == "content-changed"));
@@ -6933,7 +7846,12 @@ impl Runner {
         if res.action_id == "act.set" {
             // Setting a property: the value must be observed on the thing that
             // was set, whatever way did it.
-            let property = res.params.get("property").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let property = res
+                .params
+                .get("property")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let mut want_hex = String::new();
             if let Some(v) = res.params.get("value").and_then(|v| v.as_str()) {
                 if !v.is_empty() && v != res.concept_id {
@@ -6951,7 +7869,12 @@ impl Runner {
                         if property != "color" && !g.anchor_concepts(v).is_empty() {
                             let mut min_ms = 300;
                             let mut max_ms = 6000;
-                            if plan.params.get("host").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            if plan
+                                .params
+                                .get("host")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                            {
                                 min_ms = 500;
                                 max_ms = 8000;
                             }
@@ -6973,12 +7896,18 @@ impl Runner {
                 // color.
                 let mut min_ms = 200;
                 let mut max_ms = 6000;
-                if plan.params.get("host").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if plan
+                    .params
+                    .get("host")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
                     min_ms = 400;
                     max_ms = 8000;
                 }
                 let mut area = inst.rect;
-                if is_background_thing(&g, &res.concept_id) || is_background_thing(&g, &res.act_on) {
+                if is_background_thing(&g, &res.concept_id) || is_background_thing(&g, &res.act_on)
+                {
                     // The desktop's surface is the whole screen between the
                     // windows.
                     area = obs_rect_size(self);
@@ -7010,7 +7939,8 @@ impl Runner {
             }
         }
         // Opening a named program is confirmed by a window of that program.
-        if res.action_id == "act.open" && g.is_a(&res.act_on, "program") && res.act_on != "program" {
+        if res.action_id == "act.open" && g.is_a(&res.act_on, "program") && res.act_on != "program"
+        {
             out = out
                 .into_iter()
                 .map(|e| {
@@ -7063,7 +7993,11 @@ impl Runner {
                 let mut ev = (*e).clone();
                 ev.hidden = ev.hidden || res.action_id == "act.minimize";
                 if let Some(anchor) = &inst.anchor {
-                    let id = anchor.details.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                    let id = anchor
+                        .details
+                        .get("id")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as u32;
                     if id != 0 {
                         ev.window_id = id;
                         return Arc::new(ev);
@@ -7109,7 +8043,9 @@ impl Runner {
             }
             out.push(Arc::new(e));
         }
-        if (plan.goal == "act.resize" || res.action_id == "act.resize") && !has_expectation_rel(&out, "resized") {
+        if (plan.goal == "act.resize" || res.action_id == "act.resize")
+            && !has_expectation_rel(&out, "resized")
+        {
             // Resizing is confirmed by the window's size actually changing.
             let w = int_param(&res.params, "width");
             let hw = int_param(&res.params, "height");
@@ -7318,7 +8254,12 @@ impl Runner {
                     hint = if hint.is_empty() {
                         h
                     } else {
-                        Rect::new(hint.x0.min(h.x0), hint.y0.min(h.y0), hint.x1.max(h.x1), hint.y1.max(h.y1))
+                        Rect::new(
+                            hint.x0.min(h.x0),
+                            hint.y0.min(h.y0),
+                            hint.x1.max(h.x1),
+                            hint.y1.max(h.y1),
+                        )
                     };
                 }
             }
@@ -7330,7 +8271,9 @@ impl Runner {
                 *exps = work;
                 return false;
             }
-            poll = Duration::from_secs_f64((poll.as_secs_f64() * 1.5).min(self.deps.poll_max.as_secs_f64()));
+            poll = Duration::from_secs_f64(
+                (poll.as_secs_f64() * 1.5).min(self.deps.poll_max.as_secs_f64()),
+            );
             let Some(obs) = self.observe(ctx, false) else {
                 *exps = work;
                 return false;
@@ -7352,16 +8295,20 @@ impl Runner {
                         obs.rerun("pixel.menu");
                         obs.rerun("pixel.popup");
                     } else {
-                                continue;
+                        continue;
                     }
                 }
             }
             // Something the plan did not open may have appeared while waiting.
             if let Some(itr) = self.detect_interruption(ctx, &obs, &work) {
                 self.event("interrupt", &itr.concept_id, &itr.source, &itr.note);
-                self.s
-                    .memory()
-                    .record_event("interrupt", &itr.concept_id, &itr.concept, &itr.note, 0);
+                self.s.memory().record_event(
+                    "interrupt",
+                    &itr.concept_id,
+                    &itr.concept,
+                    &itr.note,
+                    0,
+                );
                 self.s.memory().set_fact(
                     "interrupt.last",
                     &itr.concept_id,
@@ -7380,9 +8327,14 @@ impl Runner {
                     self.interrupt_dismissed = true;
                     if self.dismiss_interruption(ctx, &itr) {
                         self.event("recover", &itr.concept_id, "", "the unexpected dialog was dismissed with Escape; the screen is looked at again");
-                                continue;
+                        continue;
                     }
-                    self.event("recover", &itr.concept_id, "", "the unexpected dialog did not go away with Escape");
+                    self.event(
+                        "recover",
+                        &itr.concept_id,
+                        "",
+                        "the unexpected dialog did not go away with Escape",
+                    );
                 }
                 for &i in &pending {
                     if work[i].status == "waiting" {
@@ -7416,7 +8368,12 @@ impl Runner {
                     }
                     ev = s_ev.new_evaluator(&obs);
                     pending = pending_indices(&work);
-                    self.event("explore", "", "", "not seen where it was expected: looking over the whole screen");
+                    self.event(
+                        "explore",
+                        "",
+                        "",
+                        "not seen where it was expected: looking over the whole screen",
+                    );
                 }
                 let n = pending.len();
                 for pi in 0..n {
@@ -7440,13 +8397,24 @@ impl Runner {
                                 // open reuses its window: the title now names
                                 // the file that was opened.
                                 let base = opened_file_base(res);
-                                if !base.is_empty() && w.title.to_lowercase().contains(&base.to_lowercase()) {
+                                if !base.is_empty()
+                                    && w.title.to_lowercase().contains(&base.to_lowercase())
+                                {
                                     let mut e = (*cur).clone();
                                     e.status = "met".to_string();
                                     e.actual_ms = dur_since(act_start).as_millis() as i64;
                                     e.posterior = 0.9;
                                     e.rect = w.rect();
-                                    self.event_nums("met", &e.concept_id, "x11.windows", &format!("the editor window {:?} shows the file opened", w.title), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                    self.event_nums(
+                                        "met",
+                                        &e.concept_id,
+                                        "x11.windows",
+                                        &format!(
+                                            "the editor window {:?} shows the file opened",
+                                            w.title
+                                        ),
+                                        &[e.min_ms, e.max_ms, e.actual_ms],
+                                    );
                                     work[idx] = Arc::new(e);
                                     break;
                                 }
@@ -7461,7 +8429,12 @@ impl Runner {
                                 "met",
                                 &e.concept_id,
                                 "x11.windows",
-                                &format!("a window of the {}: {:?} ({})", short_name(&e.target), w.title, w.class),
+                                &format!(
+                                    "a window of the {}: {:?} ({})",
+                                    short_name(&e.target),
+                                    w.title,
+                                    w.class
+                                ),
                                 &[e.min_ms, e.max_ms, e.actual_ms],
                             );
                             work[idx] = Arc::new(e);
@@ -7476,7 +8449,7 @@ impl Runner {
                         // A downloaded file: a new file in the downloads folder
                         // whose size has stopped growing.
                         let (path, has_dl) = new_download_since(act_start);
-            if has_dl {
+                        if has_dl {
                             let base = std::path::Path::new(&path)
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
@@ -7494,7 +8467,13 @@ impl Runner {
                                 "action",
                                 Duration::from_secs(30 * 60),
                             );
-                            self.event_nums("met", &e.concept_id, "", &format!("the file landed in Downloads: {base}"), &[e.min_ms, e.max_ms, e.actual_ms]);
+                            self.event_nums(
+                                "met",
+                                &e.concept_id,
+                                "",
+                                &format!("the file landed in Downloads: {base}"),
+                                &[e.min_ms, e.max_ms, e.actual_ms],
+                            );
                             work[idx] = Arc::new(e);
                         }
                         continue;
@@ -7510,7 +8489,9 @@ impl Runner {
                                 continue;
                             }
                             let wr = w.rect();
-                            if cur.window_id == 0 && wr.intersection(&cur.rect).area() * 10 < cur.rect.area() * 3 {
+                            if cur.window_id == 0
+                                && wr.intersection(&cur.rect).area() * 10 < cur.rect.area() * 3
+                            {
                                 continue;
                             }
                             if !w.maximized && !w.shaded && !w.fullscreen {
@@ -7522,7 +8503,11 @@ impl Runner {
                                     "met",
                                     &e.concept_id,
                                     "x11.windows",
-                                    &format!("the window is restored ({}x{}, not maximized)", wr.w(), wr.h()),
+                                    &format!(
+                                        "the window is restored ({}x{}, not maximized)",
+                                        wr.w(),
+                                        wr.h()
+                                    ),
                                     &[e.min_ms, e.max_ms, e.actual_ms],
                                 );
                                 work[idx] = Arc::new(e);
@@ -7551,7 +8536,11 @@ impl Runner {
                                     "met",
                                     &e.concept_id,
                                     "x11.windows",
-                                    &format!("the window is rolled up to its header ({}x{})", wr.w(), wr.h()),
+                                    &format!(
+                                        "the window is rolled up to its header ({}x{})",
+                                        wr.w(),
+                                        wr.h()
+                                    ),
                                     &[e.min_ms, e.max_ms, e.actual_ms],
                                 );
                                 work[idx] = Arc::new(e);
@@ -7575,8 +8564,10 @@ impl Runner {
                             } else if wr.intersection(&cur.rect).area() * 10 < cur.rect.area() * 3 {
                                 continue;
                             }
-                            let ok_size =
-                                (wr.w() - cur.rect.w()).abs() <= 32 && (wr.h() - cur.rect.h()).abs() <= 32 && !w.maximized && !w.fullscreen;
+                            let ok_size = (wr.w() - cur.rect.w()).abs() <= 32
+                                && (wr.h() - cur.rect.h()).abs() <= 32
+                                && !w.maximized
+                                && !w.fullscreen;
                             if ok_size {
                                 let mut e = (*cur).clone();
                                 e.status = "met".to_string();
@@ -7631,14 +8622,23 @@ impl Runner {
                                 } else {
                                     "the window manager no longer lists the window"
                                 };
-                                self.event_nums("met", &e.concept_id, "x11.windows", note, &[e.min_ms, e.max_ms, e.actual_ms]);
+                                self.event_nums(
+                                    "met",
+                                    &e.concept_id,
+                                    "x11.windows",
+                                    note,
+                                    &[e.min_ms, e.max_ms, e.actual_ms],
+                                );
                                 work[idx] = Arc::new(e);
                             }
                         }
                         continue;
                     }
                     if cur.gone
-                        && inst.anchor.as_ref().is_some_and(|a| a.prober_id == "x11.windows")
+                        && inst
+                            .anchor
+                            .as_ref()
+                            .is_some_and(|a| a.prober_id == "x11.windows")
                     {
                         // A window the window manager listed is gone when the
                         // window manager no longer shows a window there.
@@ -7647,7 +8647,13 @@ impl Runner {
                             e.status = "met".to_string();
                             e.actual_ms = dur_since(act_start).as_millis() as i64;
                             e.posterior = 1.0;
-                            self.event_nums("met", &e.concept_id, "x11.windows", "the window manager no longer lists the window", &[e.min_ms, e.max_ms, e.actual_ms]);
+                            self.event_nums(
+                                "met",
+                                &e.concept_id,
+                                "x11.windows",
+                                "the window manager no longer lists the window",
+                                &[e.min_ms, e.max_ms, e.actual_ms],
+                            );
                             work[idx] = Arc::new(e);
                         }
                         continue;
@@ -7658,7 +8664,10 @@ impl Runner {
                         let mut box_ = inst.rect;
                         if box_.area() < obs.w * obs.h / 8 {
                             for w in x11_windows_of(&obs) {
-                                if w.app() && !w.override_redirect && w.rect().pad(2).contains_rect(&box_) {
+                                if w.app()
+                                    && !w.override_redirect
+                                    && w.rect().pad(2).contains_rect(&box_)
+                                {
                                     box_ = w.rect();
                                     break;
                                 }
@@ -7670,7 +8679,13 @@ impl Runner {
                             e.status = "met".to_string();
                             e.actual_ms = dur_since(act_start).as_millis() as i64;
                             e.posterior = 0.9;
-                            self.event_nums("met", &e.concept_id, "", &why, &[e.min_ms, e.max_ms, e.actual_ms]);
+                            self.event_nums(
+                                "met",
+                                &e.concept_id,
+                                "",
+                                &why,
+                                &[e.min_ms, e.max_ms, e.actual_ms],
+                            );
                             self.subtask(4, &format!("The browser changed: {why}"), false, None);
                             work[idx] = Arc::new(e);
                         }
@@ -7693,27 +8708,33 @@ impl Runner {
                             }
                             if !shown.is_empty() {
                                 let page = browser_page_area(&obs, shown_rect);
-                                let reference = self.act_ref.clone().or_else(|| self.recog_ref.clone());
+                                let reference =
+                                    self.act_ref.clone().or_else(|| self.recog_ref.clone());
                                 // The page is loaded when it changed since before
                                 // the action — or when the browser already showed
                                 // this site before the action.
                                 let mut already = false;
                                 if let Some(rr) = &self.recog_ref {
                                     for ev0 in rr.evidence("web.site") {
-                                        if site_shown_matches(&ev0.detail_string("site"), &cur.want) {
+                                        if site_shown_matches(&ev0.detail_string("site"), &cur.want)
+                                        {
                                             already = true;
                                             break;
                                         }
                                     }
                                 }
-                                let loaded = already
-                                    || page_loaded_since(&obs, reference.as_deref(), page);
+                                let loaded =
+                                    already || page_loaded_since(&obs, reference.as_deref(), page);
                                 let mut settled = page_settled(&obs, prev_look.as_deref(), page);
                                 // A page that keeps animating never settles: once
                                 // the address bar has shown the site for a few
                                 // seconds and the page has loaded, the site is
                                 // open.
-                                if loaded && !settled && self.site_shown_for(&shown, &cur.want) >= Duration::from_secs(5) {
+                                if loaded
+                                    && !settled
+                                    && self.site_shown_for(&shown, &cur.want)
+                                        >= Duration::from_secs(5)
+                                {
                                     settled = true;
                                     self.event("explore", &cur.concept_id, "", &format!("the address bar has shown {shown:?} for 5s and the page is loaded: its changing pixels are the page's own animation"));
                                 }
@@ -7740,14 +8761,20 @@ impl Runner {
                         }
                         continue;
                     }
-                    if relation == "content-changed" && cur.want.is_empty() && !self.s.graph().is_a(&cur.concept_id, "desktop.display-area") {
+                    if relation == "content-changed"
+                        && cur.want.is_empty()
+                        && !self.s.graph().is_a(&cur.concept_id, "desktop.display-area")
+                    {
                         // The thing's inner state shows: the ink inside its box
                         // differs from the frame taken right before the action.
                         let reference = self.act_ref.clone().or_else(|| self.recog_ref.clone());
                         let mut box_ = inst.rect;
                         if inst.rect.area() < obs.w * obs.h / 8 {
                             for w in x11_windows_of(&obs) {
-                                if w.app() && !w.override_redirect && w.rect().pad(2).contains_rect(&inst.rect) {
+                                if w.app()
+                                    && !w.override_redirect
+                                    && w.rect().pad(2).contains_rect(&inst.rect)
+                                {
                                     box_ = w.rect();
                                     break;
                                 }
@@ -7755,7 +8782,10 @@ impl Runner {
                         }
                         if cur.concept_id == "desktop.display-area" && box_ == inst.rect {
                             for w in x11_windows_of(&obs) {
-                                if w.app() && !w.override_redirect && w.rect().pad(2).contains_rect(&inst.rect) {
+                                if w.app()
+                                    && !w.override_redirect
+                                    && w.rect().pad(2).contains_rect(&inst.rect)
+                                {
                                     box_ = w.rect();
                                     break;
                                 }
@@ -7764,9 +8794,16 @@ impl Runner {
                         if cur.concept_id == "desktop.display-area" {
                             // The display is the upper part of the calculator's
                             // window: what changed there is what the key did.
-                            let Some(reference) = &reference else { continue };
-                            let top = Rect::new(box_.x0 + 12, box_.y0 + 40, box_.x1 - 12, box_.y0 + 60.max(box_.h() * 45 / 100))
-                                .clamp(obs.w, obs.h);
+                            let Some(reference) = &reference else {
+                                continue;
+                            };
+                            let top = Rect::new(
+                                box_.x0 + 12,
+                                box_.y0 + 40,
+                                box_.x1 - 12,
+                                box_.y0 + 60.max(box_.h() * 45 / 100),
+                            )
+                            .clamp(obs.w, obs.h);
                             let mut changed_px = 0;
                             let mut y = top.y0;
                             while y < top.y1 {
@@ -7794,19 +8831,32 @@ impl Runner {
                             }
                             continue;
                         }
-                        if self.s.graph().is_a(&cur.concept_id, "editor.state") || cur.concept_id == "editor.document" {
+                        if self.s.graph().is_a(&cur.concept_id, "editor.state")
+                            || cur.concept_id == "editor.document"
+                        {
                             // The document's text is small next to the window:
                             // the document band is compared densely.
-                            let Some(reference) = &reference else { continue };
+                            let Some(reference) = &reference else {
+                                continue;
+                            };
                             let mut ww = X11Window::default();
                             for w in x11_windows_of(&obs) {
-                                if w.app() && !w.override_redirect && w.rect().pad(2).contains_rect(&inst.rect) {
+                                if w.app()
+                                    && !w.override_redirect
+                                    && w.rect().pad(2).contains_rect(&inst.rect)
+                                {
                                     ww = w;
                                     break;
                                 }
                             }
                             if ww.width == 0 {
-                                ww = X11Window { x: box_.x0, y: box_.y0, width: box_.w(), height: box_.h(), ..Default::default() };
+                                ww = X11Window {
+                                    x: box_.x0,
+                                    y: box_.y0,
+                                    width: box_.w(),
+                                    height: box_.h(),
+                                    ..Default::default()
+                                };
                             }
                             let cur_pos = self.deps.cursor.as_ref().and_then(|c| c());
                             let changed = editor_ink_changed(
@@ -7821,7 +8871,15 @@ impl Runner {
                                 e.status = "met".to_string();
                                 e.actual_ms = dur_since(act_start).as_millis() as i64;
                                 e.posterior = 1.0;
-                                self.event_nums("met", &e.concept_id, "", &format!("the document's text area changed ({changed} samples)"), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                self.event_nums(
+                                    "met",
+                                    &e.concept_id,
+                                    "",
+                                    &format!(
+                                        "the document's text area changed ({changed} samples)"
+                                    ),
+                                    &[e.min_ms, e.max_ms, e.actual_ms],
+                                );
                                 work[idx] = Arc::new(e);
                             }
                             continue;
@@ -7835,10 +8893,13 @@ impl Runner {
                             // page load does.
                             let reference = reference.as_ref().expect("checked");
                             let page = browser_page_area(&obs, inst.rect);
-                            if page.w() >= 100 && page.h() >= 60 && page_loaded_since(&obs, Some(reference), page) {
+                            if page.w() >= 100
+                                && page.h() >= 60
+                                && page_loaded_since(&obs, Some(reference), page)
+                            {
                                 if res.action_id == "act.click" || res.action_id == "act.download" {
                                     let (path, has_dl) = new_download_since(act_start);
-            if has_dl {
+                                    if has_dl {
                                         let base = std::path::Path::new(&path)
                                             .file_name()
                                             .map(|n| n.to_string_lossy().into_owned())
@@ -7883,7 +8944,10 @@ impl Runner {
                             let before = text_ink(reference, box_);
                             let after = text_ink(&obs, box_);
                             let changed = region_changed(&obs, reference, box_);
-                            if changed || ((after * 1000.0) as i64 - (before * 1000.0) as i64).abs() >= 15 && (after > 0.002 || before > 0.002) {
+                            if changed
+                                || ((after * 1000.0) as i64 - (before * 1000.0) as i64).abs() >= 15
+                                    && (after > 0.002 || before > 0.002)
+                            {
                                 let mut e = (*cur).clone();
                                 e.status = "met".to_string();
                                 e.actual_ms = dur_since(act_start).as_millis() as i64;
@@ -7892,7 +8956,11 @@ impl Runner {
                                     "met",
                                     &e.concept_id,
                                     "",
-                                    &format!("inside the box: {:.2}% ink before, {:.2}% after", before * 100.0, after * 100.0),
+                                    &format!(
+                                        "inside the box: {:.2}% ink before, {:.2}% after",
+                                        before * 100.0,
+                                        after * 100.0
+                                    ),
                                     &[e.min_ms, e.max_ms, e.actual_ms],
                                 );
                                 work[idx] = Arc::new(e);
@@ -7905,32 +8973,73 @@ impl Runner {
                     {
                         // A thing whose text is the state of what was acted on:
                         // its text is read before the action and after.
-                        if obs.evidence("calc.display").is_empty() && obs.evidence("desktop.display-area").is_empty() {
+                        if obs.evidence("calc.display").is_empty()
+                            && obs.evidence("desktop.display-area").is_empty()
+                        {
                             self.ensure_calc_display(ctx, &obs);
                         }
                         let Some(area) = display_area_of(&obs, inst) else {
                             continue;
                         };
                         let reference = self.act_ref.clone().or_else(|| self.recog_ref.clone());
-                        let before_text = reference.as_ref().map(|r| read_display(r, area)).unwrap_or_default();
+                        let before_text = reference
+                            .as_ref()
+                            .map(|r| read_display(r, area))
+                            .unwrap_or_default();
                         let after_text = read_display(&obs, area);
-                        let (met, why) = if !cur.want.is_empty() && after_text != before_text && after_text.contains(&cur.want) {
-                            (true, format!("{} reads {:?} after the action ({:?} before)", cur.concept_name, after_text, before_text))
+                        let (met, why) = if !cur.want.is_empty()
+                            && after_text != before_text
+                            && after_text.contains(&cur.want)
+                        {
+                            (
+                                true,
+                                format!(
+                                    "{} reads {:?} after the action ({:?} before)",
+                                    cur.concept_name, after_text, before_text
+                                ),
+                            )
                         } else if !cur.want.is_empty() {
-                            (false, format!("{} reads {:?}, not {:?}", cur.concept_name, after_text, cur.want))
+                            (
+                                false,
+                                format!(
+                                    "{} reads {:?}, not {:?}",
+                                    cur.concept_name, after_text, cur.want
+                                ),
+                            )
                         } else if after_text != before_text {
-                            (true, format!("{} reads {:?} after the action ({:?} before)", cur.concept_name, after_text, before_text))
+                            (
+                                true,
+                                format!(
+                                    "{} reads {:?} after the action ({:?} before)",
+                                    cur.concept_name, after_text, before_text
+                                ),
+                            )
                         } else if cur.may_hold && !after_text.is_empty() {
-                            (true, format!("{} still reads {:?} (the key holds the number until the next digit)", cur.concept_name, after_text))
+                            (
+                                true,
+                                format!(
+                                    "{} still reads {:?} (the key holds the number until the next digit)",
+                                    cur.concept_name, after_text
+                                ),
+                            )
                         } else {
-                            (false, format!("{} still reads {:?}", cur.concept_name, after_text))
+                            (
+                                false,
+                                format!("{} still reads {:?}", cur.concept_name, after_text),
+                            )
                         };
                         if met {
                             let mut e = (*cur).clone();
                             e.status = "met".to_string();
                             e.actual_ms = dur_since(act_start).as_millis() as i64;
                             e.posterior = 1.0;
-                            self.event_nums("met", &e.concept_id, "", &why, &[e.min_ms, e.max_ms, e.actual_ms]);
+                            self.event_nums(
+                                "met",
+                                &e.concept_id,
+                                "",
+                                &why,
+                                &[e.min_ms, e.max_ms, e.actual_ms],
+                            );
                             work[idx] = Arc::new(e);
                         } else if cur.polls % 4 == 3 {
                             self.event("explore", &cur.concept_id, "", &why);
@@ -7962,7 +9071,13 @@ impl Runner {
                                 e.status = "met".to_string();
                                 e.actual_ms = dur_since(act_start).as_millis() as i64;
                                 e.posterior = 1.0;
-                                self.event_nums("met", &e.concept_id, "", "the terminal shows the command's output", &[e.min_ms, e.max_ms, e.actual_ms]);
+                                self.event_nums(
+                                    "met",
+                                    &e.concept_id,
+                                    "",
+                                    "the terminal shows the command's output",
+                                    &[e.min_ms, e.max_ms, e.actual_ms],
+                                );
                                 work[idx] = Arc::new(e);
                             }
                         }
@@ -7972,13 +9087,16 @@ impl Runner {
                         // "Something changed" is the weakest expectation there
                         // is: the change that was meant is inside the thing
                         // acted on; a large change elsewhere also counts.
-                        let mut met = rect_changed(&obs, inst.rect) || rect_changed_finely(&obs, inst.rect);
+                        let mut met =
+                            rect_changed(&obs, inst.rect) || rect_changed_finely(&obs, inst.rect);
                         let mut why = "the thing acted on changed".to_string();
                         if !met {
                             let (box_, changed, total) = sentinel_change(&obs);
                             if total > 0 && changed >= 18 {
                                 met = true;
-                                why = format!("the screen changed in a large area ({changed} cells at {box_:?})");
+                                why = format!(
+                                    "the screen changed in a large area ({changed} cells at {box_:?})"
+                                );
                             }
                         }
                         if met {
@@ -7986,7 +9104,13 @@ impl Runner {
                             e.status = "met".to_string();
                             e.actual_ms = dur_since(act_start).as_millis() as i64;
                             e.posterior = 1.0;
-                            self.event_nums("met", &e.concept_id, "", &why, &[e.min_ms, e.max_ms, e.actual_ms]);
+                            self.event_nums(
+                                "met",
+                                &e.concept_id,
+                                "",
+                                &why,
+                                &[e.min_ms, e.max_ms, e.actual_ms],
+                            );
                             work[idx] = Arc::new(e);
                         }
                         continue;
@@ -8000,7 +9124,13 @@ impl Runner {
                             e.actual_ms = dur_since(act_start).as_millis() as i64;
                             e.posterior = 1.0;
                             e.rect = Rect::new(cx - 8, cy - 8, cx + 8, cy + 8);
-                            self.event_nums("met", &e.concept_id, "", &format!("cursor at ({cx},{cy})"), &[e.min_ms, e.max_ms, e.actual_ms]);
+                            self.event_nums(
+                                "met",
+                                &e.concept_id,
+                                "",
+                                &format!("cursor at ({cx},{cy})"),
+                                &[e.min_ms, e.max_ms, e.actual_ms],
+                            );
                             work[idx] = Arc::new(e);
                         }
                         continue;
@@ -8017,9 +9147,17 @@ impl Runner {
                             e.status = "met".to_string();
                             e.actual_ms = dur_since(act_start).as_millis() as i64;
                             e.posterior = 1.0;
-                            self.event_nums("met", &e.concept_id, "", &outcome.1, &[e.min_ms, e.max_ms, e.actual_ms]);
+                            self.event_nums(
+                                "met",
+                                &e.concept_id,
+                                "",
+                                &outcome.1,
+                                &[e.min_ms, e.max_ms, e.actual_ms],
+                            );
                             work[idx] = Arc::new(e);
-                        } else if let Ok(rb_why) = self.background_setting_reads_back(ctx, &obs, res, &cur) {
+                        } else if let Ok(rb_why) =
+                            self.background_setting_reads_back(ctx, &obs, res, &cur)
+                        {
                             // The desktop is covered by windows: the setting the
                             // command wrote is read back.
                             let mut e = (*cur).clone();
@@ -8027,7 +9165,13 @@ impl Runner {
                             e.actual_ms = dur_since(act_start).as_millis() as i64;
                             e.posterior = 1.0;
                             self.remember_background_color(&e.want_color);
-                            self.event_nums("met", &e.concept_id, "env.settings", &rb_why, &[e.min_ms, e.max_ms, e.actual_ms]);
+                            self.event_nums(
+                                "met",
+                                &e.concept_id,
+                                "env.settings",
+                                &rb_why,
+                                &[e.min_ms, e.max_ms, e.actual_ms],
+                            );
                             work[idx] = Arc::new(e);
                         } else if cur.polls >= 2
                             && !cur.want_color.is_empty()
@@ -8072,7 +9216,16 @@ impl Runner {
                                 e.posterior = round_to(cand.posterior, 3);
                                 e.rect = cand.rect;
                                 self.ep_mut().chain.extend(cand.chain.iter().cloned());
-                                self.event_nums("met", &e.concept_id, "", &format!("{} observed on the {} (p={:.2})", e.concept_name, res.concept_name, cand.posterior), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                self.event_nums(
+                                    "met",
+                                    &e.concept_id,
+                                    "",
+                                    &format!(
+                                        "{} observed on the {} (p={:.2})",
+                                        e.concept_name, res.concept_name, cand.posterior
+                                    ),
+                                    &[e.min_ms, e.max_ms, e.actual_ms],
+                                );
                                 work[idx] = Arc::new(e);
                                 break;
                             }
@@ -8083,13 +9236,26 @@ impl Runner {
                         // The window manager knows a maximized window even where
                         // the pixels do not.
                         for w in x11_windows_of(&obs) {
-                            if w.app() && w.maximized && !w.minimized && w.rect().overlaps(&inst.rect.pad(60)) {
+                            if w.app()
+                                && w.maximized
+                                && !w.minimized
+                                && w.rect().overlaps(&inst.rect.pad(60))
+                            {
                                 let mut e = (*cur).clone();
                                 e.status = "met".to_string();
                                 e.actual_ms = dur_since(act_start).as_millis() as i64;
                                 e.posterior = 1.0;
                                 e.rect = w.rect();
-                                self.event_nums("met", &e.concept_id, "x11.windows", &format!("{} is maximized: the window manager reports it so ({}x{})", e.concept_name, w.width, w.height), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                self.event_nums(
+                                    "met",
+                                    &e.concept_id,
+                                    "x11.windows",
+                                    &format!(
+                                        "{} is maximized: the window manager reports it so ({}x{})",
+                                        e.concept_name, w.width, w.height
+                                    ),
+                                    &[e.min_ms, e.max_ms, e.actual_ms],
+                                );
                                 work[idx] = Arc::new(e);
                                 break;
                             }
@@ -8114,7 +9280,16 @@ impl Runner {
                                 e.posterior = round_to(cand.posterior, 3);
                                 e.rect = cand.rect;
                                 self.ep_mut().chain.extend(cand.chain.iter().cloned());
-                                self.event_nums("met", &e.concept_id, "", &format!("{} fills the screen at ({},{}) p={:.2}", e.concept_name, cand.rect.x0, cand.rect.y0, cand.posterior), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                self.event_nums(
+                                    "met",
+                                    &e.concept_id,
+                                    "",
+                                    &format!(
+                                        "{} fills the screen at ({},{}) p={:.2}",
+                                        e.concept_name, cand.rect.x0, cand.rect.y0, cand.posterior
+                                    ),
+                                    &[e.min_ms, e.max_ms, e.actual_ms],
+                                );
                                 work[idx] = Arc::new(e);
                                 break;
                             }
@@ -8133,14 +9308,19 @@ impl Runner {
                                 let mut ok = (wr.x0 - cur.rect.x0).abs() <= GEOM_TOLERANCE
                                     && (wr.y0 - cur.rect.y0).abs() <= GEOM_TOLERANCE;
                                 if cur.match_size {
-                                    ok = ok && (wr.w() - cur.rect.w()).abs() <= 32 && (wr.h() - cur.rect.h()).abs() <= 32;
+                                    ok = ok
+                                        && (wr.w() - cur.rect.w()).abs() <= 32
+                                        && (wr.h() - cur.rect.h()).abs() <= 32;
                                 }
                                 if ok && cur.inside_work {
                                     let mut work = desktop_work_area(&obs);
                                     if work.is_empty() {
                                         work = Rect::new(0, 0, obs.w, obs.h);
                                     }
-                                    if cur.rect.w() <= work.w() && cur.rect.h() <= work.h() && !inside_work(wr, work) {
+                                    if cur.rect.w() <= work.w()
+                                        && cur.rect.h() <= work.h()
+                                        && !inside_work(wr, work)
+                                    {
                                         ok = false;
                                     }
                                 }
@@ -8150,7 +9330,20 @@ impl Runner {
                                     e.actual_ms = dur_since(act_start).as_millis() as i64;
                                     e.posterior = 1.0;
                                     e.rect = wr;
-                                    self.event_nums("met", &e.concept_id, "x11.windows", &format!("{} at ({},{}) {}x{}", e.concept_name, wr.x0, wr.y0, wr.w(), wr.h()), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                    self.event_nums(
+                                        "met",
+                                        &e.concept_id,
+                                        "x11.windows",
+                                        &format!(
+                                            "{} at ({},{}) {}x{}",
+                                            e.concept_name,
+                                            wr.x0,
+                                            wr.y0,
+                                            wr.w(),
+                                            wr.h()
+                                        ),
+                                        &[e.min_ms, e.max_ms, e.actual_ms],
+                                    );
                                     work[idx] = Arc::new(e);
                                 }
                                 break;
@@ -8163,9 +9356,11 @@ impl Runner {
                             if !cand.identified {
                                 continue;
                             }
-                            let moved = (cand.rect.x0 - inst.rect.x0).abs() > 25 || (cand.rect.y0 - inst.rect.y0).abs() > 25;
+                            let moved = (cand.rect.x0 - inst.rect.x0).abs() > 25
+                                || (cand.rect.y0 - inst.rect.y0).abs() > 25;
                             let near_target = cand.rect.iou(&cur.rect) >= 0.35
-                                || ((cand.rect.x0 - cur.rect.x0).abs() <= 60 && (cand.rect.y0 - cur.rect.y0).abs() <= 80);
+                                || ((cand.rect.x0 - cur.rect.x0).abs() <= 60
+                                    && (cand.rect.y0 - cur.rect.y0).abs() <= 80);
                             let snapped_side = moved
                                 && ((cur.rect.x0 <= 40 && cand.rect.x0 <= 60)
                                     || (cur.rect.x1 >= obs.w - 40 && cand.rect.x1 >= obs.w - 60));
@@ -8176,7 +9371,16 @@ impl Runner {
                                 e.posterior = round_to(cand.posterior, 3);
                                 e.rect = cand.rect;
                                 self.ep_mut().chain.extend(cand.chain.iter().cloned());
-                                self.event_nums("met", &e.concept_id, "", &format!("{} at ({},{}) p={:.2}", e.concept_name, cand.rect.x0, cand.rect.y0, cand.posterior), &[e.min_ms, e.max_ms, e.actual_ms]);
+                                self.event_nums(
+                                    "met",
+                                    &e.concept_id,
+                                    "",
+                                    &format!(
+                                        "{} at ({},{}) p={:.2}",
+                                        e.concept_name, cand.rect.x0, cand.rect.y0, cand.posterior
+                                    ),
+                                    &[e.min_ms, e.max_ms, e.actual_ms],
+                                );
                                 work[idx] = Arc::new(e);
                                 break;
                             }
@@ -8199,7 +9403,10 @@ impl Runner {
                         // Stacked windows: closing the frontmost reveals the
                         // one underneath at a similar rect.
                         let mut stacked_closed = false;
-                        if still && (cur.concept_id == C_WINDOW || self.s.graph().is_a(&cur.concept_id, C_WINDOW)) {
+                        if still
+                            && (cur.concept_id == C_WINDOW
+                                || self.s.graph().is_a(&cur.concept_id, C_WINDOW))
+                        {
                             let reference = obs.diff_ref().or_else(|| obs.prev());
                             if let Some(reference) = reference {
                                 let n_now = x11_window_count(&obs);
@@ -8232,19 +9439,29 @@ impl Runner {
                             } else {
                                 format!("{} gone", e.concept_name)
                             };
-                            self.event_nums("met", &e.concept_id, "", &note, &[e.min_ms, e.max_ms, e.actual_ms]);
+                            self.event_nums(
+                                "met",
+                                &e.concept_id,
+                                "",
+                                &note,
+                                &[e.min_ms, e.max_ms, e.actual_ms],
+                            );
                             work[idx] = Arc::new(e);
                         }
                         continue;
                     }
-                    let mut candidates = ev.evaluate(ctx, &cur.concept_id, self.s.config().max_anchors);
+                    let mut candidates =
+                        ev.evaluate(ctx, &cur.concept_id, self.s.config().max_anchors);
                     // A menu the window manager's client list omits is still
                     // there in the X server's own window tree.
                     if self.s.graph().is_a(&cur.concept_id, C_MENU) && !cur.gone {
                         for mr in x11_popup_menus(&obs) {
-                            let mut anchor = Evidence::new(&cur.concept_id, "x11.windows", 0.95, mr);
+                            let mut anchor =
+                                Evidence::new(&cur.concept_id, "x11.windows", 0.95, mr);
                             anchor.details.insert("popup".into(), Value::Bool(true));
-                            anchor.details.insert("from".into(), Value::String("window-tree".into()));
+                            anchor
+                                .details
+                                .insert("from".into(), Value::String("window-tree".into()));
                             candidates.push(Arc::new(Instance {
                                 id: format!("x11menu-{}-{}", mr.x0, mr.y0),
                                 concept_id: cur.concept_id.clone(),
@@ -8305,7 +9522,9 @@ impl Runner {
                         if !cand.identified {
                             continue;
                         }
-                        if !cur.relation.is_empty() && spatial_conf(&cur.relation, cand.rect, inst.rect) < 0.5 {
+                        if !cur.relation.is_empty()
+                            && spatial_conf(&cur.relation, cand.rect, inst.rect) < 0.5
+                        {
                             continue;
                         }
                         if fresh && self.existed_before(cand.rect) {
@@ -8329,7 +9548,9 @@ impl Runner {
                             for item in &other.chain {
                                 for evd in &item.evidence {
                                     if let Some(tv) = evd.details.get("test") {
-                                        if let Ok(t) = serde_json::from_value::<TestView>(tv.clone()) {
+                                        if let Ok(t) =
+                                            serde_json::from_value::<TestView>(tv.clone())
+                                        {
                                             e.test = Some(t);
                                         }
                                     }
@@ -8337,7 +9558,16 @@ impl Runner {
                             }
                         }
                         self.ep_mut().chain.extend(cand.chain.iter().cloned());
-                        self.event_nums("met", &e.concept_id, "", &format!("{} at ({},{}) p={:.2}", e.concept_name, cand.rect.x0, cand.rect.y0, cand.posterior), &[e.min_ms, e.max_ms, e.actual_ms]);
+                        self.event_nums(
+                            "met",
+                            &e.concept_id,
+                            "",
+                            &format!(
+                                "{} at ({},{}) p={:.2}",
+                                e.concept_name, cand.rect.x0, cand.rect.y0, cand.posterior
+                            ),
+                            &[e.min_ms, e.max_ms, e.actual_ms],
+                        );
                         work[idx] = Arc::new(e);
                         break;
                     }
@@ -8430,13 +9660,29 @@ impl Runner {
             .and_then(|e| e.target.as_deref())
             .map(|t| t.concept_id.clone())
             .unwrap_or_default();
-        let msg = match complete_assist_with(self.s.graph(), self.s.memory(), &msg, &self.deps.context, &self.deps.request) {
+        let msg = match complete_assist_with(
+            self.s.graph(),
+            self.s.memory(),
+            &msg,
+            &self.deps.context,
+            &self.deps.request,
+        ) {
             Some(eff) => {
-                self.event("assist", &target, "", &format!("user assist {msg:?} read as {eff:?} (a follow-up of this task)"));
+                self.event(
+                    "assist",
+                    &target,
+                    "",
+                    &format!("user assist {msg:?} read as {eff:?} (a follow-up of this task)"),
+                );
                 eff
             }
             None => {
-                self.event("assist", &target, "", &format!("user assist {msg:?}: the task changes to it"));
+                self.event(
+                    "assist",
+                    &target,
+                    "",
+                    &format!("user assist {msg:?}: the task changes to it"),
+                );
                 msg
             }
         };
@@ -8534,7 +9780,12 @@ impl Runner {
     /// Takes a window out of a maximized state before it is dragged: a
     /// maximized window has nowhere to go, and dragging it would only
     /// un-maximize it somewhere unintended (Go's `restoreIfMaximized`).
-    pub fn restore_if_maximized(&mut self, ctx: &Ctx, _res: &Resolution, inst: &Arc<Instance>) -> Arc<Instance> {
+    pub fn restore_if_maximized(
+        &mut self,
+        ctx: &Ctx,
+        _res: &Resolution,
+        inst: &Arc<Instance>,
+    ) -> Arc<Instance> {
         let mut inst = inst.clone();
         let screen = obs_rect_size(self);
         // A window the window manager lists: its maximized state is its own
@@ -8554,7 +9805,9 @@ impl Runner {
                         "x11.windows",
                         "the window fills the screen: its maximized state is removed through the window manager so it can be moved",
                     );
-                    if a.run_sync(ctx, &unmaximize_command(w.id, w.fullscreen)).is_ok() {
+                    if a.run_sync(ctx, &unmaximize_command(w.id, w.fullscreen))
+                        .is_ok()
+                    {
                         for _ in 0..12 {
                             sleep_ctx(ctx, Duration::from_millis(120));
                             if ctx.is_done() {
@@ -8582,7 +9835,12 @@ impl Runner {
             if p.primitive != "act.click" {
                 continue;
             }
-            self.event("reach", C_WINDOW, "", "the window fills the screen: its maximize button is pressed to let it move");
+            self.event(
+                "reach",
+                C_WINDOW,
+                "",
+                "the window fills the screen: its maximize button is pressed to let it move",
+            );
             self.rep = None;
             let syn = Resolution {
                 concept_id: C_WINDOW.to_string(),
@@ -8613,7 +9871,10 @@ impl Runner {
     pub fn reset_screen(&mut self, ctx: &Ctx) {
         // Only what is open is dismissed: Escape on a bare desktop reaches
         // nothing, but it is still a key sent for no reason.
-        if !self.on_screen(C_MENU) && !self.on_screen("desktop.dialog") && !self.on_screen("desktop.context-menu") {
+        if !self.on_screen(C_MENU)
+            && !self.on_screen("desktop.dialog")
+            && !self.on_screen("desktop.context-menu")
+        {
             let screen = obs_rect_size(self);
             if let Some(a) = self.deps.actuator.clone() {
                 let _ = a.move_to(ctx, screen.x1 - 60, screen.y1 - 90);
@@ -8633,7 +9894,12 @@ impl Runner {
         if let Some(a) = self.deps.actuator.clone() {
             let _ = a.move_to(ctx, screen.x1 - 60, screen.y1 - 90);
         }
-        self.event("explore", "", "", "screen reset: menus dismissed, cursor moved aside");
+        self.event(
+            "explore",
+            "",
+            "",
+            "screen reset: menus dismissed, cursor moved aside",
+        );
     }
 
     /// The last focused rectangle the engine remembered (the fact
@@ -8641,7 +9907,10 @@ impl Runner {
     pub(crate) fn focused_rect(&self) -> Option<Rect> {
         let f = self.s.memory().get_fact("focused.rect")?;
         let s = f.value.as_str()?;
-        let parts: Vec<i32> = s.split_whitespace().filter_map(|t| t.parse::<i32>().ok()).collect();
+        let parts: Vec<i32> = s
+            .split_whitespace()
+            .filter_map(|t| t.parse::<i32>().ok())
+            .collect();
         if parts.len() != 4 {
             return None;
         }
@@ -8654,7 +9923,10 @@ impl Runner {
         self.s.memory().set_fact(
             "focused.rect",
             &inst.concept_id,
-            serde_json::json!(format!("{} {} {} {}", inst.rect.x0, inst.rect.y0, inst.rect.x1, inst.rect.y1)),
+            serde_json::json!(format!(
+                "{} {} {} {}",
+                inst.rect.x0, inst.rect.y0, inst.rect.x1, inst.rect.y1
+            )),
             0.95,
             "action",
             Duration::from_secs(30),
@@ -8674,7 +9946,13 @@ impl Runner {
         // instances don't need a focus click (clicking a menu would dismiss or
         // activate it).
         match inst.concept_id.as_str() {
-            "display" | "desktop" | C_MENU | "desktop.applications-menu" | "desktop.context-menu" | "desktop.dialog" | "de.lock-screen" => return,
+            "display"
+            | "desktop"
+            | C_MENU
+            | "desktop.applications-menu"
+            | "desktop.context-menu"
+            | "desktop.dialog"
+            | "de.lock-screen" => return,
             _ => {}
         }
         if inst.id == "concept" || inst.id == "display" {
@@ -8709,7 +9987,10 @@ impl Runner {
                 "act",
                 &inst.concept_id,
                 "x11.windows",
-                &format!("the {} was covered by {name:?}: its window is brought to the front", inst.concept_name),
+                &format!(
+                    "the {} was covered by {name:?}: its window is brought to the front",
+                    inst.concept_name
+                ),
             );
             sleep_ctx(ctx, Duration::from_millis(300));
             return;
@@ -8739,7 +10020,9 @@ impl Runner {
             self.remember_focused_rect(inst);
             let msg = format!("focused {} at ({fx},{fy})", inst.concept_name);
             self.event("act", &inst.concept_id, "focus", &msg);
-            self.s.memory().record_action(&inst.concept_id, &inst.concept_name, &msg);
+            self.s
+                .memory()
+                .record_action(&inst.concept_id, &inst.concept_name, &msg);
             sleep_ctx(ctx, Duration::from_millis(100));
         }
     }
@@ -8756,7 +10039,12 @@ impl Runner {
         if !lock_screen_covers(&obs) {
             return true;
         }
-        self.event("judge", "de.lock-screen", "", "the screen is locked: unlocking it before anything else");
+        self.event(
+            "judge",
+            "de.lock-screen",
+            "",
+            "the screen is locked: unlocking it before anything else",
+        );
         if self.unlock_screen(ctx) {
             return true;
         }
@@ -8779,14 +10067,20 @@ impl Runner {
         // little below center (~57% of the height), GNOME's centered, Xfce's
         // lower.
         let mut spots: Vec<(i32, i32)> = vec![
-            (screen.x0 + screen.w() / 2, screen.y0 + screen.h() * 57 / 100),
+            (
+                screen.x0 + screen.w() / 2,
+                screen.y0 + screen.h() * 57 / 100,
+            ),
             (screen.x0 + screen.w() / 2, screen.y0 + screen.h() / 2),
             (screen.x0 + screen.w() / 2, screen.y0 + screen.h() * 2 / 3),
             (screen.x0 + screen.w() / 2, screen.y0 + screen.h() * 3 / 4),
         ];
         if let Some(f) = self.s.latest_frame() {
             for tf in f.evidence("desktop.text-field") {
-                spots.insert(0, (tf.rect.x0 + tf.rect.w() / 2, tf.rect.y0 + tf.rect.h() / 2));
+                spots.insert(
+                    0,
+                    (tf.rect.x0 + tf.rect.w() / 2, tf.rect.y0 + tf.rect.h() / 2),
+                );
                 break;
             }
         }
@@ -8798,7 +10092,12 @@ impl Runner {
                 "explore",
                 "de.lock-screen",
                 "",
-                &format!("unlocking lock screen (attempt {} at {}, {})", attempt + 1, px, py),
+                &format!(
+                    "unlocking lock screen (attempt {} at {}, {})",
+                    attempt + 1,
+                    px,
+                    py
+                ),
             );
             if let Some(a) = self.deps.actuator.clone() {
                 let _ = a.click(ctx, *px, *py);
@@ -8870,14 +10169,17 @@ impl Runner {
 /// The password of the desktop's account, when it has one (DESKTOP_PASSWORD):
 /// what a lock screen takes (Go's `desktopPassword`).
 pub fn desktop_password() -> String {
-    std::env::var("DESKTOP_PASSWORD").map(|v| v.trim().to_string()).unwrap_or_default()
+    std::env::var("DESKTOP_PASSWORD")
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default()
 }
 
 /// Whether any expectation is about a menu surface (the applications menu, a
 /// submenu): its confirmation is a sequential test of changed pixels, worth
 /// repeating on an unchanged frame (Go's `menuExpectationPending`).
 pub fn menu_expectation_pending(exps: &[Arc<ExpectationState>]) -> bool {
-    exps.iter().any(|e| e.concept_id == C_MENU || e.concept_id == "desktop.applications-menu")
+    exps.iter()
+        .any(|e| e.concept_id == C_MENU || e.concept_id == "desktop.applications-menu")
 }
 
 /// Whether any pending expectation's MinMs gate came due between the last
@@ -8929,8 +10231,12 @@ pub fn meet_alternatives(exps: &mut [Arc<ExpectationState>]) {
 /// a rect is looked for (Go's `expectedArea`).
 pub fn expected_area(relation: &str, r: Rect, screen: Rect) -> Rect {
     match relation {
-        "rel.below" => Rect::new(r.x0 - 400, r.y1 - 4, r.x1 + 700, r.y1 + 700).clamp(screen.x1, screen.y1),
-        "rel.above" => Rect::new(r.x0 - 400, r.y0 - 700, r.x1 + 700, r.y0 + 4).clamp(screen.x1, screen.y1),
+        "rel.below" => {
+            Rect::new(r.x0 - 400, r.y1 - 4, r.x1 + 700, r.y1 + 700).clamp(screen.x1, screen.y1)
+        }
+        "rel.above" => {
+            Rect::new(r.x0 - 400, r.y0 - 700, r.x1 + 700, r.y0 + 4).clamp(screen.x1, screen.y1)
+        }
         "rel.near" => r.pad(250).clamp(screen.x1, screen.y1),
         _ => Rect::default(),
     }
@@ -8968,7 +10274,12 @@ pub fn region_changed(obs: &Arc<Observation>, reference: &Arc<Observation>, r: R
 /// Whether the color of the area changed since `reference` — sampled on a
 /// grid — and, when a color was named, whether the area now shows it (Go's
 /// `colorChangedIn`).
-pub fn color_changed_in(obs: &Arc<Observation>, reference: &Arc<Observation>, r: Rect, want_hex: &str) -> (bool, String) {
+pub fn color_changed_in(
+    obs: &Arc<Observation>,
+    reference: &Arc<Observation>,
+    r: Rect,
+    want_hex: &str,
+) -> (bool, String) {
     if reference.w != obs.w || reference.h != obs.h {
         return (false, String::new());
     }
@@ -9053,11 +10364,18 @@ pub fn rect_changed_finely(obs: &Arc<Observation>, r: Rect) -> bool {
     while y < box_.y1 {
         let mut x = box_.x0;
         while x < box_.x1 {
-            if obs.has_cursor() && (x - obs.cursor_x()).abs() <= 14 && (y - obs.cursor_y()).abs() <= 14 {
+            if obs.has_cursor()
+                && (x - obs.cursor_x()).abs() <= 14
+                && (y - obs.cursor_y()).abs() <= 14
+            {
                 x += 3;
                 continue;
             }
-            if dist(obs.pix[(y * obs.w + x) as usize], reference.pix[(y * reference.w + x) as usize]) > 28 {
+            if dist(
+                obs.pix[(y * obs.w + x) as usize],
+                reference.pix[(y * reference.w + x) as usize],
+            ) > 28
+            {
                 changed += 1;
                 if changed >= 24 {
                     return true;
@@ -9113,7 +10431,13 @@ pub fn interior_replaced(obs: &Arc<Observation>, reference: &Arc<Observation>, r
     }
     let inset_x = r.w() / 8;
     let inset_y = 36.max(r.h() / 8);
-    let box_ = Rect::new(r.x0 + inset_x, r.y0 + inset_y, r.x1 - inset_x, r.y1 - inset_y).clamp(obs.w, obs.h);
+    let box_ = Rect::new(
+        r.x0 + inset_x,
+        r.y0 + inset_y,
+        r.x1 - inset_x,
+        r.y1 - inset_y,
+    )
+    .clamp(obs.w, obs.h);
     if box_.w() < 20 || box_.h() < 20 {
         return false;
     }
@@ -9153,7 +10477,10 @@ pub fn x11_window_count(obs: &Observation) -> i32 {
 /// The expectations still waited for: waiting and not optional (Go's
 /// `pendingExpectations`).
 pub fn pending_expectations(exps: &[Arc<ExpectationState>]) -> Vec<Arc<ExpectationState>> {
-    exps.iter().filter(|e| e.status == "waiting" && !e.optional).cloned().collect()
+    exps.iter()
+        .filter(|e| e.status == "waiting" && !e.optional)
+        .cloned()
+        .collect()
 }
 
 /// Whether every (non-optional) expectation is met (Go's `allMet`).
@@ -9251,7 +10578,10 @@ impl Space {
             beliefs: Vec::new(),
             memory: Some(self.memory().snapshot()),
             step: self.step().view(),
-            thresholds: SnapshotThresholds { identify: st.config.identify_threshold, hard: st.config.hard_threshold },
+            thresholds: SnapshotThresholds {
+                identify: st.config.identify_threshold,
+                hard: st.config.hard_threshold,
+            },
             ..Default::default()
         };
         let ep_owned: Option<Episode> = match ep {
@@ -9379,7 +10709,12 @@ impl Space {
     }
 
     fn edge_view_locked(&self, st: &SpaceState, e: &Arc<Edge>) -> EdgeView {
-        let mut v = EdgeView { edge: e.clone(), p_effective: round_to(self.edge_prob_locked(st, e), 3), successes: 0.0, failures: 0.0 };
+        let mut v = EdgeView {
+            edge: e.clone(),
+            p_effective: round_to(self.edge_prob_locked(st, e), 3),
+            successes: 0.0,
+            failures: 0.0,
+        };
         if let Some(l) = st.learned.get(&e.id) {
             v.successes = l.successes;
             v.failures = l.failures;
@@ -9459,7 +10794,9 @@ impl Space {
     pub fn graph_view(&self, concept_id: &str, depth: i32) -> serde_json::Value {
         let mut cid = concept_id.to_string();
         if cid.is_empty() {
-            let target = self.current_episode().and_then(|ep| ep.target.as_ref().map(|t| t.concept_id.clone()));
+            let target = self
+                .current_episode()
+                .and_then(|ep| ep.target.as_ref().map(|t| t.concept_id.clone()));
             cid = match target {
                 Some(t) if !t.is_empty() => t,
                 _ => C_APPLICATIONS_BUTTON.to_string(),
@@ -9471,7 +10808,10 @@ impl Space {
             cid = C_APPLICATIONS_BUTTON.to_string();
         }
         let (nodes, edges) = self.graph().neighborhood(&cid, depth);
-        let views: Vec<EdgeView> = edges.iter().map(|e| self.edge_view_locked(&st, e)).collect();
+        let views: Vec<EdgeView> = edges
+            .iter()
+            .map(|e| self.edge_view_locked(&st, e))
+            .collect();
         serde_json::json!({ "root": cid, "nodes": nodes, "edges": views })
     }
 
@@ -9558,7 +10898,8 @@ impl Runner {
     /// Whether a way types into the desktop's run dialog (Go's
     /// `actOnRunDialog`).
     pub fn act_on_run_dialog(&self, plan: &Plan, inst: &Instance) -> bool {
-        plan.target == "desktop.run-dialog" || self.s.graph().is_a(&inst.concept_id, "desktop.run-dialog")
+        plan.target == "desktop.run-dialog"
+            || self.s.graph().is_a(&inst.concept_id, "desktop.run-dialog")
     }
 
     /// How many windows an action closes; `None` when the request is not
@@ -9597,7 +10938,9 @@ impl Runner {
 pub fn display_area_of(obs: &Observation, inst: &Instance) -> Option<Rect> {
     for cid in ["calc.display", "desktop.display-area"] {
         for e in obs.evidence(cid) {
-            if e.conf >= 0.4 && (e.rect.contains_rect(&inst.rect) || e.rect.pad(8).overlaps(&inst.rect.pad(8))) {
+            if e.conf >= 0.4
+                && (e.rect.contains_rect(&inst.rect) || e.rect.pad(8).overlaps(&inst.rect.pad(8)))
+            {
                 return Some(e.rect);
             }
         }
@@ -9634,7 +10977,12 @@ pub fn display_area_of(obs: &Observation, inst: &Instance) -> Option<Rect> {
                 if n == 0 {
                     pad = e.rect;
                 } else {
-                    pad = Rect::new(pad.x0.min(e.rect.x0), pad.y0.min(e.rect.y0), pad.x1.max(e.rect.x1), pad.y1.max(e.rect.y1));
+                    pad = Rect::new(
+                        pad.x0.min(e.rect.x0),
+                        pad.y0.min(e.rect.y0),
+                        pad.x1.max(e.rect.x1),
+                        pad.y1.max(e.rect.y1),
+                    );
                 }
                 n += 1;
             }
@@ -9644,7 +10992,12 @@ pub fn display_area_of(obs: &Observation, inst: &Instance) -> Option<Rect> {
     if n > 0 && pad.y0 - 6 > top {
         return Some(Rect::new(win.x0 + 8, top, win.x1 - 8, pad.y0 - 6));
     }
-    Some(Rect::new(win.x0 + 8, top, win.x1 - 8, win.y1.min(top + 60.max(win.h() * 45 / 100))))
+    Some(Rect::new(
+        win.x0 + 8,
+        top,
+        win.x1 - 8,
+        win.y1.min(top + 60.max(win.h() * 45 / 100)),
+    ))
 }
 
 /// Reads the text of a display: its digits, read by their masks whatever
@@ -9691,7 +11044,10 @@ fn pixel_at(obs: &Observation, x: i32, y: i32) -> Rgb {
     if x < 0 || y < 0 || x >= obs.w || y >= obs.h {
         return Rgb::default();
     }
-    obs.pix.get((y * obs.w + x) as usize).copied().unwrap_or_default()
+    obs.pix
+        .get((y * obs.w + x) as usize)
+        .copied()
+        .unwrap_or_default()
 }
 
 /// Whether a visible application window of the window manager lies over the
@@ -9758,7 +11114,12 @@ pub fn opened_file_base(res: &Resolution) -> String {
 /// placement (a move or a tile). Without the verb the clause reads as a press
 /// of the arrow key. `None` when nothing is changed (Go's
 /// `carriedPlacementClause`).
-pub fn carried_placement_clause(g: &Graph, clause: &str, last: Option<&Resolution>, whole: &str) -> Option<String> {
+pub fn carried_placement_clause(
+    g: &Graph,
+    clause: &str,
+    last: Option<&Resolution>,
+    whole: &str,
+) -> Option<String> {
     let last = last?;
     if last.action_id != "act.move" && last.action_id != "act.tile" {
         return None;
@@ -9766,7 +11127,10 @@ pub fn carried_placement_clause(g: &Graph, clause: &str, last: Option<&Resolutio
     if clause_names_key_verb(clause) {
         return None;
     }
-    let rc = ResolveContext { whole: whole.to_string(), ..Default::default() };
+    let rc = ResolveContext {
+        whole: whole.to_string(),
+        ..Default::default()
+    };
     let r = resolve_local_ctx(g, clause, &rc)?;
     if r.action_id != "act.key" {
         return None;
@@ -9789,7 +11153,19 @@ pub fn carried_placement_clause(g: &Graph, clause: &str, last: Option<&Resolutio
 /// carried over from the step before (Go's `clauseNamesKeyVerb`).
 pub fn clause_names_key_verb(clause: &str) -> bool {
     for w in tokenize(clause) {
-        if matches!(w.as_str(), "press" | "key" | "hotkey" | "shortcut" | "tap" | "hit" | "type" | "click" | "push" | "enter") {
+        if matches!(
+            w.as_str(),
+            "press"
+                | "key"
+                | "hotkey"
+                | "shortcut"
+                | "tap"
+                | "hit"
+                | "type"
+                | "click"
+                | "push"
+                | "enter"
+        ) {
             return true;
         }
     }
@@ -9832,6 +11208,545 @@ pub fn host_pointer(a: &Option<Arc<dyn Actuator>>) -> bool {
 /// `conditionHoldsNow`, whose Rust port takes `Option<&RunnerDeps>`).
 fn condition_deps(deps: &Dependencies) -> Option<RunnerDeps> {
     let sess = deps.session.clone()?;
-    let windows: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = Arc::new(move |ctx: &Ctx| sess.windows_json(ctx));
-    Some(RunnerDeps { windows: Some(windows), ..Default::default() })
+    let windows: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> =
+        Arc::new(move |ctx: &Ctx| sess.windows_json(ctx));
+    Some(RunnerDeps {
+        windows: Some(windows),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obs_from(f: Frame) -> Arc<Observation> {
+        Observation::new_shared(0, Some(Arc::new(f)), None)
+    }
+
+    fn exp(id: &str, status: &str) -> ExpectationState {
+        ExpectationState {
+            concept_id: id.to_string(),
+            concept_name: id.to_string(),
+            status: status.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn expected_area_follows_the_relation() {
+        let screen = Rect::new(0, 0, 1920, 1080);
+        let r = Rect::new(100, 200, 300, 260);
+        assert_eq!(
+            expected_area("rel.below", r, screen),
+            Rect::new(0, 256, 1000, 960)
+        );
+        assert_eq!(
+            expected_area("rel.above", r, screen),
+            Rect::new(0, 0, 1000, 204)
+        );
+        assert_eq!(
+            expected_area("rel.near", r, screen),
+            Rect::new(0, 0, 550, 510)
+        );
+        assert!(expected_area("rel.other", r, screen).is_empty());
+    }
+
+    #[test]
+    fn meet_alternatives_confirms_one_group_and_the_same_concept() {
+        let mut a = exp("desktop.menu", "met");
+        a.actual_ms = 120;
+        a.posterior = 0.9;
+        a.concept_name = "the applications menu".to_string();
+        let b = exp("desktop.menu", "waiting");
+        let mut c = exp("app.finder", "waiting");
+        c.group = "finder".to_string();
+        let mut d = exp("app.find", "met");
+        d.group = "finder".to_string();
+        d.actual_ms = 300;
+        d.posterior = 0.8;
+        d.concept_name = "the application finder".to_string();
+        let mut exps: Vec<Arc<ExpectationState>> =
+            vec![Arc::new(a), Arc::new(b), Arc::new(c), Arc::new(d)];
+        meet_alternatives(&mut exps);
+        assert_eq!(exps[1].status, "met");
+        assert_eq!(exps[1].actual_ms, 120);
+        assert_eq!(exps[1].posterior, 0.9);
+        assert_eq!(exps[1].concept_name, "the applications menu");
+        assert_eq!(exps[2].status, "met", "the group's alternative confirms it");
+        assert_eq!(exps[2].actual_ms, 300);
+        assert_eq!(exps[2].concept_name, "the application finder");
+    }
+
+    #[test]
+    fn all_met_ignores_optional_expectations() {
+        let e = |id: &str, status: &str, optional: bool| {
+            Arc::new(ExpectationState {
+                concept_id: id.to_string(),
+                status: status.to_string(),
+                optional,
+                ..Default::default()
+            })
+        };
+        assert!(all_met(&[e("a", "met", false)]));
+        assert!(!all_met(&[e("a", "met", false), e("b", "waiting", false)]));
+        assert!(all_met(&[e("a", "met", false), e("b", "waiting", true)]));
+    }
+
+    #[test]
+    fn min_ms_crossed_reports_the_gate_once() {
+        let e = Arc::new(ExpectationState {
+            concept_id: "a".to_string(),
+            min_ms: 500,
+            max_ms: 3000,
+            status: "waiting".to_string(),
+            ..Default::default()
+        });
+        assert!(min_ms_crossed(
+            &[e.clone()],
+            Duration::from_millis(100),
+            Duration::from_millis(600)
+        ));
+        assert!(!min_ms_crossed(
+            &[e.clone()],
+            Duration::from_millis(600),
+            Duration::from_millis(700)
+        ));
+        assert!(!min_ms_crossed(
+            &[e],
+            Duration::from_millis(0),
+            Duration::from_millis(50)
+        ));
+    }
+
+    #[test]
+    fn menu_expectation_pending_matches_menu_surfaces() {
+        assert!(menu_expectation_pending(&[Arc::new(exp(
+            C_MENU, "waiting"
+        ))]));
+        assert!(menu_expectation_pending(&[Arc::new(exp(
+            "desktop.applications-menu",
+            "waiting"
+        ))]));
+        assert!(!menu_expectation_pending(&[Arc::new(exp(
+            "desktop.terminal",
+            "waiting"
+        ))]));
+    }
+
+    #[test]
+    fn edge_key_of_splits_the_learned_key() {
+        assert_eq!(edge_key_of("e1@pixel.letters"), "e1");
+        assert_eq!(edge_key_of("e1"), "e1");
+    }
+
+    #[test]
+    fn concept_and_action_or_default_to_empty() {
+        assert_eq!(concept_or(None), "");
+        assert_eq!(action_or(None), "");
+        let res = Resolution {
+            concept_id: "desktop.terminal".to_string(),
+            action_id: "act.open".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(concept_or(Some(&res)), "desktop.terminal");
+        assert_eq!(action_or(Some(&res)), "act.open");
+    }
+
+    #[test]
+    fn cap_kind_caps_only_that_concept() {
+        let inst = |id: &str, concept: &str| {
+            Arc::new(Instance {
+                id: id.to_string(),
+                concept_id: concept.to_string(),
+                ..Default::default()
+            })
+        };
+        let list = vec![
+            inst("1", "desktop.label"),
+            inst("2", "desktop.label"),
+            inst("3", "desktop.icon"),
+            inst("4", "desktop.label"),
+        ];
+        let out = cap_kind(list, "desktop.label", 2);
+        let ids: Vec<String> = out.iter().map(|i| i.id.clone()).collect();
+        assert_eq!(ids, vec!["1", "2", "3"]);
+    }
+
+    #[test]
+    fn opened_file_base_is_the_file_name() {
+        let res = |p: &str| Resolution {
+            params: HashMap::from([("path".to_string(), serde_json::json!(p))]),
+            ..Default::default()
+        };
+        assert_eq!(opened_file_base(&res("/root/shopping.txt")), "shopping.txt");
+        assert_eq!(opened_file_base(&res("")), "");
+        assert_eq!(opened_file_base(&Resolution::default()), "");
+    }
+
+    #[test]
+    fn clause_names_key_verb_spots_key_presses() {
+        assert!(clause_names_key_verb("press enter"));
+        assert!(clause_names_key_verb("hit the right arrow"));
+        assert!(!clause_names_key_verb("terminal to the right"));
+    }
+
+    #[test]
+    fn rect_changed_reads_the_box_against_the_previous_frame() {
+        let mut f = Frame::filled(200, 200, [0, 0, 0, 255]);
+        let before = obs_from(f.clone());
+        for y in 70..130 {
+            for x in 70..130 {
+                f.set(x, y, [255, 255, 255, 255]);
+            }
+        }
+        let after = Observation::new_shared(1, Some(Arc::new(f)), Some(before.clone()));
+        assert!(rect_changed(&after, Rect::new(70, 70, 130, 130)));
+        assert!(!rect_changed(&after, Rect::new(0, 0, 20, 20)));
+        assert!(rect_changed_finely(&after, Rect::new(70, 70, 130, 130)));
+        assert!(!rect_changed_finely(&after, Rect::new(0, 0, 20, 20)));
+    }
+
+    #[test]
+    fn color_changed_in_reports_the_named_color() {
+        let mut f = Frame::filled(200, 200, [0, 0, 0, 255]);
+        let before = obs_from(f.clone());
+        for y in 70..130 {
+            for x in 70..130 {
+                f.set(x, y, [255, 0, 0, 255]);
+            }
+        }
+        let after = Observation::new_shared(1, Some(Arc::new(f)), Some(before.clone()));
+        let (changed, why) =
+            color_changed_in(&after, &before, Rect::new(70, 70, 130, 130), "#ff0000");
+        assert!(changed, "{why}");
+        assert!(why.contains("now show #ff0000"), "{why}");
+        let (changed, why) =
+            color_changed_in(&after, &before, Rect::new(70, 70, 130, 130), "#00ff00");
+        assert!(!changed);
+        assert!(why.contains("want #00ff00"), "{why}");
+        let (changed, why) = color_changed_in(&after, &before, Rect::new(70, 70, 130, 130), "");
+        assert!(changed);
+        assert_eq!(why, "144 of 144 samples changed color");
+    }
+
+    #[test]
+    fn region_changed_and_interior_replaced_see_a_repaint() {
+        let mut f = Frame::filled(300, 300, [0, 0, 0, 255]);
+        let before = obs_from(f.clone());
+        for y in 60..240 {
+            for x in 60..240 {
+                f.set(x, y, [255, 255, 255, 255]);
+            }
+        }
+        let after = Observation::new_shared(1, Some(Arc::new(f)), Some(before.clone()));
+        assert!(region_changed(&after, &before, Rect::new(60, 60, 240, 240)));
+        assert!(interior_replaced(
+            &after,
+            &before,
+            Rect::new(50, 50, 250, 250)
+        ));
+        assert!(!region_changed(&after, &before, Rect::new(0, 0, 40, 40)));
+        assert!(!interior_replaced(&after, &before, Rect::new(0, 0, 40, 40)));
+    }
+
+    #[test]
+    fn x11_window_count_reads_the_window_list() {
+        let obs = Observation::new_shared(0, None, None);
+        assert_eq!(x11_window_count(&obs), -1);
+        obs.set_windows(
+            r#"{"windows":[{"id":1,"title":"A","class":"x","x":0,"y":0,"width":100,"height":50}]}"#,
+        );
+        assert_eq!(x11_window_count(&obs), 1);
+        obs.set_windows("not json");
+        assert_eq!(x11_window_count(&obs), -1);
+    }
+
+    #[test]
+    fn window_acted_on_and_x11_window_at_read_the_window_list() {
+        let obs = Observation::new_shared(0, None, None);
+        obs.set_windows(
+            r#"{"windows":[
+                {"id":10,"title":"Term","class":"Xfce4-terminal","type":"normal","x":0,"y":0,"width":400,"height":300},
+                {"id":11,"title":"Calc","class":"Xfce4-calculator","type":"normal","x":500,"y":0,"width":300,"height":400}]}"#,
+        );
+        assert_eq!(window_acted_on(&obs, Rect::new(510, 10, 600, 60)), 11);
+        assert_eq!(window_acted_on(&obs, Rect::new(10, 10, 60, 60)), 10);
+        assert!(x11_window_at(&obs, Rect::new(510, 10, 600, 60)));
+        assert!(!x11_window_at(&obs, Rect::new(900, 900, 950, 950)));
+    }
+
+    #[test]
+    fn display_area_of_reads_the_display_evidence() {
+        let obs = Observation::new_shared(0, None, None);
+        let ev = Evidence::new(
+            "calc.display",
+            "pixel.regions",
+            0.9,
+            Rect::new(500, 10, 800, 80),
+        );
+        obs.set_evidence_list("calc.display", vec![Arc::new(ev)]);
+        let inst = Instance {
+            rect: Rect::new(500, 10, 800, 400),
+            concept_id: "app.calculator".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            display_area_of(&obs, &inst),
+            Some(Rect::new(500, 10, 800, 80))
+        );
+    }
+
+    #[test]
+    fn snapshot_shows_the_live_space() {
+        let s = crate::test_support::new_test_space();
+        let snap = s.snapshot(None);
+        assert_eq!(snap.engine.name, ENGINE_NAME);
+        assert_eq!(snap.phase, PHASE_IDLE);
+        assert_eq!(snap.concepts, s.graph().concept_count() as i32);
+        assert_eq!(snap.edges, s.graph().edges().len() as i32);
+        assert!(!snap.probers.is_empty(), "the registry lists its probers");
+        assert!(snap.memory.is_some());
+        assert!(snap.step.is_none(), "stepping is off");
+        assert_eq!(snap.thresholds.identify, 0.65);
+        assert_eq!(snap.thresholds.hard, 0.5);
+    }
+
+    #[test]
+    fn snapshot_deadlocks_against_writers() {
+        // Go: TestSnapshotUnderWritersDoesNotDeadlock: Snapshot must not
+        // re-lock the space under its own lock.
+        let s = crate::test_support::new_test_space();
+        let s2 = s.clone();
+        let writers = std::thread::spawn(move || {
+            for _ in 0..40 {
+                for e in s2.graph().edges() {
+                    s2.learn(&e, "", true);
+                }
+                s2.set_entropy_areas(vec![HighEntropyRegion {
+                    rect: Rect::new(0, 0, 10, 10),
+                    color: 2.0,
+                    ..Default::default()
+                }]);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let s3 = s.clone();
+        let readers = std::thread::spawn(move || {
+            for _ in 0..40 {
+                s3.set_entropy_areas(Vec::new());
+                let _ = s3.snapshot(None);
+            }
+        });
+        writers.join().expect("writers finish");
+        readers.join().expect("snapshot does not deadlock");
+    }
+
+    #[test]
+    fn recent_episodes_are_newest_first() {
+        let s = crate::test_support::new_test_space();
+        let rec = |id: &str| EpisodeRecord {
+            id: id.to_string(),
+            ..Default::default()
+        };
+        s.push_episode(rec("a"));
+        s.push_episode(rec("b"));
+        let all = s.recent_episodes(10);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, "b");
+        assert_eq!(all[1].id, "a");
+        let one = s.recent_episodes(1);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].id, "b");
+        assert!(s.recent_episodes(0).is_empty());
+    }
+
+    #[test]
+    fn edge_view_uses_the_learned_counts_and_effective_probability() {
+        let s = crate::test_support::new_test_space();
+        let e = s
+            .graph()
+            .out("act.open", REL_AFFORDS)
+            .into_iter()
+            .next()
+            .expect("the seed has an act.open edge");
+        let v = s.edge_view(&e);
+        assert_eq!(v.p_effective, round_to(e.p, 3));
+        assert_eq!(v.successes, 0.0);
+        assert_eq!(v.failures, 0.0);
+    }
+
+    #[test]
+    fn duration_ms_reads_the_duration_edge() {
+        let s = crate::test_support::new_test_space();
+        assert_eq!(s.duration_ms("act.open"), Some((100, 4000, true)));
+        assert_eq!(s.duration_ms("no.such.concept"), None);
+    }
+
+    #[test]
+    fn self_heal_trims_the_frame_ring() {
+        let s = crate::test_support::new_test_space();
+        let f = || Arc::new(Frame::filled(8, 8, [0, 0, 0, 255]));
+        s.new_observation(Some(f()), "", Point::new(0, 0), false, Duration::ZERO);
+        s.new_observation(Some(f()), "", Point::new(0, 0), false, Duration::ZERO);
+        s.new_observation(Some(f()), "", Point::new(0, 0), false, Duration::ZERO);
+        assert_eq!(s.health().frames_kept, 3);
+        s.lock_state().config.frame_ring = 1;
+        assert!(s.self_heal());
+        assert_eq!(s.health().frames_kept, 1);
+    }
+
+    #[test]
+    fn concept_detail_lists_the_edges_of_a_concept() {
+        let s = crate::test_support::new_test_space();
+        let d = s
+            .concept_detail("act.open")
+            .expect("act.open is in the seed");
+        assert_eq!(d.concept.id, "act.open");
+        assert!(!d.out.is_empty());
+        assert!(s.concept_detail("no.such.concept").is_none());
+    }
+}
+
+/// Go: lockscreen_test.go — the lock screen on KDE and the failed unlock.
+#[cfg(test)]
+mod lockscreen_tests {
+    use super::*;
+    use crate::test_support::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn locked_screen_image() -> Frame {
+        let mut img = new_synth_screen(1920, 1080).img;
+        fill(
+            &mut img,
+            Rect::new(0, 0, 1920, 1080),
+            [0x2c, 0x4a, 0x3a, 255],
+        );
+        img
+    }
+
+    fn locked_x11_json() -> &'static str {
+        r#"{"windows":[{"id":9,"title":"kscreenlocker_greet","class":"kscreenlocker_greet","instance":"kscreenlocker_greet","type":"normal","x":0,"y":0,"width":1920,"height":1080,"active":true,"state":[]}]}"#
+    }
+
+    fn unlocked_x11_json() -> &'static str {
+        r#"{"windows":[{"id":3,"title":"Desktop","class":"plasmashell","instance":"plasmashell","type":"desktop","x":0,"y":0,"width":1920,"height":1080,"active":false,"state":[]}]}"#
+    }
+
+    /// On KDE Plasma the locker window (kscreenlocker_greet) names the locked
+    /// screen: the X11 env prober proves it, even after another environment
+    /// concept's lookup ran on the same frame
+    /// (Go: TestLockedScreenRecognizedOnKDE).
+    #[test]
+    fn locked_screen_recognized_on_kde() {
+        let s = new_test_space();
+        let img = locked_screen_image();
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            locked_x11_json(),
+            Point::new(960, 540),
+            true,
+            Duration::ZERO,
+        );
+        obs.set_read_text(true);
+        let ctx = Ctx::background();
+        // A desktop-environment lookup runs first on the frame (shared prober).
+        let _ = s.new_evaluator(&obs).evaluate(&ctx, "kde", 4);
+        let found = s
+            .new_evaluator(&obs)
+            .evaluate(&ctx, "de.lock-screen", 4)
+            .into_iter()
+            .find(|i| i.identified);
+        assert!(
+            found.is_some(),
+            "de.lock-screen not identified on a KDE lock screen: {:?}",
+            obs.evidence("de.lock-screen")
+        );
+        // The pixel prober alone sees the locker window too, with or without
+        // stale panel-shaped wallpaper patches.
+        obs.add(Evidence {
+            concept_id: C_PANEL.into(),
+            prober_id: "pixel.panel".into(),
+            conf: 0.7,
+            rect: Rect::new(1280, 1008, 1500, 1080),
+            ..Default::default()
+        });
+        let scope = Scope {
+            space: Some(s.clone()),
+            concept_id: "de.lock-screen".into(),
+            ..Default::default()
+        };
+        let evs = probe(&LockScreenProber, &obs, scope.clone());
+        assert!(
+            !evs.is_empty() && evs[0].conf >= 0.9,
+            "pixel.lock-screen on a locked KDE screen = {evs:?}, want high-confidence evidence"
+        );
+        // An unlocked desktop with a real full-width panel is not a lock screen.
+        let unlocked = new_synth_screen(1920, 1080).with_panel().img;
+        let obs2 = s.new_observation(
+            Some(Arc::new(unlocked)),
+            unlocked_x11_json(),
+            Point::new(960, 540),
+            true,
+            Duration::ZERO,
+        );
+        let evs = probe(&LockScreenProber, &obs2, scope);
+        assert!(
+            evs.is_empty(),
+            "an unlocked desktop was taken for a lock screen: {evs:?}"
+        );
+    }
+
+    /// When the screen stays locked (no password, no unlock command works),
+    /// the task fails with a clear message instead of acting on the hidden
+    /// desktop (Go: TestUnlockScreenFailureIsReported).
+    #[test]
+    fn unlock_screen_failure_is_reported() {
+        if !desktop_password().is_empty() {
+            return; // a password is configured in this environment
+        }
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let locked = locked_screen_image();
+        let src = FrameSource::new(vec![Arc::new(locked)]);
+        act.set_advance({
+            let src = src.clone();
+            move || src.advance()
+        });
+        let windows: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> =
+            Arc::new(|_ctx: &Ctx| Ok(locked_x11_json().to_string()));
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "lock2".into(),
+            request: "show time".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        if let Err(e) = r.run(&Ctx::background()) {
+            panic!("show time on a locked screen: {e}");
+        }
+        assert_eq!(
+            rep.status(),
+            STATUS_BROKEN,
+            "status = {} ({})",
+            rep.status(),
+            rep.message()
+        );
+        assert!(
+            rep.detail().contains("screen is locked"),
+            "detail = {:?}, want it to say the screen is locked and could not be unlocked",
+            rep.detail()
+        );
+    }
 }

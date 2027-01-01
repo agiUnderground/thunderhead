@@ -69,7 +69,7 @@ pub fn look_resolution(g: Option<&Graph>, text: &str, tokens: &[String], rc: &Re
     if !win_name.is_empty() {
         params.insert("window".into(), Value::from(win_name.clone()));
     }
-    let reason = format!("a described look ({}): {}", describe_look(&hints), look_scope_reason(&scope_kind, &win_name));
+    let reason = format!("a described look ({}): {}", describe_look(Some(&hints)), look_scope_reason(&scope_kind, &win_name));
     if let Some(mut q) = q {
         q.about = c.id.clone();
         q.query = look_query(&hints);

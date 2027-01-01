@@ -21,7 +21,9 @@ impl Runner {
         if res.action_id != "act.close" && res.action_id != "act.close-tab" {
             return false;
         }
-        act_on == "browser.tab" || act_on == "net.browser-tab" || self.s.graph().is_a(act_on, "browser.tab")
+        act_on == "browser.tab"
+            || act_on == "net.browser-tab"
+            || self.s.graph().is_a(act_on, "browser.tab")
     }
 
     /// Returns the visible browser windows of a frame: the windows the window
@@ -44,7 +46,12 @@ impl Runner {
     /// Reads the tab labels of one browser window from a frame's pixels: the
     /// browser chrome prober runs on this observation and the tabs found
     /// inside the window are returned.
-    pub(crate) fn browser_tab_rects(&self, ctx: &Ctx, obs: &Arc<Observation>, wr: Rect) -> Vec<Rect> {
+    pub(crate) fn browser_tab_rects(
+        &self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+        wr: Rect,
+    ) -> Vec<Rect> {
         if wr.is_empty() {
             return Vec::new();
         }
@@ -80,9 +87,13 @@ impl Runner {
             ev = own;
         }
         let mut rects: Vec<Rect> = Vec::new();
-        let mut seen: std::collections::HashSet<(i32, i32, i32, i32)> = std::collections::HashSet::new();
+        let mut seen: std::collections::HashSet<(i32, i32, i32, i32)> =
+            std::collections::HashSet::new();
         for e in &ev {
-            if e.conf < 0.4 || e.rect.is_empty() || seen.contains(&(e.rect.x0, e.rect.y0, e.rect.x1, e.rect.y1)) {
+            if e.conf < 0.4
+                || e.rect.is_empty()
+                || seen.contains(&(e.rect.x0, e.rect.y0, e.rect.x1, e.rect.y1))
+            {
                 continue;
             }
             let (cx, cy) = e.rect.center();
@@ -108,7 +119,12 @@ impl Runner {
         for r in rects {
             if let Some(last) = out.last_mut() {
                 if r.y0 < last.y1 && r.y1 > last.y0 && r.x0 - last.x1 <= 18 {
-                    *last = Rect::new(last.x0.min(r.x0), last.y0.min(r.y0), last.x1.max(r.x1), last.y1.max(r.y1));
+                    *last = Rect::new(
+                        last.x0.min(r.x0),
+                        last.y0.min(r.y0),
+                        last.x1.max(r.x1),
+                        last.y1.max(r.y1),
+                    );
                     continue;
                 }
             }
@@ -165,12 +181,18 @@ impl Runner {
             if ctx.is_done() {
                 return Err(self.cancel(ctx));
             }
-            return Err(self.fail(ctx, "close browser tab did not succeed: the screen could not be captured"));
+            return Err(self.fail(
+                ctx,
+                "close browser tab did not succeed: the screen could not be captured",
+            ));
         };
         self.dismiss_session_dialog(ctx);
         let wins = self.browser_windows(&obs);
         if wins.is_empty() {
-            return Err(self.fail(ctx, "close browser tab did not succeed: no browser window is open to close a tab in"));
+            return Err(self.fail(
+                ctx,
+                "close browser tab did not succeed: no browser window is open to close a tab in",
+            ));
         }
         // The browser to act on: the active one (the browser the person is
         // looking at), else the one with the most tabs on its strip.
@@ -194,7 +216,10 @@ impl Runner {
             }
         }
         let Some(best) = best else {
-            return Err(self.fail(ctx, "close browser tab did not succeed: no browser window is open to close a tab in"));
+            return Err(self.fail(
+                ctx,
+                "close browser tab did not succeed: no browser window is open to close a tab in",
+            ));
         };
         let w = best.w;
         let tabs_before = best.tabs;
@@ -203,11 +228,19 @@ impl Runner {
             "observe",
             "browser.tab",
             "pixel.browser",
-            &format!("browser window {:?} has {} tab(s) on its strip", w.title, tabs_before.len()),
+            &format!(
+                "browser window {:?} has {} tab(s) on its strip",
+                w.title,
+                tabs_before.len()
+            ),
         );
         self.subtask(
             2,
-            &format!("Close a tab of {} ({} tab(s) on its strip)", w.title, tabs_before.len()),
+            &format!(
+                "Close a tab of {} ({} tab(s) on its strip)",
+                w.title,
+                tabs_before.len()
+            ),
             true,
             None,
         );
@@ -237,7 +270,11 @@ impl Runner {
                 tabs_before.len()
             ),
         );
-        self.s.memory().record_action("browser.tab", "browser tab", "ctrl+w to close the current tab");
+        self.s.memory().record_action(
+            "browser.tab",
+            "browser tab",
+            "ctrl+w to close the current tab",
+        );
         self.ep_mut().attempts.push(Attempt {
             index: 1,
             rect: w.rect(),
@@ -267,7 +304,12 @@ impl Runner {
             &[exp.min_ms, exp.max_ms, 0],
         );
         self.set_phase(PHASE_VERIFY);
-        self.subtask(4, "Verify the browser tab closed (tab strip re-measured)", true, None);
+        self.subtask(
+            4,
+            "Verify the browser tab closed (tab strip re-measured)",
+            true,
+            None,
+        );
 
         let deadline = scaled_deadline(scaled_wait(exp.max_ms));
         let mut last_count = tabs_before.len() as i32;
@@ -299,7 +341,12 @@ impl Runner {
                     ),
                     &[exp.min_ms, exp.max_ms, exp.actual_ms],
                 );
-                self.subtask(4, "The browser tab closed (the window closed with its last tab)", false, None);
+                self.subtask(
+                    4,
+                    "The browser tab closed (the window closed with its last tab)",
+                    false,
+                    None,
+                );
                 self.s.memory().record_event(
                     "goal-met",
                     "browser.tab",
@@ -318,7 +365,10 @@ impl Runner {
             let tabs_after = self.browser_tab_rects(ctx, &obs2, cur.rect());
             last_count = tabs_after.len() as i32;
             last_title = cur.title.clone();
-            if !tabs_before.is_empty() && !tabs_after.is_empty() && tabs_after.len() < tabs_before.len() {
+            if !tabs_before.is_empty()
+                && !tabs_after.is_empty()
+                && tabs_after.len() < tabs_before.len()
+            {
                 exp.status = "met".to_string();
                 exp.actual_ms = (Utc::now() - act_start).num_milliseconds();
                 exp.posterior = 0.95;
@@ -336,7 +386,11 @@ impl Runner {
                 );
                 self.subtask(
                     4,
-                    &format!("The browser tab closed ({} → {} tabs)", tabs_before.len(), tabs_after.len()),
+                    &format!(
+                        "The browser tab closed ({} → {} tabs)",
+                        tabs_before.len(),
+                        tabs_after.len()
+                    ),
                     false,
                     None,
                 );
@@ -380,7 +434,12 @@ impl Runner {
                     ),
                     &[exp.min_ms, exp.max_ms, exp.actual_ms],
                 );
-                self.subtask(4, "The browser tab closed (the window title names another page)", false, None);
+                self.subtask(
+                    4,
+                    "The browser tab closed (the window title names another page)",
+                    false,
+                    None,
+                );
                 return self.finish(
                     STATUS_COMPLETED,
                     &format!(
@@ -411,7 +470,13 @@ impl Runner {
                 last_title
             );
         }
-        self.event_nums("missed", "browser.tab", "", &why, &[exp.min_ms, exp.max_ms, exp.actual_ms]);
+        self.event_nums(
+            "missed",
+            "browser.tab",
+            "",
+            &why,
+            &[exp.min_ms, exp.max_ms, exp.actual_ms],
+        );
         self.subtask(4, &why, false, None);
         self.event("judge", "browser.tab", "", &what_did_not_happen(&why));
         Err(self.fail(ctx, &format!("close browser tab did not succeed: {why}")))
@@ -440,12 +505,18 @@ impl Runner {
             if ctx.is_done() {
                 return Err(self.cancel(ctx));
             }
-            return Err(self.fail(ctx, "close browser tabs did not succeed: the screen could not be captured"));
+            return Err(self.fail(
+                ctx,
+                "close browser tabs did not succeed: the screen could not be captured",
+            ));
         };
         self.dismiss_session_dialog(ctx);
         let wins = self.browser_windows(&obs);
         if wins.is_empty() {
-            return Err(self.fail(ctx, "close browser tabs did not succeed: no browser window is open to close tabs in"));
+            return Err(self.fail(
+                ctx,
+                "close browser tabs did not succeed: no browser window is open to close tabs in",
+            ));
         }
         let Some(st) = self.active_browser_strip(ctx, &obs) else {
             // The strip could not be read: one tab can still be closed by
@@ -488,7 +559,10 @@ impl Runner {
         );
         self.subtask(
             2,
-            &format!("Close {} {} tab(s) of {} ({} tab(s) on its strip)", want, kind, w.title, tabs_before),
+            &format!(
+                "Close {} {} tab(s) of {} ({} tab(s) on its strip)",
+                want, kind, w.title, tabs_before
+            ),
             true,
             None,
         );
@@ -539,7 +613,10 @@ impl Runner {
                 }
                 let (st2, ok) = self.show_tab(ctx, c, target as usize);
                 if !ok {
-                    why = format!("the tab {:?} could not be shown", label_at(&c.labels, target));
+                    why = format!(
+                        "the tab {:?} could not be shown",
+                        label_at(&c.labels, target)
+                    );
                     break;
                 }
                 if let Some(s2) = st2.filter(|s| s.w.id == w.id) {
@@ -558,7 +635,10 @@ impl Runner {
                 "act",
                 "browser.tab",
                 "",
-                &format!("sent ctrl+w to {} to close a tab ({} tab(s) before)", w.title, n),
+                &format!(
+                    "sent ctrl+w to {} to close a tab ({} tab(s) before)",
+                    w.title, n
+                ),
             );
             if !ok {
                 if after.is_some() {
@@ -586,11 +666,19 @@ impl Runner {
         // The strip as it is now, for the report.
         let mut now = "the browser window closed with its last tab".to_string();
         if let Some(c) = cur.as_ref().filter(|c| !c.tabs.is_empty()) {
-            now = format!("the tab strip shows {} tab(s) now ({} before)", c.tabs.len(), tabs_before);
+            now = format!(
+                "the tab strip shows {} tab(s) now ({} before)",
+                c.tabs.len(),
+                tabs_before
+            );
         } else if let Some(o) = self.observe(ctx, true) {
             if let Some(w2) = x11_window_in_obs(&o, w.id) {
                 if let Some(s2) = self.browser_strip_of(ctx, &o, &w2) {
-                    now = format!("the tab strip shows {} tab(s) now ({} before)", s2.tabs.len(), tabs_before);
+                    now = format!(
+                        "the tab strip shows {} tab(s) now ({} before)",
+                        s2.tabs.len(),
+                        tabs_before
+                    );
                 }
             }
         }
@@ -599,7 +687,12 @@ impl Runner {
             self.event("missed", "browser.tab", "", &msg);
             return Err(self.fail(ctx, &format!("close browser tabs did not succeed: {msg}")));
         }
-        self.subtask(4, &format!("Closed {} browser tab(s): {}", closed, now), false, None);
+        self.subtask(
+            4,
+            &format!("Closed {} browser tab(s): {}", closed, now),
+            false,
+            None,
+        );
         self.s.memory().record_event(
             "goal-met",
             "browser.tab",
@@ -646,7 +739,12 @@ mod tests {
         let img = solid_frame(1920, 1080, &[]);
         let wr = Rect::new(0, 27, 1920, 1080);
         let obs = Observation::new_shared(0, Some(Arc::new(img)), None);
-        obs.add(Evidence::new("browser.tab-bar", "pixel.browser", 0.75, Rect::new(2, 35, 1918, 60)));
+        obs.add(Evidence::new(
+            "browser.tab-bar",
+            "pixel.browser",
+            0.75,
+            Rect::new(2, 35, 1918, 60),
+        ));
         for r in [
             Rect::new(72, 41, 128, 53),  // a tab
             Rect::new(300, 39, 420, 55), // a second tab
@@ -657,10 +755,474 @@ mod tests {
         }
         // A text label naming "tab" from another prober: not used while the
         // strip itself was read.
-        obs.add(Evidence::new("browser.tab", "pixel.letters", 0.9, Rect::new(0, 27, 1920, 61)));
-        let r = Runner::new(RunnerDeps { space: Some(s), ..Default::default() });
+        obs.add(Evidence::new(
+            "browser.tab",
+            "pixel.letters",
+            0.9,
+            Rect::new(0, 27, 1920, 61),
+        ));
+        let r = Runner::new(RunnerDeps {
+            space: Some(s),
+            ..Default::default()
+        });
         let ctx = Ctx::background();
         let tabs = r.browser_tab_rects(&ctx, &obs, wr);
-        assert_eq!(tabs.len(), 3, "tabs = {tabs:?}, want 3 (two tabs and the split title as one)");
+        assert_eq!(
+            tabs.len(),
+            3,
+            "tabs = {tabs:?}, want 3 (two tabs and the split title as one)"
+        );
+    }
+}
+
+/// Go: `browsertab_test.go` — closing a browser's tab: the resolution, the
+/// tab strip read from pixels, and the close verified (Ctrl+W sent, strip
+/// measured again).
+#[cfg(test)]
+mod browsertab_tests {
+    use super::*;
+    use crate::test_support::{
+        FakeActuator, FakeReporter, FrameSource, draw_page_text, fill, frame_capture,
+        new_synth_screen, new_test_space,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn browser_x11_json(id: u32, title: &str, class: &str, active: bool, w: Rect) -> String {
+        format!(
+            r#"{{"windows":[{{"id":{id},"title":{title:?},"class":{class:?},"instance":{class:?},"type":"normal","x":{},"y":{},"width":{},"height":{},"active":{active},"state":[]}}]}}"#,
+            w.x0,
+            w.y0,
+            w.w(),
+            w.h()
+        )
+    }
+
+    /// Draws a browser window with a title bar, a tab strip of real-text tab
+    /// labels (the letter reader reads them) and a toolbar with the address
+    /// bar (Go: `paintBrowserScreen`).
+    fn paint_browser_screen(tabs: &[&str], title: &str, url: &str) -> Frame {
+        let mut img = new_synth_screen(1920, 1080).img;
+        let win = Rect::new(200, 100, 1700, 900);
+        fill(&mut img, win, [0xf2, 0xf2, 0xf2, 255]);
+        fill(
+            &mut img,
+            Rect::new(win.x0, win.y0, win.x1, win.y0 + 28),
+            [0xc8, 0xc8, 0xc8, 255],
+        );
+        draw_page_text(
+            &mut img,
+            title,
+            16.0,
+            [20, 20, 20, 255],
+            win.x0 + win.w() / 2 - 60,
+            win.y0 + 5,
+        );
+        let mut x = win.x0 + 24;
+        for name in tabs {
+            let r = draw_page_text(&mut img, name, 16.0, [20, 20, 20, 255], x, win.y0 + 36);
+            x = r.x1 + 70;
+            draw_page_text(&mut img, "x", 12.0, [20, 20, 20, 255], x, win.y0 + 40);
+            x += 90;
+        }
+        draw_page_text(
+            &mut img,
+            url,
+            14.0,
+            [20, 20, 20, 255],
+            win.x0 + 400,
+            win.y0 + 72,
+        );
+        fill(
+            &mut img,
+            Rect::new(win.x0 + 10, win.y0 + 100, win.x1 - 10, win.y1 - 10),
+            [0xfa, 0xfa, 0xfa, 255],
+        );
+        img
+    }
+
+    /// "close browser tab" (and "close the tab" with a browser open) is the
+    /// browser's own tab, closed as a tab (act.close-tab) — never the generic
+    /// desktop tab and never the browser window (Go:
+    /// `TestCloseBrowserTabResolvesToTheBrowsersTab`).
+    #[test]
+    fn close_browser_tab_resolves_to_the_browsers_tab() {
+        let g = crate::seed_graph();
+        let browser_on_screen = ResolveContext {
+            on_screen: Some(Arc::new(|id: &str| {
+                matches!(
+                    id,
+                    "browser.tab" | "browser.tab-bar" | "desktop.web-browser"
+                )
+            })),
+            ..Default::default()
+        };
+        let site = ResolveContext {
+            site: "kernel.org".into(),
+            ..Default::default()
+        };
+        let empty = ResolveContext::default();
+        for req in [
+            "close browser tab",
+            "close the browser tab",
+            "close the tab",
+            "close this tab",
+            "close tab",
+        ] {
+            for rc in [&browser_on_screen, &site, &empty] {
+                let res =
+                    resolve_local_ctx(&g, req, rc).unwrap_or_else(|| panic!("{req:?} -> nil"));
+                assert!(
+                    res.concept_id == "browser.tab" || g.is_a(&res.concept_id, "browser.tab"),
+                    "{req:?} resolved to {}, want the browser's tab",
+                    res.concept_id
+                );
+                assert_eq!(
+                    res.action_id, "act.close-tab",
+                    "{req:?} resolved to action {}, want act.close-tab (closing the tab, not the window)",
+                    res.action_id
+                );
+            }
+        }
+        // The browser tab has its own aliases and its own way: Ctrl+W.
+        let c = g
+            .get("browser.tab")
+            .unwrap_or_else(|| panic!("browser.tab missing"));
+        assert!(
+            c.aliases.iter().any(|a| a == "browser tab"),
+            "browser.tab must be named by its own words: {c:?}"
+        );
+        assert!(
+            !g.out("act.close-tab", REL_MEANS).is_empty(),
+            "browser.tab has no way to close a tab (act.close-tab)"
+        );
+    }
+
+    /// The browser chrome prober reads the tab strip from the pixels: one tab
+    /// per tab label, not the toolbar row, not the window title, not the close
+    /// marks (Go: `TestBrowserTabStripReadFromPixels`).
+    #[test]
+    fn browser_tab_strip_read_from_pixels() {
+        let img2 = paint_browser_screen(
+            &["Example Domain", "Wikipedia"],
+            "Wikipedia - Falkon",
+            "https://example.com/",
+        );
+        let img1 =
+            paint_browser_screen(&["Wikipedia"], "Wikipedia - Falkon", "https://example.com/");
+        let s = new_test_space();
+        let wr = Rect::new(200, 100, 1700, 900);
+        let wj = browser_x11_json(7, "Wikipedia - Falkon", "falkon", true, wr);
+        let obs2 = s.new_observation(
+            Some(Arc::new(img2)),
+            &wj,
+            Point::new(960, 540),
+            true,
+            Duration::ZERO,
+        );
+        let r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            ..Default::default()
+        });
+        let tabs2 = r.browser_tab_rects(&Ctx::background(), &obs2, wr);
+        assert_eq!(
+            tabs2.len(),
+            2,
+            "tabs read = {} ({tabs2:?}), want 2",
+            tabs2.len()
+        );
+        let obs1 = s.new_observation(
+            Some(Arc::new(img1)),
+            &wj,
+            Point::new(960, 540),
+            true,
+            Duration::ZERO,
+        );
+        let tabs1 = r.browser_tab_rects(&Ctx::background(), &obs1, wr);
+        assert_eq!(
+            tabs1.len(),
+            1,
+            "tabs read = {} ({tabs1:?}), want 1",
+            tabs1.len()
+        );
+        // The tab strip itself is on screen: the browser's context for "close the tab".
+        assert!(
+            !obs2.evidence("browser.tab-bar").is_empty(),
+            "no tab strip evidence"
+        );
+    }
+
+    /// Closing a browser tab: the browser is focused if needed, Ctrl+W is sent,
+    /// and the tab strip is measured again — 2 tabs becoming 1 confirms it
+    /// (Go: `TestCloseBrowserTabClosesAndVerifies`).
+    #[test]
+    fn close_browser_tab_closes_and_verifies() {
+        let wr = Rect::new(200, 100, 1700, 900);
+        let img2 = paint_browser_screen(
+            &["Example Domain", "Wikipedia"],
+            "Wikipedia - Falkon",
+            "https://example.com/",
+        );
+        let img1 =
+            paint_browser_screen(&["Wikipedia"], "Wikipedia - Falkon", "https://example.com/");
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img2), Arc::new(img1)]);
+        let src_adv = src.clone();
+        act.set_advance(move || src_adv.advance());
+        let cur = Arc::new(AtomicUsize::new(0));
+        let cur_w = cur.clone();
+        let src_w = src.clone();
+        let act_w = act.clone();
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            if act_w.keys().is_empty() {
+                return Ok(browser_x11_json(
+                    7,
+                    "Wikipedia - Falkon",
+                    "falkon",
+                    true,
+                    wr,
+                ));
+            }
+            let _ = src_w.acted();
+            cur_w.store(1, Ordering::SeqCst);
+            Ok(browser_x11_json(
+                7,
+                "Example Domain - Falkon",
+                "falkon",
+                true,
+                wr,
+            ))
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "tab1".into(),
+            request: "close the tab".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(10),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("close the tab");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({}), want completed",
+            rep.status(),
+            rep.message()
+        );
+        assert_eq!(
+            act.keys(),
+            vec!["ctrl+w".to_string()],
+            "keys = {:?}, want [ctrl+w]",
+            act.keys()
+        );
+        assert!(
+            act.clicks().is_empty(),
+            "the active browser needs no focus click: clicks = {:?}",
+            act.clicks()
+        );
+        let ep = r.episode();
+        assert!(
+            ep.expectations
+                .iter()
+                .any(|e| e.relation == "tab-closed" && e.status == "met"),
+            "expectations = {:?}, want the tab-closed expectation met",
+            ep.expectations
+        );
+        assert!(
+            rep.detail().contains("1 tab(s) instead of 2"),
+            "detail = {:?}, want the tab strip count 2 → 1",
+            rep.detail()
+        );
+    }
+
+    /// A Ctrl+W that changes nothing (the tab is still there) is a failure:
+    /// the engine must never report the tab closed when the strip still shows
+    /// it (Go: `TestCloseBrowserTabFailsWhenTheTabStays`).
+    #[test]
+    fn close_browser_tab_fails_when_the_tab_stays() {
+        let wr = Rect::new(200, 100, 1700, 900);
+        let img = paint_browser_screen(
+            &["Example Domain", "Wikipedia"],
+            "Wikipedia - Falkon",
+            "https://example.com/",
+        );
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img.clone()), Arc::new(img)]);
+        let src_adv = src.clone();
+        act.set_advance(move || src_adv.advance());
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            Ok(browser_x11_json(
+                7,
+                "Wikipedia - Falkon",
+                "falkon",
+                true,
+                wr,
+            ))
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "tab2".into(),
+            request: "close the tab".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(4),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(6),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("close the tab");
+        assert_ne!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "the tab is still on screen but the task reported {}: {}",
+            rep.status(),
+            rep.message()
+        );
+        assert_eq!(
+            rep.status(),
+            STATUS_BROKEN,
+            "status = {}, want broken",
+            rep.status()
+        );
+        assert!(
+            rep.detail().contains("still shows 2 tab(s)"),
+            "detail = {:?}, want it to say the tab did not close",
+            rep.detail()
+        );
+        // The engine must not have sent Escape or another key that tries to
+        // "close" the browser window in place of the tab.
+        for k in act.keys() {
+            assert_eq!(k, "ctrl+w", "unexpected key {k:?}");
+        }
+    }
+
+    /// An inactive browser window is focused first (the pointer goes into its
+    /// tab strip / title bar), then Ctrl+W closes the tab (Go:
+    /// `TestCloseBrowserTabFocusesInactiveBrowser`).
+    #[test]
+    fn close_browser_tab_focuses_inactive_browser() {
+        let wr = Rect::new(200, 100, 1700, 900);
+        let img2 = paint_browser_screen(
+            &["Example Domain", "Wikipedia"],
+            "Wikipedia - Falkon",
+            "https://example.com/",
+        );
+        let img1 =
+            paint_browser_screen(&["Wikipedia"], "Wikipedia - Falkon", "https://example.com/");
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let src = FrameSource::new(vec![Arc::new(img2), Arc::new(img1)]);
+        let src_adv = src.clone();
+        let act_c = act.clone();
+        act.set_advance(move || {
+            if !act_c.keys().is_empty() {
+                src_adv.advance();
+            }
+        });
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            Ok(browser_x11_json(
+                7,
+                "Wikipedia - Falkon",
+                "falkon",
+                false,
+                wr,
+            ))
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "tab3".into(),
+            request: "close browser tab".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            max_time: Duration::from_secs(8),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("close browser tab");
+        assert_eq!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "status = {} ({})",
+            rep.status(),
+            rep.message()
+        );
+        let clicks = act.clicks();
+        assert!(
+            !clicks.is_empty(),
+            "the inactive browser was not focused: clicks = {clicks:?}"
+        );
+        let (cx, cy) = clicks[0];
+        assert!(
+            wr.contains_point(cx, cy),
+            "focus click ({cx},{cy}) is outside the browser window {wr:?}"
+        );
+        assert_eq!(act.keys(), vec!["ctrl+w".to_string()], "keys");
+    }
+
+    /// When no browser window is open, closing a browser tab fails honestly
+    /// (Go: `TestCloseBrowserTabWithoutBrowserFails`).
+    #[test]
+    fn close_browser_tab_without_browser_fails() {
+        let s = new_test_space();
+        let act = FakeActuator::new();
+        let rep = FakeReporter::new();
+        let img = new_synth_screen(1920, 1080).img;
+        let src = FrameSource::new(vec![Arc::new(img)]);
+        let src_adv = src.clone();
+        act.set_advance(move || src_adv.advance());
+        let windows = Arc::new(move |_ctx: &Ctx| -> anyhow::Result<String> {
+            Ok(r#"{"windows":[]}"#.to_string())
+        });
+        let mut r = Runner::new(RunnerDeps {
+            space: Some(s.clone()),
+            task_id: "tab4".into(),
+            request: "close browser tab".into(),
+            reporter: Some(rep.clone()),
+            actuator: Some(act.clone()),
+            no_sentinel: true,
+            capture: Some(frame_capture(&src)),
+            windows: Some(windows),
+            poll_base: Duration::from_millis(1),
+            poll_max: Duration::from_millis(5),
+            retry_delay: Duration::from_millis(1),
+            ..Default::default()
+        });
+        r.run(&Ctx::background()).expect("close browser tab");
+        assert_ne!(
+            rep.status(),
+            STATUS_COMPLETED,
+            "reported success with no browser open: {}",
+            rep.message()
+        );
+        assert!(
+            rep.detail().contains("no browser window"),
+            "detail = {:?}",
+            rep.detail()
+        );
+        assert!(
+            act.keys().is_empty(),
+            "keys sent without a browser: {:?}",
+            act.keys()
+        );
     }
 }

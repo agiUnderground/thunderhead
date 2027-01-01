@@ -15,10 +15,10 @@
 //! close button cancels the close it asks about.
 
 use crate::*;
+use chrono::Utc;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
-use chrono::Utc;
 
 /// One button caption read on a dialog (its rectangle is the caption's own).
 /// Go: `dialogAnswer` (savedialog.go).
@@ -99,10 +99,20 @@ impl Runner {
     /// When `program_id` is set, only that program's dialogs.
     ///
     /// Go: `closeConfirmDialogsOn`.
-    pub fn close_confirm_dialogs_on(&mut self, ctx: &Ctx, obs: &Arc<Observation>, program_id: &str) -> Vec<CloseDialog> {
+    pub fn close_confirm_dialogs_on(
+        &mut self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+        program_id: &str,
+    ) -> Vec<CloseDialog> {
         let mut out: Vec<CloseDialog> = Vec::new();
         for w in x11_windows_of(obs) {
-            if !w.app() || w.minimized || w.width < 80 || w.height < 30 || !confirm_dialog_window(&w) {
+            if !w.app()
+                || w.minimized
+                || w.width < 80
+                || w.height < 30
+                || !confirm_dialog_window(&w)
+            {
                 continue;
             }
             if !program_id.is_empty() && !self.window_names_program(&w, program_id) {
@@ -130,10 +140,15 @@ impl Runner {
     ) -> Option<CloseDialog> {
         let ws = x11_windows_of(obs);
         let target_id = target.map(x11_window_id_of).unwrap_or(0);
-        let tw: Option<X11Window> = if target_id != 0 { x11_window_by_id(&ws, target_id) } else { None };
+        let tw: Option<X11Window> = if target_id != 0 {
+            x11_window_by_id(&ws, target_id)
+        } else {
+            None
+        };
         let mut best: Option<CloseDialog> = None;
         for w in &ws {
-            if !w.app() || w.minimized || w.width < 80 || w.height < 30 || !confirm_dialog_window(w) {
+            if !w.app() || w.minimized || w.width < 80 || w.height < 30 || !confirm_dialog_window(w)
+            {
                 continue;
             }
             if target_id != 0 && w.id == target_id {
@@ -177,7 +192,12 @@ impl Runner {
     /// `None` when the window does not read like a close confirmation.
     ///
     /// Go: `closeDialogText`.
-    pub fn close_dialog_text(&mut self, ctx: &Ctx, obs: &Arc<Observation>, w: &X11Window) -> Option<CloseDialog> {
+    pub fn close_dialog_text(
+        &mut self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+        w: &X11Window,
+    ) -> Option<CloseDialog> {
         if w.width < 80 || w.height < 30 {
             return None;
         }
@@ -205,7 +225,10 @@ impl Runner {
             }
             lines.push(t.clone());
             if button_caption(&t) {
-                answers.push(DialogAnswer { rect: l.rect, text: t.clone() });
+                answers.push(DialogAnswer {
+                    rect: l.rect,
+                    text: t.clone(),
+                });
             }
             if button_caption(&t) && confirm_positive_label(&t) {
                 cands.push((l.rect, t));
@@ -220,7 +243,8 @@ impl Runner {
         if let Some(best) = cands.first() {
             let mut best = best.clone();
             for c in &cands[1..] {
-                if c.0.y0 > best.0.y0 + 2 || (abs64(c.0.y0 - best.0.y0) <= 2 && c.0.x0 > best.0.x0) {
+                if c.0.y0 > best.0.y0 + 2 || (abs64(c.0.y0 - best.0.y0) <= 2 && c.0.x0 > best.0.x0)
+                {
                     best = c.clone();
                 }
             }
@@ -258,7 +282,10 @@ impl Runner {
             for cid in ["desktop.press-button", "desktop.button"] {
                 for b in obs.evidence(cid) {
                     if b.rect.contains_rect(&pos) || b.rect.iou(&pos) >= 0.25 {
-                        if b.rect.w() >= pos.w() && b.rect.h() >= pos.h() && b.rect.h() <= pos.h() * 4 + 8 {
+                        if b.rect.w() >= pos.w()
+                            && b.rect.h() >= pos.h()
+                            && b.rect.h() <= pos.h() * 4 + 8
+                        {
                             d.button = b.rect;
                         }
                     }
@@ -384,7 +411,12 @@ impl Runner {
     /// independent window to fail on).
     ///
     /// Go: `countRealWindows`.
-    pub fn count_real_windows(&mut self, ctx: &Ctx, obs: &Arc<Observation>, ws: &[X11Window]) -> i32 {
+    pub fn count_real_windows(
+        &mut self,
+        ctx: &Ctx,
+        obs: &Arc<Observation>,
+        ws: &[X11Window],
+    ) -> i32 {
         if ws.is_empty() {
             return 0;
         }
@@ -422,7 +454,9 @@ impl Runner {
 /// Go: `confirmDialogWindow`.
 pub fn confirm_dialog_window(w: &X11Window) -> bool {
     let t = format!("{} {}", w.type_, w.title).to_lowercase();
-    for k in ["dialog", "warning", "confirm", "close", "quit", "sure", "question", "alert"] {
+    for k in [
+        "dialog", "warning", "confirm", "close", "quit", "sure", "question", "alert",
+    ] {
         if t.contains(k) {
             return true;
         }
@@ -438,7 +472,9 @@ pub fn norm_label_text(s: &str) -> String {
     let mut s = s.trim().to_lowercase();
     s = s.replace('&', "");
     s = s.replace('_', " "); // GTK mnemonics ("_Save")
-    s = s.trim_matches(|c: char| " .!?:;,()[]\"'".contains(c)).to_string();
+    s = s
+        .trim_matches(|c: char| " .!?:;,()[]\"'".contains(c))
+        .to_string();
     while s.contains("  ") {
         s = s.replace("  ", " ");
     }
@@ -456,7 +492,9 @@ pub fn confirm_negative_label(t: &str) -> bool {
     if t == "no" || t.starts_with("no ") || t.starts_with("no,") {
         return true;
     }
-    for w in ["cancel", "keep", "stay", "abort", "go back", "don't", "dont", "not now"] {
+    for w in [
+        "cancel", "keep", "stay", "abort", "go back", "don't", "dont", "not now",
+    ] {
         if t.contains(w) {
             return true;
         }
@@ -480,9 +518,24 @@ pub fn confirm_positive_label(text: &str) -> bool {
         return false;
     }
     match t.as_str() {
-        "close window" | "close windows" | "close" | "close it" | "close anyway" | "close all"
-        | "close without saving" | "force close" | "quit" | "quit anyway" | "quit without saving" | "exit"
-        | "yes" | "yes close" | "discard" | "discard changes" | "don't save" | "dont save" => return true,
+        "close window"
+        | "close windows"
+        | "close"
+        | "close it"
+        | "close anyway"
+        | "close all"
+        | "close without saving"
+        | "force close"
+        | "quit"
+        | "quit anyway"
+        | "quit without saving"
+        | "exit"
+        | "yes"
+        | "yes close"
+        | "discard"
+        | "discard changes"
+        | "don't save"
+        | "dont save" => return true,
         _ => {}
     }
     for p in ["close window", "close", "quit"] {
@@ -515,7 +568,17 @@ pub fn button_caption(text: &str) -> bool {
 pub fn confirm_context_text(t: &str) -> bool {
     let t = t.to_lowercase();
     for w in [
-        "close", "clos", "quit", "exit", "kill", "process", "running", "still", "leave", "terminate", "unsaved",
+        "close",
+        "clos",
+        "quit",
+        "exit",
+        "kill",
+        "process",
+        "running",
+        "still",
+        "leave",
+        "terminate",
+        "unsaved",
     ] {
         if t.contains(w) {
             return true;
@@ -560,7 +623,10 @@ mod tests {
             "Close anyway",
             "Close without saving",
         ] {
-            assert!(confirm_positive_label(s), "{s:?} should read as the positive answer");
+            assert!(
+                confirm_positive_label(s),
+                "{s:?} should read as the positive answer"
+            );
         }
         for s in [
             "Cancel",
@@ -574,7 +640,10 @@ mod tests {
             "There is still a process running.",
             "Close window? There is still a process running.",
         ] {
-            assert!(!confirm_positive_label(s), "{s:?} must not read as the positive answer");
+            assert!(
+                !confirm_positive_label(s),
+                "{s:?} must not read as the positive answer"
+            );
         }
         for s in ["Cancel", "Keep", "No", "No, go back", "Don't"] {
             assert!(
@@ -607,7 +676,10 @@ mod tests {
             "close the window",
             "close 2 windows",
         ] {
-            assert!(!wants_all_windows(r), "{r:?} should not ask for all windows");
+            assert!(
+                !wants_all_windows(r),
+                "{r:?} should not ask for all windows"
+            );
         }
     }
 
@@ -619,7 +691,13 @@ mod tests {
     #[test]
     fn window_names_program_uses_class_not_title() {
         let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
-        let r = Runner::new(RunnerDeps { space: Some(s), task_id: "t".into(), request: "x".into(), no_sentinel: true, ..Default::default() });
+        let r = Runner::new(RunnerDeps {
+            space: Some(s),
+            task_id: "t".into(),
+            request: "x".into(),
+            no_sentinel: true,
+            ..Default::default()
+        });
         let win = |title: &str, class: &str, instance: &str| X11Window {
             title: title.into(),
             class: class.into(),
@@ -629,14 +707,36 @@ mod tests {
         let cases = [
             (win("Home - Thunar", "Thunar", "thunar"), "app.thunar", true),
             // A browser page titled after Thunar is the browser's window.
-            (win("Thunar - Mozilla Firefox", "firefox", "Navigator"), "app.thunar", false),
-            (win("Thunar - Mozilla Firefox", "firefox", "Navigator"), "app.firefox", true),
+            (
+                win("Thunar - Mozilla Firefox", "firefox", "Navigator"),
+                "app.thunar",
+                false,
+            ),
+            (
+                win("Thunar - Mozilla Firefox", "firefox", "Navigator"),
+                "app.firefox",
+                true,
+            ),
             // A window whose class names no program is still named by its title.
             (win("Thunar", "", ""), "app.thunar", true),
-            (win("Terminal - root@host: ~", "xfce4-terminal", "xfce4-terminal"), "desktop.terminal", true),
+            (
+                win(
+                    "Terminal - root@host: ~",
+                    "xfce4-terminal",
+                    "xfce4-terminal",
+                ),
+                "desktop.terminal",
+                true,
+            ),
         ];
         for (w, concept, want) in cases {
-            assert_eq!(r.window_names_program(&w, concept), want, "windowNamesProgram({:?}/{:?}, {concept})", w.title, w.class);
+            assert_eq!(
+                r.window_names_program(&w, concept),
+                want,
+                "windowNamesProgram({:?}/{:?}, {concept})",
+                w.title,
+                w.class
+            );
         }
     }
 
@@ -649,7 +749,11 @@ mod tests {
     #[test]
     fn desktop_jobs_are_their_programs() {
         let s = Space::new_space_with(None, "", Config::default(), false).expect("seeded space");
-        let r = Runner::new(RunnerDeps { space: Some(s), no_sentinel: true, ..Default::default() });
+        let r = Runner::new(RunnerDeps {
+            space: Some(s),
+            no_sentinel: true,
+            ..Default::default()
+        });
         let w = |class: &str, instance: &str, title: &str| X11Window {
             class: class.into(),
             instance: instance.into(),
@@ -658,10 +762,26 @@ mod tests {
             ..Default::default()
         };
         for (concept, win) in [
-            ("desktop.text-editor", w("Mousepad", "mousepad", "Untitled 1 - Mousepad")),
-            ("desktop.text-editor", w("org.gnome.gedit", "gedit", "Untitled Document 1 - gedit")),
-            ("desktop.file-manager", w("Thunar", "thunar", "app - Thunar")),
-            ("desktop.terminal", w("Xfce4-terminal", "xfce4-terminal", "Terminal - root@host: /app")),
+            (
+                "desktop.text-editor",
+                w("Mousepad", "mousepad", "Untitled 1 - Mousepad"),
+            ),
+            (
+                "desktop.text-editor",
+                w("org.gnome.gedit", "gedit", "Untitled Document 1 - gedit"),
+            ),
+            (
+                "desktop.file-manager",
+                w("Thunar", "thunar", "app - Thunar"),
+            ),
+            (
+                "desktop.terminal",
+                w(
+                    "Xfce4-terminal",
+                    "xfce4-terminal",
+                    "Terminal - root@host: /app",
+                ),
+            ),
         ] {
             assert!(
                 r.window_names_program(&win, concept),
@@ -672,12 +792,18 @@ mod tests {
         }
         // Another program's window is not the text editor.
         assert!(
-            !r.window_names_program(&w("Thunar", "thunar", "app - Thunar"), "desktop.text-editor"),
+            !r.window_names_program(
+                &w("Thunar", "thunar", "app - Thunar"),
+                "desktop.text-editor"
+            ),
             "a Thunar window must not be a text editor window"
         );
         // A program that is a kind of the job is still its window.
         assert!(
-            r.window_names_program(&w("firefox", "Navigator", "Mozilla Firefox"), "desktop.web-browser"),
+            r.window_names_program(
+                &w("firefox", "Navigator", "Mozilla Firefox"),
+                "desktop.web-browser"
+            ),
             "a Firefox window must be a web browser window"
         );
     }
@@ -705,7 +831,11 @@ mod close_scoped_tests {
     /// Go: `TestCloseAllThunarInstancesClosesOnlyThunarWindows` (close_scoped_test.go).
     #[test]
     fn test_close_all_thunar_instances_closes_only_thunar_windows() {
-        for request in ["close all thunar instances", "close all thunar windows", "close every thunar window"] {
+        for request in [
+            "close all thunar instances",
+            "close all thunar windows",
+            "close every thunar window",
+        ] {
             let browser = Rect::new(200, 80, 1100, 780);
             let th1 = Rect::new(60, 320, 660, 900);
             let th2 = Rect::new(1000, 240, 1600, 820);
@@ -715,9 +845,27 @@ mod close_scoped_tests {
                 close_win(3, "Downloads - Thunar", "Thunar", "thunar", th2),
             ]);
             let (rep, act) = run_close_request(&d, request);
-            assert_eq!(rep.status(), "completed", "{request:?}: status = {} ({})", rep.status(), rep.detail());
-            assert!(!d.has(2) && !d.has(3), "{request:?}: Thunar windows are still open: {:?} (detail {:?})", d.wins(), rep.detail());
-            assert!(d.has(1), "{request:?}: the browser window was closed: clicks={:?} keys={:?} commands={:?} detail={:?}", act.clicks(), act.keys(), act.commands(), rep.detail());
+            assert_eq!(
+                rep.status(),
+                "completed",
+                "{request:?}: status = {} ({})",
+                rep.status(),
+                rep.detail()
+            );
+            assert!(
+                !d.has(2) && !d.has(3),
+                "{request:?}: Thunar windows are still open: {:?} (detail {:?})",
+                d.wins(),
+                rep.detail()
+            );
+            assert!(
+                d.has(1),
+                "{request:?}: the browser window was closed: clicks={:?} keys={:?} commands={:?} detail={:?}",
+                act.clicks(),
+                act.keys(),
+                act.commands(),
+                rep.detail()
+            );
             for c in act.clicks() {
                 assert!(
                     !close_button_rect(browser).pad(2).contains_point(c.0, c.1),
@@ -725,8 +873,16 @@ mod close_scoped_tests {
                     rep.detail()
                 );
             }
-            assert!(act.keys().is_empty(), "sent keys while closing Thunar: {:?}", act.keys());
-            assert!(act.commands().is_empty(), "ran commands while closing Thunar: {:?}", act.commands());
+            assert!(
+                act.keys().is_empty(),
+                "sent keys while closing Thunar: {:?}",
+                act.keys()
+            );
+            assert!(
+                act.commands().is_empty(),
+                "ran commands while closing Thunar: {:?}",
+                act.commands()
+            );
         }
     }
 
@@ -737,18 +893,40 @@ mod close_scoped_tests {
     #[test]
     fn test_close_all_thunar_instances_browser_title_does_not_spoof() {
         let d = FakeDesktop::new(vec![
-            close_win(1, "Thunar - Mozilla Firefox", "firefox", "Navigator", Rect::new(200, 80, 1100, 780)),
-            close_win(2, "Home - Thunar", "Thunar", "thunar", Rect::new(60, 320, 660, 900)),
+            close_win(
+                1,
+                "Thunar - Mozilla Firefox",
+                "firefox",
+                "Navigator",
+                Rect::new(200, 80, 1100, 780),
+            ),
+            close_win(
+                2,
+                "Home - Thunar",
+                "Thunar",
+                "thunar",
+                Rect::new(60, 320, 660, 900),
+            ),
         ]);
         let (rep, act) = run_close_request(&d, "close all thunar instances");
-        assert_eq!(rep.status(), "completed", "status = {} ({})", rep.status(), rep.detail());
+        assert_eq!(
+            rep.status(),
+            "completed",
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
         assert!(
             d.has(1),
             "the browser window (titled after Thunar) was closed: clicks={:?} detail={:?}",
             act.clicks(),
             rep.detail()
         );
-        assert!(!d.has(2), "the Thunar window is still open: {:?}", rep.detail());
+        assert!(
+            !d.has(2),
+            "the Thunar window is still open: {:?}",
+            rep.detail()
+        );
     }
 
     /// A minimized Thunar window is closed by the window manager by its id:
@@ -762,14 +940,29 @@ mod close_scoped_tests {
         let d = FakeDesktop::new(vec![
             close_win(1, "Mozilla Firefox", "firefox", "Navigator", rect),
             // Minimized Thunar windows at the geometry the browser occupies.
-            CloseWin { minimized: true, ..close_win(2, "Home - Thunar", "Thunar", "thunar", rect) },
             CloseWin {
                 minimized: true,
-                ..close_win(3, "Downloads - Thunar", "Thunar", "thunar", Rect::new(120, 60, 1460, 900))
+                ..close_win(2, "Home - Thunar", "Thunar", "thunar", rect)
+            },
+            CloseWin {
+                minimized: true,
+                ..close_win(
+                    3,
+                    "Downloads - Thunar",
+                    "Thunar",
+                    "thunar",
+                    Rect::new(120, 60, 1460, 900),
+                )
             },
         ]);
         let (rep, act) = run_close_request(&d, "close all thunar instances");
-        assert_eq!(rep.status(), "completed", "status = {} ({})", rep.status(), rep.detail());
+        assert_eq!(
+            rep.status(),
+            "completed",
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
         assert!(
             act.clicks().is_empty() && act.keys().is_empty(),
             "clicked or typed to close minimized windows: clicks={:?} keys={:?} detail={:?}",
@@ -784,7 +977,12 @@ mod close_scoped_tests {
             act.commands(),
             rep.detail()
         );
-        assert!(d.has(1), "the browser window was closed ({:?}): detail={:?}", act.commands(), rep.detail());
+        assert!(
+            d.has(1),
+            "the browser window was closed ({:?}): detail={:?}",
+            act.commands(),
+            rep.detail()
+        );
         assert!(
             act.commands().len() >= 2,
             "expected a window-manager close per minimized window, got {:?}",
@@ -792,7 +990,7 @@ mod close_scoped_tests {
         );
         for c in act.commands() {
             assert!(
-                re_wmctrl_close_test().is_match(&c) || re_xdotool_close_test().is_match(&c),
+                re_wmctrl_close().is_match(&c) || re_xdotool_close().is_match(&c),
                 "unexpected command while closing minimized windows: {c:?}"
             );
         }
@@ -812,15 +1010,29 @@ mod close_scoped_tests {
             Rect::new(200, 80, 1100, 780),
         )]);
         let (rep, act) = run_close_request(&d, "close all thunar instances");
-        assert_eq!(rep.status(), "completed", "status = {} ({})", rep.status(), rep.detail());
+        assert_eq!(
+            rep.status(),
+            "completed",
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
         let acted = act.clicks().len()
             + act.keys().len()
             + act.double_clicks().len()
             + act.right_clicks().len()
             + act.commands().len();
         assert_eq!(acted, 0, "acted with no Thunar window open");
-        assert!(d.has(1), "the browser window was closed: {:?}", rep.detail());
-        assert!(rep.detail().contains("nothing"), "detail should say there was nothing to close: {:?}", rep.detail());
+        assert!(
+            d.has(1),
+            "the browser window was closed: {:?}",
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("nothing"),
+            "detail should say there was nothing to close: {:?}",
+            rep.detail()
+        );
     }
 
     /// "close all windows" still closes every window — the program filter
@@ -830,11 +1042,29 @@ mod close_scoped_tests {
     #[test]
     fn test_close_all_windows_with_window_manager_list() {
         let d = FakeDesktop::new(vec![
-            close_win(1, "Mozilla Firefox", "firefox", "Navigator", Rect::new(200, 80, 1100, 780)),
-            close_win(2, "Home - Thunar", "Thunar", "thunar", Rect::new(60, 320, 660, 900)),
+            close_win(
+                1,
+                "Mozilla Firefox",
+                "firefox",
+                "Navigator",
+                Rect::new(200, 80, 1100, 780),
+            ),
+            close_win(
+                2,
+                "Home - Thunar",
+                "Thunar",
+                "thunar",
+                Rect::new(60, 320, 660, 900),
+            ),
         ]);
         let (rep, act) = run_close_request(&d, "close all windows");
-        assert_eq!(rep.status(), "completed", "status = {} ({})", rep.status(), rep.detail());
+        assert_eq!(
+            rep.status(),
+            "completed",
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
         assert!(
             d.wins().is_empty(),
             "windows left open: {:?} (clicks={:?} detail={:?})",
@@ -852,13 +1082,41 @@ mod close_scoped_tests {
     #[test]
     fn test_close_left_windows_with_window_manager_list() {
         let d = FakeDesktop::new(vec![
-            close_win(1, "Home - Thunar", "Thunar", "thunar", Rect::new(40, 80, 520, 440)),
-            close_win(2, "Mozilla Firefox", "firefox", "Navigator", Rect::new(1250, 180, 1820, 760)),
+            close_win(
+                1,
+                "Home - Thunar",
+                "Thunar",
+                "thunar",
+                Rect::new(40, 80, 520, 440),
+            ),
+            close_win(
+                2,
+                "Mozilla Firefox",
+                "firefox",
+                "Navigator",
+                Rect::new(1250, 180, 1820, 760),
+            ),
         ]);
         let (rep, act) = run_close_request(&d, "close all windows at the left side of the screen");
-        assert_eq!(rep.status(), "completed", "status = {} ({})", rep.status(), rep.detail());
-        assert!(!d.has(1), "the left window was not closed: clicks={:?} detail={:?}", act.clicks(), rep.detail());
-        assert!(d.has(2), "the right window was closed: clicks={:?} detail={:?}", act.clicks(), rep.detail());
+        assert_eq!(
+            rep.status(),
+            "completed",
+            "status = {} ({})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            !d.has(1),
+            "the left window was not closed: clicks={:?} detail={:?}",
+            act.clicks(),
+            rep.detail()
+        );
+        assert!(
+            d.has(2),
+            "the right window was closed: clicks={:?} detail={:?}",
+            act.clicks(),
+            rep.detail()
+        );
         for c in act.clicks() {
             assert!(c.0 < 960, "clicked the right-side window at {c:?}");
         }
@@ -883,7 +1141,10 @@ mod close_scoped_tests {
             "close the window",
             "close 2 windows",
         ] {
-            assert!(!wants_all_windows(r), "{r:?} should not ask for all windows");
+            assert!(
+                !wants_all_windows(r),
+                "{r:?} should not ask for all windows"
+            );
         }
     }
 
@@ -918,7 +1179,10 @@ mod close_scoped_tests {
             });
             let got = r.close_window_count(&Resolution::default(), act_on);
             let expected = if *ok { Some(*want) } else { None };
-            assert_eq!(got, expected, "{request:?} on {act_on} → {got:?}, want ({want}, {ok})");
+            assert_eq!(
+                got, expected,
+                "{request:?} on {act_on} → {got:?}, want ({want}, {ok})"
+            );
         }
         // "close all windows" names no program: the desktop's windows are all closed.
         let r = Runner::new(RunnerDeps {
@@ -928,9 +1192,18 @@ mod close_scoped_tests {
             ..Default::default()
         });
         let res = resolve_local(g, "close all windows").expect("close all windows resolves");
-        assert_eq!(r.close_program_scope(&res), "", "close all windows program scope, want none");
-        let res = resolve_local(g, "close all thunar instances").expect("close all thunar instances resolves");
-        assert_eq!(r.close_program_scope(&res), "app.thunar", "close all thunar instances program scope");
+        assert_eq!(
+            r.close_program_scope(&res),
+            "",
+            "close all windows program scope, want none"
+        );
+        let res = resolve_local(g, "close all thunar instances")
+            .expect("close all thunar instances resolves");
+        assert_eq!(
+            r.close_program_scope(&res),
+            "app.thunar",
+            "close all thunar instances program scope"
+        );
     }
 
     /// Go: `TestWindowNamesProgramUsesClassNotTitle` (close_scoped_test.go).
@@ -952,19 +1225,35 @@ mod close_scoped_tests {
         let cases: Vec<(X11Window, &str, bool)> = vec![
             (win("Home - Thunar", "Thunar", "thunar"), "app.thunar", true),
             // A browser page titled after Thunar is the browser's window.
-            (win("Thunar - Mozilla Firefox", "firefox", "Navigator"), "app.thunar", false),
-            (win("Thunar - Mozilla Firefox", "firefox", "Navigator"), "app.firefox", true),
+            (
+                win("Thunar - Mozilla Firefox", "firefox", "Navigator"),
+                "app.thunar",
+                false,
+            ),
+            (
+                win("Thunar - Mozilla Firefox", "firefox", "Navigator"),
+                "app.firefox",
+                true,
+            ),
             // A window whose class names no program is still named by its title.
             (win("Thunar", "", ""), "app.thunar", true),
             (
-                win("Terminal - root@host: ~", "xfce4-terminal", "xfce4-terminal"),
+                win(
+                    "Terminal - root@host: ~",
+                    "xfce4-terminal",
+                    "xfce4-terminal",
+                ),
                 "desktop.terminal",
                 true,
             ),
         ];
         for (w, concept, want) in &cases {
             let got = r.window_names_program(w, concept);
-            assert_eq!(got, *want, "windowNamesProgram({:?}/{:?}, {concept}) = {got}, want {want}", w.title, w.class);
+            assert_eq!(
+                got, *want,
+                "windowNamesProgram({:?}/{:?}, {concept}) = {got}, want {want}",
+                w.title, w.class
+            );
         }
     }
 
@@ -1021,7 +1310,12 @@ mod close_scoped_tests {
             ..Default::default()
         };
         let out = r.reconcile_with_x11(Vec::new(), &obs, &res, "");
-        assert_eq!(out.len(), 3, "unfiltered reconcile = {} targets, want 3 windows", out.len());
+        assert_eq!(
+            out.len(),
+            3,
+            "unfiltered reconcile = {} targets, want 3 windows",
+            out.len()
+        );
     }
 
     /// Go: `TestRemainingWindowsCountsOnlyRequestedProgram` (close_scoped_test.go).
@@ -1056,9 +1350,15 @@ mod close_scoped_tests {
         };
         let ctx = Ctx::background();
         let n = r.remaining_windows(&ctx, &obs, &res, "app.thunar", "");
-        assert_eq!(n, 1, "remaining Thunar windows = {n}, want 1 (the browser is not Thunar)");
+        assert_eq!(
+            n, 1,
+            "remaining Thunar windows = {n}, want 1 (the browser is not Thunar)"
+        );
         let n = r.remaining_windows(&ctx, &obs, &res, "", "");
-        assert_eq!(n, 2, "remaining windows = {n}, want 2 when every window was asked");
+        assert_eq!(
+            n, 2,
+            "remaining windows = {n}, want 2 when every window was asked"
+        );
     }
 
     /// A window the window manager lists as another program is never
@@ -1069,7 +1369,10 @@ mod close_scoped_tests {
     #[test]
     fn test_evaluate_direct_does_not_identify_other_programs_as_thunar() {
         let s = new_test_space();
-        let img = new_synth_screen(1920, 1080).with_panel().with_window(Rect::new(200, 80, 1100, 780)).img;
+        let img = new_synth_screen(1920, 1080)
+            .with_panel()
+            .with_window(Rect::new(200, 80, 1100, 780))
+            .img;
         let obs = s.new_observation(
             Some(Arc::new(img)),
             r#"{"windows":[{"id":1,"title":"Mozilla Firefox","class":"firefox","instance":"Navigator","visible":true,"state":[],"position":{"x":200,"y":80},"size":{"width":900,"height":700},"windowType":"NORMAL"}]}"#,
@@ -1078,31 +1381,154 @@ mod close_scoped_tests {
             Duration::ZERO,
         );
         let ctx = Ctx::background();
-        for inst in s.new_evaluator(&obs).evaluate_direct(&ctx, "app.thunar", 12) {
+        for inst in s
+            .new_evaluator(&obs)
+            .evaluate_direct(&ctx, "app.thunar", 12)
+        {
             assert!(
                 !inst.identified,
                 "a browser window was identified as Thunar from the generic program anchor: {inst:?}"
             );
         }
         // The browser is still identified as itself, and as a browser.
-        let ff = s.new_evaluator(&obs).evaluate_direct(&ctx, "app.firefox", 12);
+        let ff = s
+            .new_evaluator(&obs)
+            .evaluate_direct(&ctx, "app.firefox", 12);
         assert!(
             !ff.is_empty() && ff[0].identified,
             "the browser window was not identified as Firefox: {ff:?}"
         );
-        let wb = s.new_evaluator(&obs).evaluate_direct(&ctx, "desktop.web-browser", 12);
+        let wb = s
+            .new_evaluator(&obs)
+            .evaluate_direct(&ctx, "desktop.web-browser", 12);
         assert!(
             !wb.is_empty() && wb[0].identified,
             "the browser window was not identified as a web browser: {wb:?}"
         );
     }
+}
 
-    fn re_wmctrl_close_test() -> &'static regex::Regex {
-        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        RE.get_or_init(|| regex::Regex::new(r"wmctrl -i -c 0x([0-9a-fA-F]+)").expect("static regex"))
+/// Go: `r5d_fixes_test.go` — "close the calculator" with two calculators open
+/// closes both; a side-qualified request closes only that one; and
+/// `close_window_count` counts the windows a close request names.
+#[cfg(test)]
+mod r5d_close_tests {
+    use super::*;
+    use crate::test_support::{CloseWin, FakeDesktop, new_test_space, run_close_request};
+
+    /// Go: `TestR5dCloseProgramClosesEveryWindow` (the count half).
+    #[test]
+    fn r5d_close_program_closes_every_window() {
+        let s = new_test_space();
+        let g = s.graph().clone();
+        let cases: &[(&str, &str, i32, bool)] = &[
+            ("close the calculator", "app.calculator", 0, true),
+            ("close the terminal", "desktop.terminal", 0, true),
+            ("minimize the calculator", "app.calculator", 0, true),
+            ("close the file manager", "desktop.file-manager", 0, true),
+            ("close all calculators", "app.calculator", 0, true),
+            ("close the right calculator", "app.calculator", 1, true),
+            ("close the left calculator", "app.calculator", 1, true),
+            ("close the calculator window", "app.calculator", 1, true),
+            ("close one calculator", "app.calculator", 1, true),
+            ("close the bigger terminal", "desktop.terminal", 1, true),
+            ("close the window", C_WINDOW, 1, true),
+            ("close everything", "display", 0, false),
+        ];
+        for (request, act_on, want_n, want_ok) in cases {
+            let r = Runner::new(RunnerDeps {
+                space: Some(s.clone()),
+                task_id: "t".into(),
+                request: request.to_string(),
+                ..Default::default()
+            });
+            let res = resolve_local(&g, request);
+            let params = res.as_ref().map(|r| r.params.clone()).unwrap_or_default();
+            let got = r.close_window_count(
+                &Resolution {
+                    params,
+                    ..Default::default()
+                },
+                act_on,
+            );
+            let (n, ok) = match got {
+                Some(n) => (n, true),
+                None => (0, false),
+            };
+            assert!(
+                n == *want_n && ok == *want_ok,
+                "{request:?} on {act_on} → ({n}, {ok}), want ({want_n}, {want_ok}) [resolved={res:?}]"
+            );
+        }
     }
-    fn re_xdotool_close_test() -> &'static regex::Regex {
-        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        RE.get_or_init(|| regex::Regex::new(r"xdotool windowclose ([0-9]+)").expect("static regex"))
+
+    /// Go: `TestR5dCloseCalculatorTwoWindows` (the fake desktop half).
+    #[test]
+    fn r5d_close_calculator_two_windows() {
+        let left = Rect::new(80, 120, 680, 720);
+        let right = Rect::new(1000, 120, 1600, 720);
+        let make = || {
+            FakeDesktop::new(vec![
+                CloseWin {
+                    id: 11,
+                    title: "Calculator".into(),
+                    class: "galculator".into(),
+                    instance: "galculator".into(),
+                    rect: left,
+                    ..Default::default()
+                },
+                CloseWin {
+                    id: 12,
+                    title: "Calculator".into(),
+                    class: "galculator".into(),
+                    instance: "galculator".into(),
+                    rect: right,
+                    ..Default::default()
+                },
+            ])
+        };
+        let d = make();
+        let (rep, act) = run_close_request(&d, "close the calculator");
+        assert_eq!(
+            rep.status(),
+            "completed",
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            d.wins().is_empty(),
+            "windows left open: {:?} (clicks={:?} keys={:?} detail={:?})",
+            d.wins(),
+            act.clicks(),
+            act.keys(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("closed 2 window(s)"),
+            "detail = {:?}, want it to say two windows were closed",
+            rep.detail()
+        );
+        // The side-qualified request closes only the right one.
+        let d = make();
+        let (rep, _act) = run_close_request(&d, "close the right calculator");
+        assert_eq!(
+            rep.status(),
+            "completed",
+            "status = {:?} ({:?})",
+            rep.status(),
+            rep.detail()
+        );
+        assert!(
+            d.has(11) && !d.has(12),
+            "windows = {:?}, want the left calculator kept and the right one closed (detail {:?})",
+            d.wins(),
+            rep.detail()
+        );
+        assert!(
+            rep.detail().contains("closed 1 window(s)"),
+            "detail = {:?}, want one window closed",
+            rep.detail()
+        );
     }
 }

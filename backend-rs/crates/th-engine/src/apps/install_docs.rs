@@ -1723,3 +1723,82 @@ $ sudo sh test-docker.sh</code></pre>"#;
         assert_eq!(best, "https://www.docker.com/docs/");
     }
 }
+
+/// Go: `r5d_fixes_test.go` — a documented multi-step install plan is run in
+/// the visible terminal in order: each step is confirmed by its own exit
+/// status, and a failing step stops the plan with the failing step named.
+#[cfg(test)]
+mod install_plan_e2e_tests {
+    use super::*;
+    use crate::apps::terminalfs::test_harness::{
+        FakeFsDesktop, TempDir as HarnessTemp, TextDrawer, runner,
+    };
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    fn desktop(home: &str) -> Arc<Mutex<FakeFsDesktop>> {
+        FakeFsDesktop::new(
+            home,
+            TextDrawer::new().expect("a monospace test font (DejaVuSansMono or LiberationMono)"),
+        )
+    }
+
+    fn with_d<T>(d: &Arc<Mutex<FakeFsDesktop>>, f: impl FnOnce(&mut FakeFsDesktop) -> T) -> T {
+        let mut g = d.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+
+    /// Go: `TestR5dInstallPlanRunsStepsInOrder`.
+    #[test]
+    fn r5d_install_plan_runs_steps_in_order() {
+        let home = HarnessTemp::short();
+        let s = crate::test_support::new_test_space();
+        let d = desktop(&home.s());
+        with_d(&d, |d| d.open_terminal(&home.s()));
+        let (mut r, _rep) = runner(&d, &s, "install demo", false);
+        let dir1 = home.join("step1");
+        let dir2 = home.join("step2");
+        let plan = InstallPlan {
+            label: "the documented steps".into(),
+            steps: vec![format!("mkdir -p -- {dir1}"), format!("mkdir -p -- {dir2}")],
+        };
+        let mut always = |_r: &mut Runner| true;
+        if let Err(e) = r.run_install_plan(&Ctx::background(), &plan, "Demo", &mut always) {
+            panic!("run_install_plan: {e}");
+        }
+        for dir in [&dir1, &dir2] {
+            assert!(
+                Path::new(dir).is_dir(),
+                "{dir} was not made (typed={:?})",
+                with_d(&d, |d| d.typed.clone())
+            );
+        }
+        let joined = with_d(&d, |d| d.typed.join(" | "));
+        assert!(
+            joined.contains(&format!("mkdir -p -- {dir1}"))
+                && joined.contains(&format!("mkdir -p -- {dir2}")),
+            "typed = {joined:?}, want both plan steps in the terminal"
+        );
+        // A failing step stops the plan: the later step never runs and the
+        // error names the step that failed.
+        let dir3 = home.join("step3");
+        let bad = InstallPlan {
+            label: "the documented steps".into(),
+            steps: vec![
+                "definitely-not-a-command --x".into(),
+                format!("mkdir -p -- {dir3}"),
+            ],
+        };
+        let err = r
+            .run_install_plan(&Ctx::background(), &bad, "Demo", &mut always)
+            .expect_err("a failing step did not fail the plan");
+        assert!(
+            err.to_string().contains("step 1 of 2"),
+            "error = {err:?}, want the failing step named"
+        );
+        assert!(
+            !Path::new(&dir3).exists(),
+            "the step after the failing one still ran"
+        );
+    }
+}

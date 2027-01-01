@@ -48,7 +48,10 @@ const TEST_FONT: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.t
 pub fn init_test_scale() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
-        if std::env::var("TH_LIVE_URL").map(|v| !v.is_empty()).unwrap_or(false) {
+        if std::env::var("TH_LIVE_URL")
+            .map(|v| !v.is_empty())
+            .unwrap_or(false)
+        {
             return;
         }
         let mut scale = 0.25f64;
@@ -131,7 +134,9 @@ pub struct SynthScreen {
 
 /// A new synthetic screen of `w`×`h` (black desktop).
 pub fn new_synth_screen(w: u32, h: u32) -> SynthScreen {
-    SynthScreen { img: Frame::filled(w, h, [0, 0, 0, 255]) }
+    SynthScreen {
+        img: Frame::filled(w, h, [0, 0, 0, 255]),
+    }
 }
 
 /// Fills `r` on `img` with `c`, clipped to the frame (Go's `fill`).
@@ -181,7 +186,11 @@ impl SynthScreen {
     /// Draws a popup menu below the button.
     pub fn with_menu(mut self) -> Self {
         fill(&mut self.img, Rect::new(0, 27, 500, 527), MENU_COLOR);
-        fill(&mut self.img, Rect::new(20, 60, 200, 90), [0x34, 0x65, 0xa4, 255]);
+        fill(
+            &mut self.img,
+            Rect::new(20, 60, 200, 90),
+            [0x34, 0x65, 0xa4, 255],
+        );
         for i in 0..8 {
             let y = 120 + i * 40;
             fill(&mut self.img, Rect::new(20, y, 34, y + 14), ICON_BLUE);
@@ -201,30 +210,58 @@ impl SynthScreen {
     /// end of the header; the close button is the rightmost.
     pub fn with_window(mut self, r: Rect) -> Self {
         fill(&mut self.img, r, WINDOW_BODY);
-        fill(&mut self.img, Rect::new(r.x0, r.y0, r.x1, r.y0 + 28), WINDOW_HEADER);
+        fill(
+            &mut self.img,
+            Rect::new(r.x0, r.y0, r.x1, r.y0 + 28),
+            WINDOW_HEADER,
+        );
         for i in 0..6 {
             // title text
             let x = r.x0 + 12 + i * 7;
-            fill(&mut self.img, Rect::new(x, r.y0 + 9, x + 4, r.y0 + 20), TEXT_DARK);
+            fill(
+                &mut self.img,
+                Rect::new(x, r.y0 + 9, x + 4, r.y0 + 20),
+                TEXT_DARK,
+            );
         }
         // three buttons: minimize, maximize, close (rightmost), each with a glyph
         for (i, bx) in [r.x1 - 96, r.x1 - 64, r.x1 - 32].into_iter().enumerate() {
-            fill(&mut self.img, Rect::new(bx, r.y0 + 2, bx + 28, r.y0 + 26), BUTTON_FACE);
+            fill(
+                &mut self.img,
+                Rect::new(bx, r.y0 + 2, bx + 28, r.y0 + 26),
+                BUTTON_FACE,
+            );
             let (gx, gy) = (bx + 9, r.y0 + 9);
             match i {
                 0 => {
-                    fill(&mut self.img, Rect::new(gx, gy + 8, gx + 10, gy + 10), TEXT_DARK);
+                    fill(
+                        &mut self.img,
+                        Rect::new(gx, gy + 8, gx + 10, gy + 10),
+                        TEXT_DARK,
+                    );
                 }
                 1 => {
                     fill(&mut self.img, Rect::new(gx, gy, gx + 10, gy + 2), TEXT_DARK);
-                    fill(&mut self.img, Rect::new(gx, gy + 8, gx + 10, gy + 10), TEXT_DARK);
+                    fill(
+                        &mut self.img,
+                        Rect::new(gx, gy + 8, gx + 10, gy + 10),
+                        TEXT_DARK,
+                    );
                     fill(&mut self.img, Rect::new(gx, gy, gx + 2, gy + 10), TEXT_DARK);
-                    fill(&mut self.img, Rect::new(gx + 8, gy, gx + 10, gy + 10), TEXT_DARK);
+                    fill(
+                        &mut self.img,
+                        Rect::new(gx + 8, gy, gx + 10, gy + 10),
+                        TEXT_DARK,
+                    );
                 }
                 _ => {
                     for d in 0..10 {
                         // an "x"
-                        fill(&mut self.img, Rect::new(gx + d, gy + d, gx + d + 1, gy + d + 1), TEXT_DARK);
+                        fill(
+                            &mut self.img,
+                            Rect::new(gx + d, gy + d, gx + d + 1, gy + d + 1),
+                            TEXT_DARK,
+                        );
                         fill(
                             &mut self.img,
                             Rect::new(gx + 9 - d, gy + d, gx + 10 - d, gy + d + 1),
@@ -240,11 +277,19 @@ impl SynthScreen {
     /// Draws a colourful icon with its name below it.
     pub fn with_desktop_icon(mut self, r: Rect) -> Self {
         fill(&mut self.img, r, GREEN);
-        fill(&mut self.img, Rect::new(r.x0 + 8, r.y0 + 8, r.x1 - 8, r.y1 - 8), ORANGE);
+        fill(
+            &mut self.img,
+            Rect::new(r.x0 + 8, r.y0 + 8, r.x1 - 8, r.y1 - 8),
+            ORANGE,
+        );
         for i in 0..4 {
             // the icon's name, light text on the dark desktop
             let x = r.x0 + i * 12;
-            fill(&mut self.img, Rect::new(x, r.y1 + 4, x + 8, r.y1 + 15), LIGHT_TEXT);
+            fill(
+                &mut self.img,
+                Rect::new(x, r.y1 + 4, x + 8, r.y1 + 15),
+                LIGHT_TEXT,
+            );
         }
         self
     }
@@ -292,7 +337,10 @@ pub fn draw_text_at(img: &mut Frame, text: &str, size: f32, x: i32, baseline: i3
     let scaled = font.as_scaled(scale);
     let mut pen_x = x as f32;
     if x < 0 {
-        let width: f32 = text.chars().map(|c| scaled.h_advance(font.glyph_id(c))).sum();
+        let width: f32 = text
+            .chars()
+            .map(|c| scaled.h_advance(font.glyph_id(c)))
+            .sum();
         pen_x = -x as f32 - width;
     }
     let mut prev: Option<char> = None;
@@ -315,12 +363,19 @@ pub fn draw_text_at(img: &mut Frame, text: &str, size: f32, x: i32, baseline: i3
                     let a = coverage.clamp(0.0, 1.0);
                     let dst = img.at(px, py);
                     let mix = |s: u8, d: u8| -> u8 {
-                        (s as f32 * a + d as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8
+                        (s as f32 * a + d as f32 * (1.0 - a))
+                            .round()
+                            .clamp(0.0, 255.0) as u8
                     };
                     img.set(
                         px,
                         py,
-                        [mix(color[0], dst[0]), mix(color[1], dst[1]), mix(color[2], dst[2]), 255],
+                        [
+                            mix(color[0], dst[0]),
+                            mix(color[1], dst[1]),
+                            mix(color[2], dst[2]),
+                            255,
+                        ],
                     );
                 });
             }
@@ -328,6 +383,36 @@ pub fn draw_text_at(img: &mut Frame, text: &str, size: f32, x: i32, baseline: i3
         }
         prev = Some(c);
     }
+}
+
+/// Draws `text` at (`x`, `y`) the way Go's `drawPageText` does: `y` is the
+/// top of the line, the baseline sits one ascent below it, the ink is
+/// `color`, and the box around the line is returned.
+pub fn draw_page_text(
+    img: &mut Frame,
+    text: &str,
+    size: f32,
+    color: [u8; 4],
+    x: i32,
+    y: i32,
+) -> Rect {
+    let Ok(font) = FontArc::try_from_vec(TEST_FONT.to_vec()) else {
+        return Rect::default();
+    };
+    let em = font.units_per_em().unwrap_or(1000.0).max(1.0);
+    let height = {
+        let h = font.height_unscaled();
+        if h > 0.0 { h } else { 1.0 }
+    };
+    let scale = PxScale::from(size * height / em);
+    let scaled = font.as_scaled(scale);
+    let ascent = scaled.ascent().ceil() as i32;
+    let width: f32 = text
+        .chars()
+        .map(|c| scaled.h_advance(font.glyph_id(c)))
+        .sum();
+    draw_text_at(img, text, size, x, y + ascent, color);
+    Rect::new(x, y, x + width.ceil() as i32, y + ascent + 4)
 }
 
 /// The font's bytes, or `None` when the machine has no such font (Go's
@@ -372,7 +457,9 @@ pub fn render_text_frame(raw: &[u8], px: i32, text: &str) -> Option<(Frame, Rect
                     if !img.contains(x, y) {
                         return;
                     }
-                    let v = (255.0 * (1.0 - coverage.clamp(0.0, 1.0))).round().clamp(0.0, 255.0) as u8;
+                    let v = (255.0 * (1.0 - coverage.clamp(0.0, 1.0)))
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
                     img.set(x, y, [v, v, v, 255]);
                 });
             }
@@ -490,19 +577,31 @@ impl FakeReporter {
     }
     /// The last task status reported.
     pub fn status(&self) -> String {
-        self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     /// The last task message reported.
     pub fn message(&self) -> String {
-        self.message.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.message
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     /// The terminal detail (the message of the terminal status).
     pub fn detail(&self) -> String {
-        self.detail.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.detail
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     /// The subtasks by id.
     pub fn subtasks(&self) -> HashMap<i32, String> {
-        self.subtasks.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.subtasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     /// The concept-space snapshots emitted.
     pub fn snaps(&self) -> Vec<Snapshot> {
@@ -543,7 +642,10 @@ impl Reporter for FakeReporter {
     fn emit(&self, update_type: &str, data: Value) {
         if update_type == "conceptSpace" {
             if let Ok(snap) = serde_json::from_value::<Snapshot>(data) {
-                self.snaps.lock().unwrap_or_else(|e| e.into_inner()).push(snap);
+                self.snaps
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(snap);
             }
         }
     }
@@ -587,7 +689,11 @@ impl FakeActuator {
         *self.err.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg.to_string());
     }
     fn adv(&self) {
-        let f = self.advance.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let f = self
+            .advance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(f) = f {
             f();
         }
@@ -600,15 +706,24 @@ impl FakeActuator {
     }
     /// The left clicks recorded.
     pub fn clicks(&self) -> Vec<(i32, i32)> {
-        self.clicks.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.clicks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     /// The right clicks recorded.
     pub fn right_clicks(&self) -> Vec<(i32, i32)> {
-        self.right_clicks.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.right_clicks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     /// The double clicks recorded.
     pub fn double_clicks(&self) -> Vec<(i32, i32)> {
-        self.double_clicks.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.double_clicks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     /// The keys recorded ("mod+mod+key").
     pub fn keys(&self) -> Vec<String> {
@@ -628,33 +743,51 @@ impl FakeActuator {
     }
     /// The commands recorded.
     pub fn commands(&self) -> Vec<String> {
-        self.commands.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
 impl Actuator for FakeActuator {
     fn click(&self, _ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
-        self.clicks.lock().unwrap_or_else(|e| e.into_inner()).push((x, y));
+        self.clicks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((x, y));
         self.adv();
         self.fail()
     }
     fn double_click(&self, _ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
-        self.double_clicks.lock().unwrap_or_else(|e| e.into_inner()).push((x, y));
+        self.double_clicks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((x, y));
         self.adv();
         self.fail()
     }
     fn right_click(&self, _ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
-        self.right_clicks.lock().unwrap_or_else(|e| e.into_inner()).push((x, y));
+        self.right_clicks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((x, y));
         self.adv();
         self.fail()
     }
     fn move_to(&self, _ctx: &Ctx, x: i32, y: i32) -> anyhow::Result<()> {
-        self.moves.lock().unwrap_or_else(|e| e.into_inner()).push((x, y));
+        self.moves
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((x, y));
         self.adv();
         self.fail()
     }
     fn type_text(&self, _ctx: &Ctx, text: &str) -> anyhow::Result<()> {
-        self.typed.lock().unwrap_or_else(|e| e.into_inner()).push(text.to_string());
+        self.typed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(text.to_string());
         self.fail()
     }
     fn tap_key(&self, _ctx: &Ctx, key: &str, mods: Option<&[String]>) -> anyhow::Result<()> {
@@ -665,7 +798,10 @@ impl Actuator for FakeActuator {
             }
         }
         parts.push(key);
-        self.keys.lock().unwrap_or_else(|e| e.into_inner()).push(parts.join("+"));
+        self.keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(parts.join("+"));
         self.adv();
         self.fail()
     }
@@ -673,12 +809,18 @@ impl Actuator for FakeActuator {
         self.fail()
     }
     fn drag_to(&self, _ctx: &Ctx, x: i32, y: i32, to_x: i32, to_y: i32) -> anyhow::Result<()> {
-        self.drags.lock().unwrap_or_else(|e| e.into_inner()).push([x, y, to_x, to_y]);
+        self.drags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push([x, y, to_x, to_y]);
         self.adv();
         self.fail()
     }
     fn run(&self, _ctx: &Ctx, command: &str) -> anyhow::Result<()> {
-        self.commands.lock().unwrap_or_else(|e| e.into_inner()).push(command.to_string());
+        self.commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(command.to_string());
         self.adv();
         self.fail()
     }
@@ -701,7 +843,10 @@ pub struct FrameSource {
 impl FrameSource {
     /// A frame source over the given frames, starting at the first.
     pub fn new(frames: Vec<Arc<Frame>>) -> Arc<FrameSource> {
-        Arc::new(FrameSource { frames, acted: AtomicUsize::new(0) })
+        Arc::new(FrameSource {
+            frames,
+            acted: AtomicUsize::new(0),
+        })
     }
     /// The current frame (Go: `capture`).
     pub fn capture(&self, _ctx: &Ctx) -> anyhow::Result<Arc<Frame>> {
@@ -730,17 +875,28 @@ impl FrameSource {
 
 /// A scope over `rect` with no anchor.
 pub fn scope_rect(rect: Rect) -> Scope {
-    Scope { rect, ..Scope::default() }
+    Scope {
+        rect,
+        ..Scope::default()
+    }
 }
 
 /// A scope over `rect` anchored on `anchor` (Go: `Scope{Rect: r, Anchor: e}`).
 pub fn scope_anchor(rect: Rect, anchor: &Evidence) -> Scope {
-    Scope { rect, anchor: Some(Arc::new(anchor.clone())), ..Scope::default() }
+    Scope {
+        rect,
+        anchor: Some(Arc::new(anchor.clone())),
+        ..Scope::default()
+    }
 }
 
 /// The string value of a param ("" when absent or not a string).
 pub fn param_str(res: &Resolution, key: &str) -> String {
-    res.params.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+    res.params
+        .get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// The `mods` param of a resolution, as strings.
@@ -748,14 +904,22 @@ pub fn param_mods(res: &Resolution) -> Vec<String> {
     res.params
         .get("mods")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 /// The number of prototypes learned for `concept_id` (Go's
 /// `s.prototypes[id]` length).
 pub fn prototype_count(s: &Space, concept_id: &str) -> usize {
-    s.lock_state().prototypes.get(concept_id).map(|v| v.len()).unwrap_or(0)
+    s.lock_state()
+        .prototypes
+        .get(concept_id)
+        .map(|v| v.len())
+        .unwrap_or(0)
 }
 
 /// The runtime score recorded for `prober`/`concept` as (tp, fp).
@@ -777,7 +941,10 @@ fn test_rect_geometry() {
     let b = Rect::new(5, 5, 15, 15);
     let got = a.iou(&b);
     assert!(got >= 0.14 && got <= 0.15, "IoU = {got}, want ~0.143");
-    assert!(a.contains_rect(&Rect::new(1, 1, 9, 9)) && !a.contains_rect(&b), "ContainsRect wrong");
+    assert!(
+        a.contains_rect(&Rect::new(1, 1, 9, 9)) && !a.contains_rect(&b),
+        "ContainsRect wrong"
+    );
     let (cx, _) = a.center();
     assert_eq!(cx, 5, "center x = {cx}");
 }
@@ -829,18 +996,27 @@ fn test_seed_graph() {
         (C_WINDOW, REL_HAS_SHAPE, "geo.square"),
         (C_WINDOW, REL_HAS_PART, "desktop.window-header"),
         ("desktop.window-header", REL_LOCATED, "rel.top"),
-        ("desktop.window-header", REL_HAS_PART, "desktop.window-button"),
+        (
+            "desktop.window-header",
+            REL_HAS_PART,
+            "desktop.window-button",
+        ),
         ("desktop.window-button.close", REL_LOCATED, "rel.right-end"),
     ] {
         let found = g.out(from, rel).iter().any(|e| e.to == to);
         assert!(found, "missing edge {from} -{rel}-> {to}");
     }
     assert!(
-        g.is_a(C_APPLICATIONS_BUTTON, "desktop.button") && g.is_a(C_APPLICATIONS_BUTTON, "not-physical"),
+        g.is_a(C_APPLICATIONS_BUTTON, "desktop.button")
+            && g.is_a(C_APPLICATIONS_BUTTON, "not-physical"),
         "applications button must be a button and not physical"
     );
     let reqs = g.requirements(C_APPLICATIONS_BUTTON);
-    assert!(reqs.len() >= 6, "requirement chain too short: {}", reqs.len());
+    assert!(
+        reqs.len() >= 6,
+        "requirement chain too short: {}",
+        reqs.len()
+    );
     for i in 1..reqs.len() {
         assert!(
             reqs[i].p <= reqs[i - 1].p,
@@ -856,7 +1032,8 @@ fn test_seed_graph() {
     );
     let anchors = g.anchor_concepts("desktop.button");
     assert!(
-        contains_string(&anchors, C_PANEL_BUTTON) && contains_string(&anchors, "desktop.window-button"),
+        contains_string(&anchors, C_PANEL_BUTTON)
+            && contains_string(&anchors, "desktop.window-button"),
         "general concept must borrow subclass probers: {anchors:?}"
     );
     for id in [
@@ -921,7 +1098,11 @@ fn test_seed_graph() {
         ("desktop.cursor", REL_HAS_COORDINATE, "coordinate"),
         ("desktop.context-menu", REL_IS_A, "desktop.menu"),
         ("desktop.window", REL_HAS_PART, "desktop.window-content"),
-        ("desktop.window-header", REL_HAS_PART, "desktop.window-title"),
+        (
+            "desktop.window-header",
+            REL_HAS_PART,
+            "desktop.window-title",
+        ),
         ("desktop", REL_IS_A, "background"),
         ("desktop.panel", REL_HAS_COLOR, "color.grey"),
         ("color.white", REL_IS_A, "color"),
@@ -930,7 +1111,11 @@ fn test_seed_graph() {
         assert!(found, "missing edge {from} -{rel}-> {to}");
     }
     if let Some(c) = g.get("color.red") {
-        let rgb = c.attributes.get("rgb").and_then(|v| v.as_str()).unwrap_or("");
+        let rgb = c
+            .attributes
+            .get("rgb")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         assert_eq!(rgb, "#e02020", "color.red attributes = {:?}", c.attributes);
     } else {
         panic!("color.red missing");
@@ -939,7 +1124,11 @@ fn test_seed_graph() {
 
 #[test]
 fn test_panel_and_items_probers() {
-    let img = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().img;
+    let img = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .with_systray()
+        .img;
     let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
 
     let panels = probe(&PanelProber, &obs, Scope::default());
@@ -950,17 +1139,32 @@ fn test_panel_and_items_probers() {
         panels[0]
     );
 
-    let items = probe(&PanelItemsProber, &obs, scope_anchor(panels[0].rect, &panels[0]));
+    let items = probe(
+        &PanelItemsProber,
+        &obs,
+        scope_anchor(panels[0].rect, &panels[0]),
+    );
     assert!(items.len() >= 3, "items = {items:?}");
-    assert_eq!(items[0].rect, Rect::new(0, 0, 111, 27), "first item = {:?}", items[0].rect);
+    assert_eq!(
+        items[0].rect,
+        Rect::new(0, 0, 111, 27),
+        "first item = {:?}",
+        items[0].rect
+    );
 
     let icons = probe(&IconProber, &obs, scope_anchor(items[0].rect, &items[0]));
-    assert!(icons.len() == 1 && icons[0].conf >= 0.8, "icons = {icons:?}");
+    assert!(
+        icons.len() == 1 && icons[0].conf >= 0.8,
+        "icons = {icons:?}"
+    );
     // A grey block is not a confident icon.
     for it in &items[1..] {
         if it.rect.x0 > 1500 {
             for e in probe(&IconProber, &obs, scope_anchor(it.rect, it)) {
-                assert!(e.conf <= 0.6, "grey block should not be a confident icon: {e:?}");
+                assert!(
+                    e.conf <= 0.6,
+                    "grey block should not be a confident icon: {e:?}"
+                );
             }
         }
     }
@@ -980,7 +1184,11 @@ fn test_panel_and_items_probers() {
 fn test_regions_prober_finds_window_and_probes_few_pixels() {
     let mut img = new_synth_screen(1920, 1080).img;
     // a window: uniform grey rectangle in the middle of the black desktop
-    fill(&mut img, Rect::new(400, 200, 1200, 800), [0xe8, 0xe8, 0xe8, 255]);
+    fill(
+        &mut img,
+        Rect::new(400, 200, 1200, 800),
+        [0xe8, 0xe8, 0xe8, 255],
+    );
     let obs = Observation::new_shared(1, Some(Arc::new(img)), None);
     let evs = probe(&RegionsProber, &obs, Scope::default());
     let want = Rect::new(400, 200, 1200, 800);
@@ -998,14 +1206,23 @@ fn test_regions_prober_finds_window_and_probes_few_pixels() {
 
 #[test]
 fn test_menu_prober_sequential_confirmation() {
-    let before = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
-    let after = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_menu().img;
+    let before = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .img;
+    let after = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .with_menu()
+        .img;
     let prev = Observation::new_shared(1, Some(Arc::new(before.clone())), None);
     let obs = Observation::new_shared(2, Some(Arc::new(after)), Some(prev.clone()));
     obs.set_hint(Rect::new(0, 23, 720, 730));
     let evs = probe(&MenuProber, &obs, Scope::default());
     let menu = evs.iter().find(|e| e.concept_id == "desktop.menu");
-    let Some(menu) = menu else { panic!("menu not found: {evs:?}") };
+    let Some(menu) = menu else {
+        panic!("menu not found: {evs:?}")
+    };
     assert!(menu.conf >= 0.8, "menu = {menu:?}");
     let tv: Option<TestView> = menu
         .details
@@ -1022,7 +1239,10 @@ fn test_menu_prober_sequential_confirmation() {
         "menu rect = {r:?}"
     );
     // The lines of the menu are recognized as text from pixels.
-    let labels = evs.iter().filter(|e| e.concept_id == "desktop.label").count();
+    let labels = evs
+        .iter()
+        .filter(|e| e.concept_id == "desktop.label")
+        .count();
     assert!(labels >= 6, "menu lines = {labels}");
     let reads = obs.pixels_probed();
     assert!(reads <= 6000, "menu prober read {reads} pixels");
@@ -1036,10 +1256,22 @@ fn test_menu_prober_sequential_confirmation() {
 #[test]
 fn test_evaluator_applications_button() {
     let s = new_test_space();
-    let img = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().img;
-    let obs = s.new_observation(Some(Arc::new(img)), "", Point::new(960, 540), true, Duration::ZERO);
+    let img = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .with_systray()
+        .img;
+    let obs = s.new_observation(
+        Some(Arc::new(img)),
+        "",
+        Point::new(960, 540),
+        true,
+        Duration::ZERO,
+    );
     let ctx = Ctx::background();
-    let insts = s.new_evaluator(&obs).evaluate(&ctx, C_APPLICATIONS_BUTTON, 8);
+    let insts = s
+        .new_evaluator(&obs)
+        .evaluate(&ctx, C_APPLICATIONS_BUTTON, 8);
     assert!(!insts.is_empty(), "no instances");
     let best = &insts[0];
     assert!(
@@ -1047,7 +1279,11 @@ fn test_evaluator_applications_button() {
         "best = {best:?}"
     );
     for it in &insts[1..] {
-        assert!(!it.identified, "systray item must not be identified as applications button: {:?}", it.rect);
+        assert!(
+            !it.identified,
+            "systray item must not be identified as applications button: {:?}",
+            it.rect
+        );
     }
     // The chain shows the probability-ordered requirements and their statuses.
     let mut label_item: Option<&Arc<ChainItem>> = None;
@@ -1060,16 +1296,29 @@ fn test_evaluator_applications_button() {
             icon_item = Some(it);
         }
     }
-    let Some(li) = label_item else { panic!("label item missing: {:?}", best.chain) };
+    let Some(li) = label_item else {
+        panic!("label item missing: {:?}", best.chain)
+    };
     assert!(
-        li.status == STATUS_SATISFIED && li.evidence.first().map(|e| e.detail_float("glyphs")).unwrap_or(0.0) >= 5.0,
+        li.status == STATUS_SATISFIED
+            && li
+                .evidence
+                .first()
+                .map(|e| e.detail_float("glyphs"))
+                .unwrap_or(0.0)
+                >= 5.0,
         "label item = {li:?}"
     );
     // The button is a named concept: looking for it reads the labels on
     // screen as letters, which costs more than shapes but stays a fraction.
     let reads = obs.pixels_probed();
-    assert!(reads <= 1920 * 1080 / 5, "recognition probed {reads} pixels, want < 20% of the frame");
-    let Some(ii) = icon_item else { panic!("icon item missing: {:?}", best.chain) };
+    assert!(
+        reads <= 1920 * 1080 / 5,
+        "recognition probed {reads} pixels, want < 20% of the frame"
+    );
+    let Some(ii) = icon_item else {
+        panic!("icon item missing: {:?}", best.chain)
+    };
     assert!(ii.status == STATUS_SATISFIED, "icon item = {ii:?}");
 }
 
@@ -1077,8 +1326,17 @@ fn test_evaluator_applications_button() {
 fn test_runner_clicks_applications_button() {
     init_test_scale();
     let s = new_test_space();
-    let before = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().img;
-    let after = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().with_menu().img;
+    let before = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .with_systray()
+        .img;
+    let after = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .with_systray()
+        .with_menu()
+        .img;
     let act = FakeActuator::new();
     let rep = FakeReporter::new();
     let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
@@ -1100,11 +1358,22 @@ fn test_runner_clicks_applications_button() {
         ..Default::default()
     });
     r.run(&Ctx::background()).expect("run");
-    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.message());
+    assert_eq!(
+        rep.status(),
+        STATUS_COMPLETED,
+        "status = {} ({})",
+        rep.status(),
+        rep.message()
+    );
     let clicks = act.clicks();
-    assert!(clicks.len() == 1 && clicks[0] == (55, 13), "clicks = {clicks:?}");
+    assert!(
+        clicks.len() == 1 && clicks[0] == (55, 13),
+        "clicks = {clicks:?}"
+    );
     let ep = r.episode();
-    let Some(target) = ep.target.as_ref() else { panic!("target missing") };
+    let Some(target) = ep.target.as_ref() else {
+        panic!("target missing")
+    };
     assert!(
         target.concept_id == "desktop.applications-menu"
             && target.act_on == C_APPLICATIONS_BUTTON
@@ -1123,7 +1392,11 @@ fn test_runner_clicks_applications_button() {
     );
     // The menu is expected near the button — one expectation per place it can
     // open (below a top panel, above a bottom one); any of them met is enough.
-    assert!(!ep.expectations.is_empty(), "expectations = {:?}", ep.expectations);
+    assert!(
+        !ep.expectations.is_empty(),
+        "expectations = {:?}",
+        ep.expectations
+    );
     for e in &ep.expectations {
         // The applications button may open the menu or the Application Finder
         // (whichever the desktop has): both are what "open applications menu"
@@ -1147,12 +1420,18 @@ fn test_runner_clicks_applications_button() {
     // Success reinforces the way that worked (not the recognition, which is
     // the probers' business).
     let p = s.edge_prob(&must_edge(&s, "act.open", REL_MEANS, C_ABSTRACT_ACT_CLICK));
-    assert!(p > 0.85, "the successful way should become more probable: {p}");
+    assert!(
+        p > 0.85,
+        "the successful way should become more probable: {p}"
+    );
     // The success is charged to the prober that proposed the button: its
     // items (panel-items) or, when it was found by its place, panel-end.
     let (sc_tp, _) = runtime_score(&s, "pixel.panel-items", C_PANEL_BUTTON);
     let (se_tp, _) = runtime_score(&s, "pixel.panel-end", C_APPLICATIONS_BUTTON);
-    assert!(sc_tp > 0 || se_tp > 0, "runtime score not recorded: {sc_tp} / {se_tp}");
+    assert!(
+        sc_tp > 0 || se_tp > 0,
+        "runtime score not recorded: {sc_tp} / {se_tp}"
+    );
     let eps = s.episodes();
     assert!(
         eps.len() == 1 && eps[0].status == STATUS_COMPLETED,
@@ -1166,7 +1445,12 @@ fn test_runner_clicks_applications_button() {
         .unwrap_or(false);
     assert!(final_ok, "final snapshot missing ({})", snaps.len());
     assert_eq!(s.env(), "1920x1080", "env = {}", s.env());
-    let panel_top = s.lock_state().env_stats.get("panel.top").copied().unwrap_or(0.0);
+    let panel_top = s
+        .lock_state()
+        .env_stats
+        .get("panel.top")
+        .copied()
+        .unwrap_or(0.0);
     assert!(panel_top >= 0.9, "panel.top stat = {panel_top}");
 }
 
@@ -1174,7 +1458,10 @@ fn test_runner_clicks_applications_button() {
 fn test_runner_menu_never_appears() {
     let _scale = WaitScaleGuard::new(0.1); // the menu never appears: only the missed windows are waited out
     let s = new_test_space();
-    let before = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    let before = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .img;
     let act = FakeActuator::new();
     let rep = FakeReporter::new();
     let src = FrameSource::new(vec![Arc::new(before)]);
@@ -1198,32 +1485,51 @@ fn test_runner_menu_never_appears() {
     // Shorten the expectation window so the test is quick.
     set_expect_max_ms(&s, C_APPLICATIONS_BUTTON, 30.0);
     r.run(&Ctx::background()).expect("run");
-    assert_eq!(rep.status(), STATUS_BROKEN, "status = {} ({})", rep.status(), rep.message());
+    assert_eq!(
+        rep.status(),
+        STATUS_BROKEN,
+        "status = {} ({})",
+        rep.status(),
+        rep.message()
+    );
     let ep = r.episode();
     // Rounds of trying each leave their attempt; every one of them missed.
     assert!(!ep.attempts.is_empty(), "attempts = {:?}", ep.attempts);
     for a in &ep.attempts {
-        assert!(a.outcome == "missed" && !a.note.is_empty(), "attempts = {:?}", ep.attempts);
+        assert!(
+            a.outcome == "missed" && !a.note.is_empty(),
+            "attempts = {:?}",
+            ep.attempts
+        );
     }
     // Failures weaken the evidence.
     // Recognition is not trained by a failed task (the button was there);
     // the way that failed is what learns.
     let p = s.edge_prob(&must_edge(&s, C_APPLICATIONS_BUTTON, REL_REQUIRES, C_LABEL));
-    assert_eq!(p, 0.7, "recognition must not be trained by outcomes: label p = {p}");
+    assert_eq!(
+        p, 0.7,
+        "recognition must not be trained by outcomes: label p = {p}"
+    );
     let p = s.edge_prob(&must_edge(&s, "act.open", REL_MEANS, C_ABSTRACT_ACT_CLICK));
     assert!(p < 0.85, "the failed way should become less probable: {p}");
     // The failure is charged to the prober that proposed the button: its
     // items (panel-items) or, when it was found by its place, panel-end.
     let (_, sc_fp) = runtime_score(&s, "pixel.panel-items", C_PANEL_BUTTON);
     let (_, se_fp) = runtime_score(&s, "pixel.panel-end", C_APPLICATIONS_BUTTON);
-    assert!(sc_fp > 0 || se_fp > 0, "runtime score not recorded: {sc_fp} / {se_fp}");
+    assert!(
+        sc_fp > 0 || se_fp > 0,
+        "runtime score not recorded: {sc_fp} / {se_fp}"
+    );
 }
 
 #[test]
 fn test_runner_canceled() {
     init_test_scale();
     let s = new_test_space();
-    let before = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    let before = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .img;
     let act = FakeActuator::new();
     let rep = FakeReporter::new();
     let ctx = Ctx::background().with_cancel();
@@ -1287,29 +1593,89 @@ fn test_runner_unresolvable() {
 fn test_resolve_local() {
     let g = seed_graph();
     let cases: &[(&str, &str, &str, &str, &str)] = &[
-        ("open applications menu", "desktop.applications-menu", "act.open", "", ""),
-        ("close app menu", "desktop.applications-menu", "act.close", "", ""),
+        (
+            "open applications menu",
+            "desktop.applications-menu",
+            "act.open",
+            "",
+            "",
+        ),
+        (
+            "close app menu",
+            "desktop.applications-menu",
+            "act.close",
+            "",
+            "",
+        ),
         ("open settings", "desktop.settings", "act.open", "", ""),
-        ("click the applications button", C_APPLICATIONS_BUTTON, C_ABSTRACT_ACT_CLICK, "", ""),
-        ("press the start menu please", C_APPLICATIONS_BUTTON, C_ABSTRACT_ACT_CLICK, "", ""),
+        (
+            "click the applications button",
+            C_APPLICATIONS_BUTTON,
+            C_ABSTRACT_ACT_CLICK,
+            "",
+            "",
+        ),
+        (
+            "press the start menu please",
+            C_APPLICATIONS_BUTTON,
+            C_ABSTRACT_ACT_CLICK,
+            "",
+            "",
+        ),
         ("Click on Linux", "linux", C_ABSTRACT_ACT_CLICK, "", ""),
         ("close a menu", C_MENU, "act.close", "", ""),
         ("close the window", C_WINDOW, "act.close", "", ""),
         ("minimize the window", C_WINDOW, "act.minimize", "", ""),
         ("maximize the window", C_WINDOW, "act.maximize", "", ""),
         ("right click the icon", C_ICON, "act.right-click", "", ""),
-        ("double click the home icon", C_ICON, "act.double-click", "", ""),
-        ("show the file manager", "desktop.file-manager", "act.open", "", ""),
-        ("launch the terminal", "desktop.terminal", "act.open", "", ""),
-        ("type hello in the terminal", "desktop.terminal", "act.type", "", "hello"),
-        ("type 'hello world' in the search box", "desktop.text-field", "act.type", "", "hello world"),
+        (
+            "double click the home icon",
+            C_ICON,
+            "act.double-click",
+            "",
+            "",
+        ),
+        (
+            "show the file manager",
+            "desktop.file-manager",
+            "act.open",
+            "",
+            "",
+        ),
+        (
+            "launch the terminal",
+            "desktop.terminal",
+            "act.open",
+            "",
+            "",
+        ),
+        (
+            "type hello in the terminal",
+            "desktop.terminal",
+            "act.type",
+            "",
+            "hello",
+        ),
+        (
+            "type 'hello world' in the search box",
+            "desktop.text-field",
+            "act.type",
+            "",
+            "hello world",
+        ),
         ("press escape", "display", "act.key", "esc", ""),
         ("press ctrl+c", "display", "act.key", "c", ""),
         ("hit alt+f4", "display", "act.key", "f4", ""),
         ("press enter", "display", "act.key", "enter", ""),
         ("scroll down", "display", "act.scroll", "", ""),
         ("move the mouse to the menu", C_MENU, "act.move", "", ""),
-        ("dismiss the context menu", "desktop.context-menu", "act.close", "", ""),
+        (
+            "dismiss the context menu",
+            "desktop.context-menu",
+            "act.close",
+            "",
+            "",
+        ),
     ];
     for (text, concept, action, key, text_param) in cases {
         let Some(res) = resolve_local(&g, text) else {
@@ -1322,15 +1688,24 @@ fn test_resolve_local() {
         let k = param_str(&res, "key");
         assert_eq!(k, *key, "{text:?} key = {k:?}, want {key:?}");
         let tp = param_str(&res, "text");
-        assert_eq!(tp, *text_param, "{text:?} text = {tp:?}, want {text_param:?}");
+        assert_eq!(
+            tp, *text_param,
+            "{text:?} text = {tp:?}, want {text_param:?}"
+        );
     }
     if let Some(res) = resolve_local(&g, "press ctrl+c") {
         let mods = param_mods(&res);
         assert!(mods.len() == 1 && mods[0] == "ctrl", "mods = {mods:?}");
     }
-    assert!(resolve_local(&g, "write a poem about the sea").is_none(), "unrelated request resolved");
+    assert!(
+        resolve_local(&g, "write a poem about the sea").is_none(),
+        "unrelated request resolved"
+    );
     // Typing into nothing in particular is only accepted with a quoted text.
-    assert!(resolve_local(&g, "type hello").is_none(), "unfocused typing without quotes resolved");
+    assert!(
+        resolve_local(&g, "type hello").is_none(),
+        "unfocused typing without quotes resolved"
+    );
     match resolve_local(&g, "type \"hello\"") {
         Some(res) if res.action_id == "act.type" && param_str(&res, "text") == "hello" => {}
         other => panic!("quoted typing must resolve: {other:?}"),
@@ -1340,7 +1715,11 @@ fn test_resolve_local() {
 
 /// A plan's string param ("" when absent or not a string).
 pub fn plan_param(p: &Plan, key: &str) -> String {
-    p.params.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+    p.params
+        .get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// The first candidate with the highest posterior (Go's
@@ -1377,7 +1756,10 @@ fn test_plans() {
     // Opening the applications button: only the generic way (click); the
     // double-click way is written for icons only.
     let p = s.plans("act.open", C_APPLICATIONS_BUTTON);
-    assert!(p.len() == 1 && p[0].primitive == "act.click", "opening the applications button: {p:?}");
+    assert!(
+        p.len() == 1 && p[0].primitive == "act.click",
+        "opening the applications button: {p:?}"
+    );
     // Opening an icon: the way written for icons comes before the generic one.
     let p = s.plans("act.open", C_ICON);
     assert!(
@@ -1407,26 +1789,52 @@ fn test_plans() {
         action_id: "act.open".to_string(),
         ..Default::default()
     };
-    let usable = r.usable_plans(&s.plans("act.open", "desktop.file-manager"), &res, "desktop.file-manager");
+    let usable = r.usable_plans(
+        &s.plans("act.open", "desktop.file-manager"),
+        &res,
+        "desktop.file-manager",
+    );
     for p in &usable {
-        assert!(p.requires.is_empty(), "way needing {} must be skipped while it is absent: {usable:?}", p.requires);
+        assert!(
+            p.requires.is_empty(),
+            "way needing {} must be skipped while it is absent: {usable:?}",
+            p.requires
+        );
     }
-    assert!(!usable.is_empty(), "the generic way must remain: {:?}", s.plans("act.open", "desktop.file-manager"));
+    assert!(
+        !usable.is_empty(),
+        "the generic way must remain: {:?}",
+        s.plans("act.open", "desktop.file-manager")
+    );
 }
 
 #[test]
 fn test_benchmark_probers() {
     let s = new_test_space();
-    let img = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    let img = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .img;
     let mut labels: HashMap<String, Vec<Rect>> = HashMap::new();
     labels.insert("desktop.panel".to_string(), vec![Rect::new(0, 0, 1920, 27)]);
-    labels.insert("desktop.panel-button".to_string(), vec![Rect::new(0, 0, 111, 27)]);
+    labels.insert(
+        "desktop.panel-button".to_string(),
+        vec![Rect::new(0, 0, 111, 27)],
+    );
     let set = SampleSet {
-        samples: vec![LabeledSample { name: "synth".to_string(), image: img, labels }],
+        samples: vec![LabeledSample {
+            name: "synth".to_string(),
+            image: img,
+            labels,
+        }],
     };
-    let scores = s.benchmark_probers(&Ctx::background(), &set).expect("benchmark probers");
-    let by_key: HashMap<String, &ProberScore> =
-        scores.iter().map(|sc| (format!("{}|{}", sc.prober_id, sc.concept_id), sc)).collect();
+    let scores = s
+        .benchmark_probers(&Ctx::background(), &set)
+        .expect("benchmark probers");
+    let by_key: HashMap<String, &ProberScore> = scores
+        .iter()
+        .map(|sc| (format!("{}|{}", sc.prober_id, sc.concept_id), sc))
+        .collect();
     let sc = by_key
         .get("pixel.panel|desktop.panel")
         .unwrap_or_else(|| panic!("panel score missing: {scores:?}"));
@@ -1454,12 +1862,18 @@ fn test_store_round_trip() {
     let store = s.store().expect("store");
     let learned = store.load_learned("1920x1080").expect("load learned");
     let l = learned.get(&e.id);
-    assert!(l.map(|l| l.successes == 1.0).unwrap_or(false), "learned = {l:?}");
+    assert!(
+        l.map(|l| l.successes == 1.0).unwrap_or(false),
+        "learned = {l:?}"
+    );
     let stats = store.load_env_stats("1920x1080").expect("load env stats");
     let top = stats.get("panel.top").copied().unwrap_or(0.0);
     assert!((top - 0.77).abs() < 1e-9, "stats = {stats:?}");
     let scores = store.load_scores().expect("load scores");
-    assert!(scores.len() == 1 && scores[0].tp == 1, "scores = {scores:?}");
+    assert!(
+        scores.len() == 1 && scores[0].tp == 1,
+        "scores = {scores:?}"
+    );
 }
 
 #[test]
@@ -1469,28 +1883,48 @@ fn test_prototype_recognizes_learned_pattern() {
     // A screen with two icon+text items: one at the left (applications) and
     // an identical-looking decoy at the right end. Structure alone cannot
     // tell them apart (both are icon + text); the learned pixel pattern can.
-    let mut img = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    let mut img = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .img;
     // icon+text at x=2..108 on the panel color
-    let decoy = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    let decoy = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .img;
     for y in 0..26 {
         for x in 2..110 {
             img.set(x + 1700, y, decoy.at(x, y));
         }
     }
-    let obs = s.new_observation(Some(Arc::new(img)), "", Point::new(960, 540), true, Duration::ZERO);
-    let insts = s.new_evaluator(&obs).evaluate(&ctx, C_APPLICATIONS_BUTTON, 8);
+    let obs = s.new_observation(
+        Some(Arc::new(img)),
+        "",
+        Point::new(960, 540),
+        true,
+        Duration::ZERO,
+    );
+    let insts = s
+        .new_evaluator(&obs)
+        .evaluate(&ctx, C_APPLICATIONS_BUTTON, 8);
     assert!(
-        insts.first().map(|i| i.identified && i.rect.x0 <= 20).unwrap_or(false),
+        insts
+            .first()
+            .map(|i| i.identified && i.rect.x0 <= 20)
+            .unwrap_or(false),
         "structural recognition should prefer the left-end item: {insts:?}"
     );
     // Learn the prototype from the confirmed instance's content (the same
     // content rect the panel-item prober reports and later matches against).
     let px = Pixels::new(obs.clone(), "pixel.prototype");
-    let Some(anchor) = insts[0].anchor.clone() else { panic!("anchor missing: {:?}", insts[0]) };
+    let Some(anchor) = insts[0].anchor.clone() else {
+        panic!("anchor missing: {:?}", insts[0])
+    };
     let Some(content) = rect_from_details(&anchor.details) else {
         panic!("anchor has no content rect: {:?}", anchor.details)
     };
-    s.capture_prototype(C_APPLICATIONS_BUTTON, &px, content).expect("capture prototype");
+    s.capture_prototype(C_APPLICATIONS_BUTTON, &px, content)
+        .expect("capture prototype");
     // Now the same pattern sits at the right end only: structure (left-end)
     // fails, but the prototype anchors the concept with high confidence.
     let mut img2 = new_synth_screen(1920, 1080).with_panel().img;
@@ -1499,12 +1933,23 @@ fn test_prototype_recognizes_learned_pattern() {
             img2.set(x + 1700, y, decoy.at(x, y));
         }
     }
-    let obs2 = s.new_observation(Some(Arc::new(img2)), "", Point::new(960, 540), true, Duration::ZERO);
-    let insts2 = s.new_evaluator(&obs2).evaluate(&ctx, C_APPLICATIONS_BUTTON, 8);
+    let obs2 = s.new_observation(
+        Some(Arc::new(img2)),
+        "",
+        Point::new(960, 540),
+        true,
+        Duration::ZERO,
+    );
+    let insts2 = s
+        .new_evaluator(&obs2)
+        .evaluate(&ctx, C_APPLICATIONS_BUTTON, 8);
     let Some(best) = best_instance(&insts2) else {
         panic!("prototype should recognize the moved pattern: no candidates")
     };
-    assert!(best.identified, "prototype should recognize the moved pattern: {best:?}");
+    assert!(
+        best.identified,
+        "prototype should recognize the moved pattern: {best:?}"
+    );
     let anchor = best.anchor.clone().expect("anchor");
     assert!(
         anchor.prober_id == "pixel.prototype" && best.rect.x0 >= 1600,
@@ -1514,7 +1959,11 @@ fn test_prototype_recognizes_learned_pattern() {
     assert!(ncc >= 0.9, "ncc = {ncc}");
     // Prototypes survive a reload of the environment.
     s.flush().expect("flush");
-    let loaded = s.store().expect("store").load_prototypes("1920x1080").expect("load prototypes");
+    let loaded = s
+        .store()
+        .expect("store")
+        .load_prototypes("1920x1080")
+        .expect("load prototypes");
     assert_eq!(loaded.len(), 1, "loaded prototypes = {loaded:?}");
 }
 
@@ -1522,7 +1971,11 @@ fn test_prototype_recognizes_learned_pattern() {
 fn test_persistence_without_entropy_spike() {
     init_test_scale();
     let s = new_test_space();
-    let img = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_systray().img;
+    let img = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .with_systray()
+        .img;
     let mut rn = Runner::new(RunnerDeps {
         space: Some(s.clone()),
         task_id: "t".to_string(),
@@ -1534,7 +1987,10 @@ fn test_persistence_without_entropy_spike() {
     let ctx = Ctx::background();
     let _ = rn.observe(&ctx, true);
     let first = rn.episode().on_screen.clone();
-    assert!(!first.is_empty(), "nothing recognized on the first observation");
+    assert!(
+        !first.is_empty(),
+        "nothing recognized on the first observation"
+    );
     let frame1 = rn.s.latest_frame().expect("first frame");
     let _ = rn.observe(&ctx, true);
     let second = rn.episode().on_screen.clone();
@@ -1567,8 +2023,18 @@ fn test_persistence_without_entropy_spike() {
 fn test_static_menu_recognition() {
     let s = new_test_space();
     let ctx = Ctx::background();
-    let img = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_open_menu().img;
-    let obs = s.new_observation(Some(Arc::new(img)), "", Point::new(960, 540), true, Duration::ZERO);
+    let img = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .with_open_menu()
+        .img;
+    let obs = s.new_observation(
+        Some(Arc::new(img)),
+        "",
+        Point::new(960, 540),
+        true,
+        Duration::ZERO,
+    );
     let insts = s.new_evaluator(&obs).evaluate(&ctx, C_MENU, 8);
     let Some(best) = best_instance(&insts) else {
         panic!("an open menu must be recognized from pixels alone (no frame difference)")
@@ -1598,8 +2064,15 @@ fn test_static_menu_recognition() {
 fn test_runner_closes_menu() {
     init_test_scale();
     let s = new_test_space();
-    let open = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_open_menu().img;
-    let closed = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
+    let open = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .with_open_menu()
+        .img;
+    let closed = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .img;
     let act = FakeActuator::new();
     let rep = FakeReporter::new();
     let src = FrameSource::new(vec![Arc::new(open), Arc::new(closed)]);
@@ -1621,14 +2094,28 @@ fn test_runner_closes_menu() {
         ..Default::default()
     });
     r.run(&Ctx::background()).expect("run");
-    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.message());
+    assert_eq!(
+        rep.status(),
+        STATUS_COMPLETED,
+        "status = {} ({})",
+        rep.status(),
+        rep.message()
+    );
     // The way came from the graph: closing a menu is done with the Escape key.
     let keys = act.keys();
     let clicks = act.clicks();
-    assert!(keys.len() == 1 && keys[0] == "esc" && clicks.is_empty(), "keys = {keys:?} clicks = {clicks:?}");
+    assert!(
+        keys.len() == 1 && keys[0] == "esc" && clicks.is_empty(),
+        "keys = {keys:?} clicks = {clicks:?}"
+    );
     let ep = r.episode();
-    let Some(t) = ep.target.as_ref() else { panic!("target missing") };
-    assert!(t.concept_id == C_MENU && t.action_id == "act.close", "target = {t:?}");
+    let Some(t) = ep.target.as_ref() else {
+        panic!("target missing")
+    };
+    assert!(
+        t.concept_id == C_MENU && t.action_id == "act.close",
+        "target = {t:?}"
+    );
     assert!(
         ep.expectations.len() == 1 && ep.expectations[0].gone && ep.expectations[0].status == "met",
         "expectations = {:?}",
@@ -1682,7 +2169,11 @@ impl DesktopEnvGuard {
     /// `XDG_SESSION_DESKTOP`.
     pub fn empty() -> DesktopEnvGuard {
         let mut saved = Vec::new();
-        for n in ["XDG_CURRENT_DESKTOP", "DESKTOP_SESSION", "XDG_SESSION_DESKTOP"] {
+        for n in [
+            "XDG_CURRENT_DESKTOP",
+            "DESKTOP_SESSION",
+            "XDG_SESSION_DESKTOP",
+        ] {
             saved.push((n, std::env::var_os(n)));
             // SAFETY: only the ported tests run in this process, and the
             // environment is restored when the guard is dropped.
@@ -1718,17 +2209,34 @@ fn test_runner_closes_window_through_its_button() {
     let win = Rect::new(400, 200, 1200, 800);
     let before = new_synth_screen(1920, 1080).with_window(win).img;
     let after = new_synth_screen(1920, 1080).img;
-    let obs = s.new_observation(Some(Arc::new(before.clone())), "", Point::new(960, 540), true, Duration::ZERO);
+    let obs = s.new_observation(
+        Some(Arc::new(before.clone())),
+        "",
+        Point::new(960, 540),
+        true,
+        Duration::ZERO,
+    );
     let window = s.new_evaluator(&obs).evaluate(&ctx, C_WINDOW, 8);
-    let Some(w) = best_instance(&window) else { panic!("window not recognized: none") };
-    assert!(w.identified && w.rect.iou(&win) >= 0.8, "window not recognized: {w:?}");
-    let headers = s.new_evaluator(&obs).evaluate(&ctx, "desktop.window-header", 8);
+    let Some(w) = best_instance(&window) else {
+        panic!("window not recognized: none")
+    };
+    assert!(
+        w.identified && w.rect.iou(&win) >= 0.8,
+        "window not recognized: {w:?}"
+    );
+    let headers = s
+        .new_evaluator(&obs)
+        .evaluate(&ctx, "desktop.window-header", 8);
     assert!(
         !headers.is_empty() && headers[0].identified && headers[0].rect.y1 == win.y0 + 28,
         "header = {headers:?}"
     );
-    let closes = s.new_evaluator(&obs).evaluate(&ctx, "desktop.window-button.close", 8);
-    let Some(close) = best_instance(&closes) else { panic!("close button not recognized: none") };
+    let closes = s
+        .new_evaluator(&obs)
+        .evaluate(&ctx, "desktop.window-button.close", 8);
+    let Some(close) = best_instance(&closes) else {
+        panic!("close button not recognized: none")
+    };
     assert!(
         close.identified && close.rect.x1 >= win.x1 - 40 && close.rect.y0 == win.y0,
         "close button not recognized: {close:?}"
@@ -1755,11 +2263,21 @@ fn test_runner_closes_window_through_its_button() {
         ..Default::default()
     });
     r.run(&ctx).expect("run");
-    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.message());
+    assert_eq!(
+        rep.status(),
+        STATUS_COMPLETED,
+        "status = {} ({})",
+        rep.status(),
+        rep.message()
+    );
     let clicks = act.clicks();
     let keys = act.keys();
     let click_ok = clicks.len() == 1 && close.rect.contains_point(clicks[0].0, clicks[0].1);
-    assert!(click_ok && keys.is_empty(), "clicks = {clicks:?} keys = {keys:?} (close button at {:?})", close.rect);
+    assert!(
+        click_ok && keys.is_empty(),
+        "clicks = {clicks:?} keys = {keys:?} (close button at {:?})",
+        close.rect
+    );
     // The summary goes into the task's detail; the card keeps the prompt.
     let detail = rep.detail();
     assert!(
@@ -1797,15 +2315,26 @@ fn test_runner_right_click_opens_context_menu() {
         ..Default::default()
     });
     r.run(&Ctx::background()).expect("run");
-    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.message());
+    assert_eq!(
+        rep.status(),
+        STATUS_COMPLETED,
+        "status = {} ({})",
+        rep.status(),
+        rep.message()
+    );
     let rc = act.right_clicks();
     assert!(
         rc.len() == 1 && icon.contains_point(rc[0].0, rc[0].1),
         "right clicks = {rc:?}"
     );
     let ep = r.episode();
-    let Some(t) = ep.target.as_ref() else { panic!("target missing") };
-    assert!(t.concept_id == C_ICON && t.action_id == "act.right-click", "target = {t:?}");
+    let Some(t) = ep.target.as_ref() else {
+        panic!("target missing")
+    };
+    assert!(
+        t.concept_id == C_ICON && t.action_id == "act.right-click",
+        "target = {t:?}"
+    );
     assert!(
         ep.expectations.len() == 1
             && ep.expectations[0].concept_id == "desktop.context-menu"
@@ -1821,8 +2350,15 @@ fn test_persistence_across_restart() {
     let dir = TempDir::new("restart");
     let db = dir.join("concept-space.db");
     let s1 = open(&db, "1920x1080").expect("open space");
-    let before = new_synth_screen(1920, 1080).with_panel().with_applications_button().img;
-    let after = new_synth_screen(1920, 1080).with_panel().with_applications_button().with_menu().img;
+    let before = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .img;
+    let after = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .with_menu()
+        .img;
     let src = FrameSource::new(vec![Arc::new(before), Arc::new(after)]);
     let act = FakeActuator::new();
     act.set_advance({
@@ -1844,7 +2380,13 @@ fn test_persistence_across_restart() {
         ..Default::default()
     });
     r.run(&Ctx::background()).expect("run");
-    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.message());
+    assert_eq!(
+        rep.status(),
+        STATUS_COMPLETED,
+        "status = {} ({})",
+        rep.status(),
+        rep.message()
+    );
     s1.close().expect("close s1");
     // A new process (after "docker compose down" and "up") opens the same file.
     let s2 = open(&db, "1920x1080").expect("open space again");
@@ -1853,8 +2395,16 @@ fn test_persistence_across_restart() {
     let p = s2.edge_prob(&must_edge(&s2, "act.open", REL_MEANS, C_ABSTRACT_ACT_CLICK));
     assert!(p > 0.85, "learned probability of the way lost: {p}");
     let eps = s2.episodes();
-    assert!(eps.len() == 1 && eps[0].status == STATUS_COMPLETED, "episodes lost: {eps:?}");
-    let panel_top = s2.lock_state().env_stats.get("panel.top").copied().unwrap_or(0.0);
+    assert!(
+        eps.len() == 1 && eps[0].status == STATUS_COMPLETED,
+        "episodes lost: {eps:?}"
+    );
+    let panel_top = s2
+        .lock_state()
+        .env_stats
+        .get("panel.top")
+        .copied()
+        .unwrap_or(0.0);
     assert!(panel_top >= 0.9, "environment statistics lost: {panel_top}");
     let _ = s2.close();
 }
@@ -1868,7 +2418,11 @@ fn test_lemmatization_and_association() {
         // folder is shown by the file manager
         ("open my home folder", "desktop.file-manager", "act.open"),
         // opening → open
-        ("opening the file manager", "desktop.file-manager", "act.open"),
+        (
+            "opening the file manager",
+            "desktop.file-manager",
+            "act.open",
+        ),
         // a web page is shown by the browser
         ("show me a website", "desktop.web-browser", "act.open"),
         // minimizing → minimize, windows → window
@@ -1876,7 +2430,11 @@ fn test_lemmatization_and_association() {
         // menus → menu
         ("close all the menus", C_MENU, "act.close"),
         // directory is a folder
-        ("double-clicking the directory", "desktop.file-manager", "act.double-click"),
+        (
+            "double-clicking the directory",
+            "desktop.file-manager",
+            "act.double-click",
+        ),
         ("scrolling", "display", "act.scroll"),
     ];
     let mut errors: Vec<String> = Vec::new();
@@ -1939,17 +2497,30 @@ fn test_unknown_representative_is_not_guessed() {
         ..Default::default()
     });
     r.run(&Ctx::background()).expect("run");
-    assert_eq!(rep.status(), STATUS_BROKEN, "status = {} ({})", rep.status(), rep.detail());
+    assert_eq!(
+        rep.status(),
+        STATUS_BROKEN,
+        "status = {} ({})",
+        rep.status(),
+        rep.detail()
+    );
     // No icon may be clicked when none is known to be the file manager: a
     // guess would open the wrong thing. Reaching for it in generic ways (the
     // desktop's run key, a command) is allowed; none works on this screen.
     let acted = act.clicks().len() + act.double_clicks().len() + act.right_clicks().len();
-    assert_eq!(acted, 0, "clicked an icon without knowing it to be the file manager");
+    assert_eq!(
+        acted, 0,
+        "clicked an icon without knowing it to be the file manager"
+    );
     assert!(
         !act.keys().is_empty() || !act.commands().is_empty(),
         "the generic ways to reach a program were not tried"
     );
-    assert!(rep.detail().contains("file manager"), "reason must say what could not be reached: {:?}", rep.detail());
+    assert!(
+        rep.detail().contains("file manager"),
+        "reason must say what could not be reached: {:?}",
+        rep.detail()
+    );
 }
 
 #[test]
@@ -1961,7 +2532,9 @@ fn test_taught_representative_opens_program() {
     // with no file manager command to start.
     for bin in ["thunar", "nautilus", "dolphin", "caja", "pcmanfm", "nemo"] {
         if look_path(bin) {
-            eprintln!("skipping: {bin} is installed on this machine: the command way leads over the taught icon");
+            eprintln!(
+                "skipping: {bin} is installed on this machine: the command way leads over the taught icon"
+            );
             return;
         }
     }
@@ -1971,8 +2544,12 @@ fn test_taught_representative_opens_program() {
         .with_desktop_icon(Rect::new(300, 100, 348, 148))
         .img;
     // Teaching: "this icon is the file manager" (a labeled example).
-    s.teach("desktop.file-manager", Some(Arc::new(before.clone())), Rect::new(96, 96, 144, 160))
-        .expect("teach");
+    s.teach(
+        "desktop.file-manager",
+        Some(Arc::new(before.clone())),
+        Rect::new(96, 96, 144, 160),
+    )
+    .expect("teach");
     let after = new_synth_screen(1920, 1080)
         .with_desktop_icon(Rect::new(100, 100, 148, 148))
         .with_desktop_icon(Rect::new(300, 100, 348, 148))
@@ -1999,7 +2576,13 @@ fn test_taught_representative_opens_program() {
         ..Default::default()
     });
     r.run(&Ctx::background()).expect("run");
-    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.detail());
+    assert_eq!(
+        rep.status(),
+        STATUS_COMPLETED,
+        "status = {} ({})",
+        rep.status(),
+        rep.detail()
+    );
     // Icons are opened with a double click, on the taught icon only.
     let taught = Rect::new(96, 96, 144, 160);
     let dc = act.double_clicks();
@@ -2009,7 +2592,9 @@ fn test_taught_representative_opens_program() {
         act.clicks()
     );
     let ep = r.episode();
-    let Some(t) = ep.target.as_ref() else { panic!("target missing") };
+    let Some(t) = ep.target.as_ref() else {
+        panic!("target missing")
+    };
     assert!(
         t.concept_id == "desktop.file-manager"
             && !ep.expectations.is_empty()
@@ -2029,13 +2614,19 @@ fn test_import_samples_teaches() {
     init_test_scale();
     let s = new_test_space();
     let dir = TempDir::new("samples");
-    let img = new_synth_screen(1920, 1080).with_desktop_icon(Rect::new(100, 100, 148, 148)).img;
+    let img = new_synth_screen(1920, 1080)
+        .with_desktop_icon(Rect::new(100, 100, 148, 148))
+        .img;
     save_sample_png(&dir.join("a.png"), &img).expect("save sample png");
     let labels = r#"{"samples":[{"image":"a.png","labels":{"desktop.file-manager":[{"x0":96,"y0":96,"x1":144,"y1":160}],"no-such-concept":[{"x0":0,"y0":0,"x1":10,"y1":10}]}}]}"#;
     std::fs::write(dir.join("labels.json"), labels).expect("write labels");
     let n = s.import_samples(&dir.str()).expect("import samples");
     assert_eq!(n, 1, "imported {n}, want 1");
-    assert_eq!(s.count_prototypes("desktop.file-manager"), 1, "pattern not learned");
+    assert_eq!(
+        s.count_prototypes("desktop.file-manager"),
+        1,
+        "pattern not learned"
+    );
     // Importing again does not duplicate a near-identical pattern.
     let n = s.import_samples(&dir.str()).expect("import samples again");
     assert_eq!(n, 0, "second import learned {n} duplicates");
@@ -2056,14 +2647,21 @@ fn test_dock_is_a_panel_with_launchers() {
             dock = Some(e);
         }
     }
-    let Some(dock) = dock else { panic!("dock not found as a panel") };
+    let Some(dock) = dock else {
+        panic!("dock not found as a panel")
+    };
     assert!(
         dock.rect.x0 <= 812 && dock.rect.x1 >= 1108 && dock.rect.y0 <= 1034,
         "dock not found as a panel: {:?}",
         dock.rect
     );
     let items = probe(&PanelItemsProber, &obs, scope_anchor(dock.rect, &dock));
-    assert_eq!(items.len(), 6, "dock launchers = {}: {items:?}", items.len());
+    assert_eq!(
+        items.len(),
+        6,
+        "dock launchers = {}: {items:?}",
+        items.len()
+    );
 }
 
 #[test]
@@ -2072,16 +2670,30 @@ fn test_close_program_through_its_window_not_its_icon() {
     let s = new_test_space();
     let icon = Rect::new(100, 100, 148, 148);
     let win = Rect::new(400, 200, 1200, 800);
-    let with_window = new_synth_screen(1920, 1080).with_desktop_icon(icon).with_window(win).img;
+    let with_window = new_synth_screen(1920, 1080)
+        .with_desktop_icon(icon)
+        .with_window(win)
+        .img;
     let without_window = new_synth_screen(1920, 1080).with_desktop_icon(icon).img;
     // Taught: this icon is the file manager, and this window is the file manager's.
-    let _ = s.teach("desktop.file-manager", Some(Arc::new(without_window.clone())), Rect::new(96, 96, 144, 160));
-    let _ = s.teach("desktop.file-manager", Some(Arc::new(with_window.clone())), win);
+    let _ = s.teach(
+        "desktop.file-manager",
+        Some(Arc::new(without_window.clone())),
+        Rect::new(96, 96, 144, 160),
+    );
+    let _ = s.teach(
+        "desktop.file-manager",
+        Some(Arc::new(with_window.clone())),
+        win,
+    );
 
     // The program is running: it is closed through its window's close button.
     let act = FakeActuator::new();
     let rep = FakeReporter::new();
-    let src = FrameSource::new(vec![Arc::new(with_window), Arc::new(without_window.clone())]);
+    let src = FrameSource::new(vec![
+        Arc::new(with_window),
+        Arc::new(without_window.clone()),
+    ]);
     act.set_advance({
         let src = src.clone();
         move || src.advance()
@@ -2100,7 +2712,13 @@ fn test_close_program_through_its_window_not_its_icon() {
         ..Default::default()
     });
     r.run(&Ctx::background()).expect("run");
-    assert_eq!(rep.status(), STATUS_COMPLETED, "status = {} ({})", rep.status(), rep.detail());
+    assert_eq!(
+        rep.status(),
+        STATUS_COMPLETED,
+        "status = {} ({})",
+        rep.status(),
+        rep.detail()
+    );
     let clicks = act.clicks();
     let keys = act.keys();
     assert!(
@@ -2137,7 +2755,13 @@ fn test_close_program_through_its_window_not_its_icon() {
         ..Default::default()
     });
     r2.run(&Ctx::background()).expect("run");
-    assert_eq!(rep2.status(), STATUS_COMPLETED, "status = {} ({})", rep2.status(), rep2.detail());
+    assert_eq!(
+        rep2.status(),
+        STATUS_COMPLETED,
+        "status = {} ({})",
+        rep2.status(),
+        rep2.detail()
+    );
     let acted = act2.clicks().len()
         + act2.keys().len()
         + act2.double_clicks().len()
@@ -2158,10 +2782,34 @@ fn test_property_requests() {
     let _env = DesktopEnvGuard::empty();
     let g = seed_graph();
     let cases: &[(&str, &str, &str, &str, &str)] = &[
-        ("change background to orange", "background", "act.set", "color", "color.orange"),
-        ("set the wallpaper to blue", "desktop.wallpaper", "act.set", "color", "color.blue"),
-        ("make the background black", "background", "act.set", "color", "color.black"),
-        ("change the desktop background to red", "desktop.wallpaper", "act.set", "color", "color.red"),
+        (
+            "change background to orange",
+            "background",
+            "act.set",
+            "color",
+            "color.orange",
+        ),
+        (
+            "set the wallpaper to blue",
+            "desktop.wallpaper",
+            "act.set",
+            "color",
+            "color.blue",
+        ),
+        (
+            "make the background black",
+            "background",
+            "act.set",
+            "color",
+            "color.black",
+        ),
+        (
+            "change the desktop background to red",
+            "desktop.wallpaper",
+            "act.set",
+            "color",
+            "color.red",
+        ),
     ];
     let mut errors: Vec<String> = Vec::new();
     for (text, concept, action, property, value) in cases {
@@ -2234,9 +2882,25 @@ fn test_sentinel_entropy_report_and_tuning() {
     use std::sync::mpsc;
     let s = new_test_space();
     let frames = vec![
-        Arc::new(new_synth_screen(1920, 1080).with_panel().with_applications_button().img),
-        Arc::new(new_synth_screen(1920, 1080).with_panel().with_applications_button().img),
-        Arc::new(new_synth_screen(1920, 1080).with_panel().with_applications_button().with_menu().img),
+        Arc::new(
+            new_synth_screen(1920, 1080)
+                .with_panel()
+                .with_applications_button()
+                .img,
+        ),
+        Arc::new(
+            new_synth_screen(1920, 1080)
+                .with_panel()
+                .with_applications_button()
+                .img,
+        ),
+        Arc::new(
+            new_synth_screen(1920, 1080)
+                .with_panel()
+                .with_applications_button()
+                .with_menu()
+                .img,
+        ),
     ];
     let idx = Arc::new(AtomicUsize::new(0));
     let capture: CaptureFn = {
@@ -2295,10 +2959,18 @@ fn test_sentinel_entropy_report_and_tuning() {
             Err(_) => continue,
         }
     }
-    let (spiked, stable) = (spiked.expect("spiked report"), stable.expect("stable report"));
+    let (spiked, stable) = (
+        spiked.expect("spiked report"),
+        stable.expect("stable report"),
+    );
     unsub();
     s.stop_sentinel();
-    assert_eq!(spiked.cells.len(), 96, "cells = {}, want 96", spiked.cells.len());
+    assert_eq!(
+        spiked.cells.len(),
+        96,
+        "cells = {}, want 96",
+        spiked.cells.len()
+    );
     // The menu appeared at the top-left: the spike must be localized there.
     let hot = spiked
         .cells
@@ -2324,7 +2996,11 @@ fn test_sentinel_entropy_report_and_tuning() {
     );
     // Focus watcher on a region.
     let sent = s.sentinel().expect("sentinel");
-    sent.add_focus("menu-area", Rect::new(0, 27, 520, 540), Duration::from_millis(1));
+    sent.add_focus(
+        "menu-area",
+        Rect::new(0, 27, 520, 540),
+        Duration::from_millis(1),
+    );
     let foci = sent.foci();
     assert_eq!(foci.len(), 1, "foci = {foci:?}");
 }
@@ -2364,7 +3040,9 @@ pub struct FakeDesktop {
 impl FakeDesktop {
     /// A desktop holding `wins`.
     pub fn new(wins: Vec<CloseWin>) -> Arc<FakeDesktop> {
-        Arc::new(FakeDesktop { wins: Mutex::new(wins) })
+        Arc::new(FakeDesktop {
+            wins: Mutex::new(wins),
+        })
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<CloseWin>> {
         self.wins.lock().unwrap_or_else(|e| e.into_inner())
@@ -2388,8 +3066,16 @@ impl FakeDesktop {
         let wins = self.lock();
         let mut list: Vec<Value> = Vec::new();
         for w in wins.iter() {
-            let state: Vec<&str> = if w.minimized { vec!["_NET_WM_STATE_HIDDEN"] } else { Vec::new() };
-            let wtype = if w.wtype.is_empty() { "NORMAL" } else { w.wtype.as_str() };
+            let state: Vec<&str> = if w.minimized {
+                vec!["_NET_WM_STATE_HIDDEN"]
+            } else {
+                Vec::new()
+            };
+            let wtype = if w.wtype.is_empty() {
+                "NORMAL"
+            } else {
+                w.wtype.as_str()
+            };
             list.push(json!({
                 "id": w.id,
                 "title": w.title,
@@ -2447,12 +3133,12 @@ impl FakeDesktop {
     }
 }
 
-fn re_wmctrl_close() -> &'static regex::Regex {
+pub fn re_wmctrl_close() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| regex::Regex::new(r"wmctrl -i -c 0x([0-9a-fA-F]+)").expect("static regex"))
 }
 
-fn re_xdotool_close() -> &'static regex::Regex {
+pub fn re_xdotool_close() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| regex::Regex::new(r"xdotool windowclose ([0-9]+)").expect("static regex"))
 }
@@ -2466,7 +3152,10 @@ pub struct DesktopActuator {
 impl DesktopActuator {
     /// A new actuator acting on `d`.
     pub fn new(d: Arc<FakeDesktop>) -> Arc<DesktopActuator> {
-        Arc::new(DesktopActuator { inner: FakeActuator::new(), d })
+        Arc::new(DesktopActuator {
+            inner: FakeActuator::new(),
+            d,
+        })
     }
     /// The left clicks recorded.
     pub fn clicks(&self) -> Vec<(i32, i32)> {
@@ -2530,7 +3219,10 @@ impl Actuator for DesktopActuator {
 }
 
 /// Runs a closing request against the fake desktop (Go's `runCloseRequest`).
-pub fn run_close_request(d: &Arc<FakeDesktop>, request: &str) -> (Arc<FakeReporter>, Arc<DesktopActuator>) {
+pub fn run_close_request(
+    d: &Arc<FakeDesktop>,
+    request: &str,
+) -> (Arc<FakeReporter>, Arc<DesktopActuator>) {
     init_test_scale();
     let s = new_test_space();
     let act = DesktopActuator::new(d.clone());
@@ -2651,7 +3343,12 @@ impl WdDesktop {
     /// A 1920×1080 desktop with a 27px top panel.
     pub fn new() -> Arc<WdDesktop> {
         Arc::new(WdDesktop {
-            st: Mutex::new(WdState { wins: Vec::new(), docks: Vec::new(), dialog_clicks: Vec::new(), cur_desktop: 0 }),
+            st: Mutex::new(WdState {
+                wins: Vec::new(),
+                docks: Vec::new(),
+                dialog_clicks: Vec::new(),
+                cur_desktop: 0,
+            }),
             w: 1920,
             h: 1080,
             top_panel_h: 27,
@@ -2693,8 +3390,20 @@ impl WdDesktop {
     pub fn dialog_clicks(&self) -> Vec<String> {
         self.lock().dialog_clicks.clone()
     }
+    /// The virtual desktop shown now (0-based).
+    pub fn cur_desktop(&self) -> i32 {
+        self.lock().cur_desktop
+    }
+    /// Switches the shown virtual desktop (0-based).
+    pub fn set_cur_desktop(&self, d: i32) {
+        self.lock().cur_desktop = d;
+    }
     fn desktop_count(&self) -> i32 {
-        if self.ndesktops > 0 { self.ndesktops } else { 4 }
+        if self.ndesktops > 0 {
+            self.ndesktops
+        } else {
+            4
+        }
     }
     fn remove_locked(st: &mut WdState, id: u32) {
         if let Some(i) = st.wins.iter().position(|w| w.id == id) {
@@ -2741,7 +3450,11 @@ impl WdDesktop {
             if w.minimized {
                 state.push("_NET_WM_STATE_HIDDEN");
             }
-            let kind = if w.kind.is_empty() { "normal" } else { w.kind.as_str() };
+            let kind = if w.kind.is_empty() {
+                "normal"
+            } else {
+                w.kind.as_str()
+            };
             list.push(json!({
                 "id": w.id,
                 "title": w.title,
@@ -2774,7 +3487,8 @@ impl WdDesktop {
                 "stackRank": 50 + i as i32,
             }));
         }
-        json!({"windows": list, "desktop": st.cur_desktop, "desktops": self.desktop_count()}).to_string()
+        json!({"windows": list, "desktop": st.cur_desktop, "desktops": self.desktop_count()})
+            .to_string()
     }
 }
 
@@ -2803,7 +3517,10 @@ pub fn draw_wd_window(img: &mut Frame, w: &WdWin, sw: i32, sh: i32) {
     }
     // three buttons: minimize, maximize, close (rightmost), as the synth
     // screen draws them
-    for (i, bx) in [w.rect.x1 - 96, w.rect.x1 - 64, w.rect.x1 - 32].into_iter().enumerate() {
+    for (i, bx) in [w.rect.x1 - 96, w.rect.x1 - 64, w.rect.x1 - 32]
+        .into_iter()
+        .enumerate()
+    {
         let br = Rect::new(bx, w.rect.y0 + 2, bx + 28, w.rect.y0 + 26).clamp(sw, sh);
         if br.is_empty() {
             continue;
@@ -2822,8 +3539,16 @@ pub fn draw_wd_window(img: &mut Frame, w: &WdWin, sw: i32, sh: i32) {
             }
             _ => {
                 for k in 0..10 {
-                    fill(img, Rect::new(gx + k, gy + k, gx + k + 1, gy + k + 1), TEXT_DARK);
-                    fill(img, Rect::new(gx + 9 - k, gy + k, gx + 10 - k, gy + k + 1), TEXT_DARK);
+                    fill(
+                        img,
+                        Rect::new(gx + k, gy + k, gx + k + 1, gy + k + 1),
+                        TEXT_DARK,
+                    );
+                    fill(
+                        img,
+                        Rect::new(gx + 9 - k, gy + k, gx + 10 - k, gy + k + 1),
+                        TEXT_DARK,
+                    );
                 }
             }
         }
@@ -2871,7 +3596,12 @@ pub fn draw_wd_text(img: &mut Frame, px: i32, text: &str, x: i32, y: i32) -> Rec
         pen += scaled.h_advance(font.glyph_id(c));
         prev = Some(c);
     }
-    Rect::new(x - 2, y, x + pen.ceil() as i32 + 2, y + scaled.height().ceil() as i32 + 6)
+    Rect::new(
+        x - 2,
+        y,
+        x + pen.ceil() as i32 + 2,
+        y + scaled.height().ceil() as i32 + 6,
+    )
 }
 
 fn re_wd(cell: &'static OnceLock<regex::Regex>, pat: &str) -> &'static regex::Regex {
@@ -2900,11 +3630,17 @@ fn re_wd_unmax() -> &'static regex::Regex {
 }
 fn re_wd_max() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    re_wd(&RE, r"wmctrl -i -r 0x([0-9a-fA-F]+) -b add,maximized_vert,maximized_horz")
+    re_wd(
+        &RE,
+        r"wmctrl -i -r 0x([0-9a-fA-F]+) -b add,maximized_vert,maximized_horz",
+    )
 }
 fn re_wd_edge() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    re_wd(&RE, r"wmctrl -i -r 0x([0-9a-fA-F]+) -e 0,(-?[0-9]+),(-?[0-9]+),(-?[0-9]+),(-?[0-9]+)")
+    re_wd(
+        &RE,
+        r"wmctrl -i -r 0x([0-9a-fA-F]+) -e 0,(-?[0-9]+),(-?[0-9]+),(-?[0-9]+),(-?[0-9]+)",
+    )
 }
 fn re_wd_act() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
@@ -2956,8 +3692,12 @@ fn wd_on_command(st: &mut WdState, d_w: i32, d_h: i32, cmd: &str) {
         st.cur_desktop = m[1].parse().unwrap_or(0);
     }
     for m in re_wd_unmax().captures_iter(cmd) {
-        let Some(id) = parse_hex_id(&m[1]) else { continue };
-        let Some(w) = st.wins.iter_mut().find(|w| w.id == id) else { continue };
+        let Some(id) = parse_hex_id(&m[1]) else {
+            continue;
+        };
+        let Some(w) = st.wins.iter_mut().find(|w| w.id == id) else {
+            continue;
+        };
         let props = format!(",{},", &m[2]);
         let was = w.maximized || w.fullscreen;
         if props.contains(",maximized_vert,") || props.contains(",maximized_horz,") {
@@ -3052,7 +3792,9 @@ fn wd_on_command(st: &mut WdState, d_w: i32, d_h: i32, cmd: &str) {
 /// a window with work still running puts up its confirmation dialog instead
 /// of closing (Go's `(d *wdDesktop) closeRequested`).
 fn wd_close_requested(st: &mut WdState, id: u32) {
-    let Some(w) = st.wins.iter().find(|w| w.id == id).cloned() else { return };
+    let Some(w) = st.wins.iter().find(|w| w.id == id).cloned() else {
+        return;
+    };
     if w.dialog_of != 0 {
         // the dialog's own close button cancels it
         WdDesktop::remove_locked(st, id);
@@ -3075,7 +3817,12 @@ fn wd_open_save_dialog(st: &mut WdState, w: &WdWin) {
     if st.wins.iter().any(|o| o.dialog_of == w.id) {
         return;
     }
-    let dlg = Rect::new(w.rect.x0 + 150, w.rect.y0 + 120, w.rect.x0 + 640, w.rect.y0 + 330);
+    let dlg = Rect::new(
+        w.rect.x0 + 150,
+        w.rect.y0 + 120,
+        w.rect.x0 + 640,
+        w.rect.y0 + 330,
+    );
     let cancel = Rect::new(dlg.x0 + 60, dlg.y1 - 56, dlg.x0 + 160, dlg.y1 - 16);
     let discard = Rect::new(dlg.x0 + 180, dlg.y1 - 56, dlg.x0 + 340, dlg.y1 - 16);
     let save = Rect::new(dlg.x0 + 360, dlg.y1 - 56, dlg.x0 + 470, dlg.y1 - 16);
@@ -3092,7 +3839,10 @@ fn wd_open_save_dialog(st: &mut WdState, w: &WdWin) {
         stack_rank: 40,
         texts: vec![
             WdText {
-                text: format!("Save changes to document \"{}\" before closing?", w.save_dialog),
+                text: format!(
+                    "Save changes to document \"{}\" before closing?",
+                    w.save_dialog
+                ),
                 x: dlg.x0 + 24,
                 y: dlg.y0 + 44,
             },
@@ -3103,9 +3853,21 @@ fn wd_open_save_dialog(st: &mut WdState, w: &WdWin) {
             },
         ],
         buttons: vec![
-            WdButton { label: "Cancel".to_string(), rect: cancel, positive: false },
-            WdButton { label: "Discard Changes".to_string(), rect: discard, positive: true },
-            WdButton { label: "_Save".to_string(), rect: save, positive: !untitled },
+            WdButton {
+                label: "Cancel".to_string(),
+                rect: cancel,
+                positive: false,
+            },
+            WdButton {
+                label: "Discard Changes".to_string(),
+                rect: discard,
+                positive: true,
+            },
+            WdButton {
+                label: "_Save".to_string(),
+                rect: save,
+                positive: !untitled,
+            },
         ],
         ..Default::default()
     };
@@ -3123,7 +3885,12 @@ fn wd_open_close_dialog(st: &mut WdState, w: &WdWin) {
     if st.wins.iter().any(|o| o.dialog_of == w.id) {
         return;
     }
-    let dlg = Rect::new(w.rect.x0 + 150, w.rect.y0 + 120, w.rect.x0 + 590, w.rect.y0 + 320);
+    let dlg = Rect::new(
+        w.rect.x0 + 150,
+        w.rect.y0 + 120,
+        w.rect.x0 + 590,
+        w.rect.y0 + 320,
+    );
     let cancel = Rect::new(dlg.x0 + 170, dlg.y1 - 56, dlg.x0 + 270, dlg.y1 - 16);
     let close_btn = Rect::new(dlg.x0 + 290, dlg.y1 - 56, dlg.x0 + 430, dlg.y1 - 16);
     let dw = WdWin {
@@ -3136,7 +3903,11 @@ fn wd_open_close_dialog(st: &mut WdState, w: &WdWin) {
         active: true,
         stack_rank: 40,
         texts: vec![
-            WdText { text: "Close window?".to_string(), x: dlg.x0 + 24, y: dlg.y0 + 44 },
+            WdText {
+                text: "Close window?".to_string(),
+                x: dlg.x0 + 24,
+                y: dlg.y0 + 44,
+            },
             WdText {
                 text: "There is still a process running.".to_string(),
                 x: dlg.x0 + 24,
@@ -3144,8 +3915,16 @@ fn wd_open_close_dialog(st: &mut WdState, w: &WdWin) {
             },
         ],
         buttons: vec![
-            WdButton { label: "Cancel".to_string(), rect: cancel, positive: false },
-            WdButton { label: "Close Window".to_string(), rect: close_btn, positive: true },
+            WdButton {
+                label: "Cancel".to_string(),
+                rect: cancel,
+                positive: false,
+            },
+            WdButton {
+                label: "Close Window".to_string(),
+                rect: close_btn,
+                positive: true,
+            },
         ],
         ..Default::default()
     };
@@ -3169,7 +3948,13 @@ fn wd_click(d: &WdDesktop, x: i32, y: i32) {
         }
         for b in w.buttons.iter() {
             if b.rect.contains_point(x, y) {
-                clicked = Some((w.id, b.label.clone(), b.positive, w.dialog_of, w.crash_dialog));
+                clicked = Some((
+                    w.id,
+                    b.label.clone(),
+                    b.positive,
+                    w.dialog_of,
+                    w.crash_dialog,
+                ));
                 break;
             }
         }
@@ -3200,7 +3985,11 @@ fn wd_click(d: &WdDesktop, x: i32, y: i32) {
         let id = st
             .wins
             .iter()
-            .find(|w| !w.minimized && (w.dialog_of != 0 || w.crash_dialog) && close_button_rect(w.rect).pad(2).contains_point(x, y))
+            .find(|w| {
+                !w.minimized
+                    && (w.dialog_of != 0 || w.crash_dialog)
+                    && close_button_rect(w.rect).pad(2).contains_point(x, y)
+            })
             .map(|w| w.id)
             .unwrap_or(0);
         st.dialog_clicks.push("(dialog close)".to_string());
@@ -3214,14 +4003,23 @@ fn wd_click(d: &WdDesktop, x: i32, y: i32) {
     let close_id = st
         .wins
         .iter()
-        .find(|w| !w.minimized && !w.no_buttons && w.dialog_of == 0 && close_button_rect(w.rect).pad(2).contains_point(x, y))
+        .find(|w| {
+            !w.minimized
+                && !w.no_buttons
+                && w.dialog_of == 0
+                && close_button_rect(w.rect).pad(2).contains_point(x, y)
+        })
         .map(|w| w.id);
     if let Some(id) = close_id {
         wd_close_requested(&mut st, id);
         return;
     }
     // a click inside a window focuses it
-    let focus_id = st.wins.iter().find(|w| !w.minimized && w.rect.contains_point(x, y)).map(|w| w.id);
+    let focus_id = st
+        .wins
+        .iter()
+        .find(|w| !w.minimized && w.rect.contains_point(x, y))
+        .map(|w| w.id);
     if let Some(id) = focus_id {
         for o in st.wins.iter_mut() {
             o.active = o.id == id;
@@ -3268,7 +4066,10 @@ pub struct WdActuator {
 impl WdActuator {
     /// A new actuator acting on `d`.
     pub fn new(d: Arc<WdDesktop>) -> Arc<WdActuator> {
-        Arc::new(WdActuator { inner: FakeActuator::new(), d })
+        Arc::new(WdActuator {
+            inner: FakeActuator::new(),
+            d,
+        })
     }
     /// The left clicks recorded.
     pub fn clicks(&self) -> Vec<(i32, i32)> {
@@ -3360,6 +4161,43 @@ pub fn run_wd(d: &Arc<WdDesktop>, request: &str) -> (Arc<FakeReporter>, Arc<WdAc
     let mut r = Runner::new(RunnerDeps {
         space: Some(s),
         task_id: "wd".to_string(),
+        request: request.to_string(),
+        reporter: Some(rep.clone()),
+        actuator: Some(act.clone()),
+        no_sentinel: true,
+        capture: Some(cap),
+        windows: Some(wins),
+        poll_base: Duration::from_millis(1),
+        poll_max: Duration::from_millis(2),
+        retry_delay: Duration::from_millis(1),
+        max_time: Duration::from_secs(120),
+        ..Default::default()
+    });
+    let _ = r.run(&Ctx::background());
+    (rep, act, r)
+}
+
+/// Runs a request against the fake desktop on the given space (Go's
+/// `r3amRunner`).
+pub fn r3am_runner(
+    s: &Arc<Space>,
+    d: &Arc<WdDesktop>,
+    request: &str,
+) -> (Arc<FakeReporter>, Arc<WdActuator>, Runner) {
+    init_test_scale();
+    let act = WdActuator::new(d.clone());
+    let rep = FakeReporter::new();
+    let cap: CaptureFn = {
+        let d = d.clone();
+        Arc::new(move |_ctx: &Ctx| Ok(d.screen()))
+    };
+    let wins: Arc<dyn Fn(&Ctx) -> anyhow::Result<String> + Send + Sync> = {
+        let d = d.clone();
+        Arc::new(move |_ctx: &Ctx| Ok(d.windows_json()))
+    };
+    let mut r = Runner::new(RunnerDeps {
+        space: Some(s.clone()),
+        task_id: "r3am".to_string(),
         request: request.to_string(),
         reporter: Some(rep.clone()),
         actuator: Some(act.clone()),
@@ -3471,7 +4309,12 @@ pub fn draw_test_line(img: &mut Frame, raw: &[u8], px: i32, text: &str, x: i32, 
         pen += scaled.h_advance(font.glyph_id(c));
         prev = Some(c);
     }
-    Rect::new(x - 2, y, x + pen.ceil() as i32 + 2, y + scaled.height().ceil() as i32 + 6)
+    Rect::new(
+        x - 2,
+        y,
+        x + pen.ceil() as i32 + 2,
+        y + scaled.height().ceil() as i32 + 6,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -3549,9 +4392,15 @@ impl TextDrawer {
                         let a = coverage.clamp(0.0, 1.0);
                         let dst = img.at(px, py);
                         let mix = |s: u8, d: u8| -> u8 {
-                            (s as f32 * a + d as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8
+                            (s as f32 * a + d as f32 * (1.0 - a))
+                                .round()
+                                .clamp(0.0, 255.0) as u8
                         };
-                        img.set(px, py, [mix(c[0], dst[0]), mix(c[1], dst[1]), mix(c[2], dst[2]), 255]);
+                        img.set(
+                            px,
+                            py,
+                            [mix(c[0], dst[0]), mix(c[1], dst[1]), mix(c[2], dst[2]), 255],
+                        );
                     });
                 }
                 pen += scaled.h_advance(id);
