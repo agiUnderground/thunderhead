@@ -793,7 +793,7 @@ impl Space {
         let g = self.graph();
         let c = g.get(concept_id).ok_or_else(|| anyhow::anyhow!("concept {:?} not found", concept_id))?;
         let seen: std::collections::HashSet<&str> = observed.iter().map(|s| s.as_str()).collect();
-        let expected_rel = |rel: &str| matches!(rel, RelHasPart | RelRequires | RelIsA);
+        let expected_rel = |rel: &str| rel == REL_HAS_PART || rel == REL_REQUIRES || rel == REL_IS_A;
         struct Expected {
             edge: Arc<Edge>,
             p: f64,

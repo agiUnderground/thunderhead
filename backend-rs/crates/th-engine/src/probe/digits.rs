@@ -15,7 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::*;
 
@@ -51,13 +51,13 @@ fn abs64(v: i32) -> i32 {
 /// Creates the instrumented pixel reader for an observation (Go's
 /// `&Pixels{obs: obs, prober: ...}`). The single place where the reader is
 /// constructed.
-pub(crate) fn pixels_reader<'a>(
-    obs: &'a Observation,
+pub(crate) fn pixels_reader(
+    obs: &std::sync::Arc<Observation>,
     prober: &str,
     digits: bool,
     digits_only: bool,
-) -> Pixels<'a> {
-    let mut px = Pixels::new(obs, prober);
+) -> Pixels {
+    let mut px = Pixels::new(obs.clone(), prober);
     px.digits = digits;
     px.digits_only = digits_only;
     px
@@ -355,7 +355,7 @@ pub struct DebugGlyph {
 }
 
 /// Reads a line's glyphs with both readers (forms and masks).
-pub fn debug_read_digits(obs: &Observation, line: Rect) -> Vec<DebugGlyph> {
+pub fn debug_read_digits(obs: &Arc<Observation>, line: Rect) -> Vec<DebugGlyph> {
     let px = pixels_reader(obs, "debug", true, false);
     let line = line.clamp(px.obs.w, px.obs.h);
     let bg = line_background(&px, line);
@@ -478,7 +478,7 @@ pub(crate) fn recut_ink(g: &Glyph, ctx: &GlyphCtx) -> (Vec<bool>, i32, i32) {
 }
 
 /// A glyph's ink as text rows (the debugging tools).
-pub fn debug_glyph_bitmap(obs: &Observation, r: Rect) -> Vec<String> {
+pub fn debug_glyph_bitmap(obs: &Arc<Observation>, r: Rect) -> Vec<String> {
     let px = pixels_reader(obs, "debug", false, false);
     let bg = line_background(&px, r.pad(6));
     let mut out = Vec::new();
@@ -506,7 +506,7 @@ pub fn debug_glyph_bitmap(obs: &Observation, r: Rect) -> Vec<String> {
 /// Reads the number written in a display rect (a calculator's display): the
 /// glyphs are segmented and read by the same ink-distribution model as every
 /// other line, restricted to the digit/operator alphabet.
-pub fn read_digits_in(obs: &Observation, r: Rect) -> String {
+pub fn read_digits_in(obs: &Arc<Observation>, r: Rect) -> String {
     if mask_bank().err.is_some() {
         return String::new();
     }

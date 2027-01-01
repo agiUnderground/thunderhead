@@ -152,7 +152,7 @@ impl ConceptMemory {
             if boost > 0.12 {
                 boost = 0.12;
             }
-            prev.importance = round(clamp01(prev.importance.max(el.importance) + boost), 3.0);
+            prev.importance = round_to(clamp01(prev.importance.max(el.importance) + boost), 3);
             if el.confidence > prev.confidence {
                 prev.confidence = el.confidence;
             }
@@ -329,10 +329,14 @@ impl ConceptMemory {
                 if hits == 0 {
                     // Without a word in common only what the user insisted on
                     // (goals, preferences, constraints, reminders) can surface.
-                    match el.kind.as_str() {
-                        ELEM_GOAL | ELEM_PREFERENCE | ELEM_CONSTRAINT | ELEM_INSTRUCTION => score *= 0.25,
-                        _ => continue,
+                    let kept = el.kind == ELEM_GOAL
+                        || el.kind == ELEM_PREFERENCE
+                        || el.kind == ELEM_CONSTRAINT
+                        || el.kind == ELEM_INSTRUCTION;
+                    if !kept {
+                        continue;
                     }
+                    score *= 0.25;
                 } else {
                     score += 2.0 * hits as f64 / q.len().max(1) as f64;
                 }
@@ -506,9 +510,8 @@ impl ConceptMemory {
             if !is_zero_time(&el.expires_at) && now > el.expires_at {
                 continue;
             }
-            match el.kind.as_str() {
-                ELEM_PREFERENCE | ELEM_CONSTRAINT | ELEM_INSTRUCTION | ELEM_GOAL => list.push((el.clone(), el.importance)),
-                _ => {}
+            if el.kind == ELEM_PREFERENCE || el.kind == ELEM_CONSTRAINT || el.kind == ELEM_INSTRUCTION || el.kind == ELEM_GOAL {
+                list.push((el.clone(), el.importance));
             }
         }
         list.sort_by(|a, b| b.1.total_cmp(&a.1));

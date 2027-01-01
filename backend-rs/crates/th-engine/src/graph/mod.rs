@@ -11,6 +11,7 @@ pub mod goals;
 pub mod undo;
 pub mod teach;
 pub mod prototype;
+pub mod seed;
 
 pub use concept::*;
 pub use concept_revisions::*;
@@ -23,3 +24,4 @@ pub use goals::*;
 pub use undo::*;
 pub use teach::*;
 pub use prototype::*;
+pub use seed::*;

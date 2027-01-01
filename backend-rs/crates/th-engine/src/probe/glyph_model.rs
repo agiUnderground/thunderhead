@@ -244,7 +244,7 @@ pub(crate) struct RefFont {
 
 /// The tight ink box found inside a coverage measurement, in the coordinates
 /// of the measured rectangle.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct TightCoverage {
     cov: Vec<f64>,
     w: i32,
@@ -730,15 +730,20 @@ pub(crate) fn mask_distance(a: &GlyphFeatures, b: &GlyphFeatures) -> f64 {
 pub(crate) fn font_candidates() -> Vec<RefFont> {
     let mut out: Vec<RefFont> = Vec::new();
     let mut seen_name: HashMap<String, bool> = HashMap::new();
-    let mut add_raw = |out: &mut Vec<RefFont>, name: String, raw: Vec<u8>| {
+    fn add_raw(
+        out: &mut Vec<RefFont>,
+        seen_name: &mut HashMap<String, bool>,
+        name: String,
+        raw: Vec<u8>,
+    ) {
         let name = name.to_lowercase();
         if name.is_empty() || seen_name.contains_key(&name) {
             return;
         }
         seen_name.insert(name.clone(), true);
         out.push(RefFont { name, raw });
-    };
-    add_raw(&mut out, "jetbrains-mono".to_string(), EMBEDDED_FONT.to_vec());
+    }
+    add_raw(&mut out, &mut seen_name, "jetbrains-mono".to_string(), EMBEDDED_FONT.to_vec());
     let mut paths: BTreeSet<String> = BTreeSet::new();
     for p in UI_FONT_PATHS {
         paths.insert(p.to_string());
@@ -812,7 +817,7 @@ pub(crate) fn font_candidates() -> Vec<RefFont> {
         let Ok(raw) = std::fs::read(&path) else {
             continue;
         };
-        add_raw(&mut out, name, raw);
+        add_raw(&mut out, &mut seen_name, name, raw);
         n += 1;
     }
     out
@@ -1870,7 +1875,7 @@ fn render_mask_glyph_masks(face: &GlyphFace, r: char) -> Vec<GlyphMask> {
     for y in 0..SIZE {
         for x in 0..SIZE {
             let c = img.at(x, y);
-            if c[0] as i32 + c[1] as i32 + c[2] as i32 < 450 {
+            if (c[0] as i32 + c[1] as i32 + c[2] as i32) < 450 {
                 bx0 = bx0.min(x);
                 by0 = by0.min(y);
                 bx1 = bx1.max(x + 1);
@@ -1887,7 +1892,7 @@ fn render_mask_glyph_masks(face: &GlyphFace, r: char) -> Vec<GlyphMask> {
     for y in 0..h {
         for x in 0..w {
             let c = img.at(bx0 + x, by0 + y);
-            bmp[(y * w + x) as usize] = c[0] as i32 + c[1] as i32 + c[2] as i32 < 450;
+            bmp[(y * w + x) as usize] = (c[0] as i32 + c[1] as i32 + c[2] as i32) < 450;
         }
     }
     masks_from_bitmap(&bmp, w, h)

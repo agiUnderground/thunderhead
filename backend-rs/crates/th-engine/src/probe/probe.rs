@@ -845,7 +845,8 @@ mod tests {
         assert_eq!(px.at(1, 1), Rgb::new(100, 110, 120));
         assert_eq!(px.at(-1, 0), Rgb::default(), "outside the frame is black");
         assert_eq!(px.at(4, 0), Rgb::default());
-        assert_eq!(px.reads(), 3);
+        // Reads outside the frame are not counted.
+        assert_eq!(px.reads(), 1);
     }
 
     #[test]

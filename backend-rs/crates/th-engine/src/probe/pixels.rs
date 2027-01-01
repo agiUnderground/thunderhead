@@ -157,7 +157,7 @@ mod tests {
     fn downscale_averages_blocks() {
         let c1 = Rgb::new(10, 10, 10);
         let c2 = Rgb::new(20, 20, 20);
-        let pix = vec![c1, c1, c1, c1, c2, c2, c2, c2];
+        let pix = vec![c1, c1, c2, c2, c1, c1, c2, c2];
         let (out, w, h) = downscale(&pix, 4, 2, 2);
         assert_eq!((w, h), (2, 1));
         assert_eq!(out, vec![c1, c2]);

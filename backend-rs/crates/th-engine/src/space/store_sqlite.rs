@@ -764,26 +764,35 @@ mod tests {
         g.add_edge("a", "b", REL_IS_A, 0.9, HashMap::new());
         s.save_catalog(&g).expect("save");
 
-        let conn = s.lock();
-        let conn = conn.as_ref().expect("open");
-        let n: i64 = conn.query_row("SELECT COUNT(*) FROM concepts", [], |r| r.get(0)).expect("count");
-        assert_eq!(n, 2);
-        let n: i64 = conn.query_row("SELECT COUNT(*) FROM edges", [], |r| r.get(0)).expect("count");
-        assert_eq!(n, 1);
-        let (name, prior, fp, json): (String, f64, f64, String) = conn
-            .query_row("SELECT name, prior, false_positive, json FROM concepts WHERE id='a'", [], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        let (n_concepts, n_edges, name, prior, fp, json): (i64, i64, String, f64, f64, String) =
+            s.with_conn(|conn| {
+                let n_concepts: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM concepts", [], |r| r.get(0))?;
+                let n_edges: i64 = conn.query_row("SELECT COUNT(*) FROM edges", [], |r| r.get(0))?;
+                let (name, prior, fp, json): (String, f64, f64, String) = conn.query_row(
+                    "SELECT name, prior, false_positive, json FROM concepts WHERE id='a'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
+                Ok((n_concepts, n_edges, name, prior, fp, json))
             })
-            .expect("row");
+            .expect("read back");
+        assert_eq!(n_concepts, 2);
+        assert_eq!(n_edges, 1);
         assert_eq!(name, "A");
         assert_eq!(prior, 0.9);
         assert_eq!(fp, 0.4);
         let c: Concept = serde_json::from_str(&json).expect("json");
         assert_eq!(c.id, "a");
         assert_eq!(c.kind, KIND_ROOT);
-        let (from, to, rel, optional, meta): (String, String, String, i64, String) = conn
-            .query_row("SELECT from_concept, to_concept, relation, optional, meta FROM edges", [], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+
+        let (from, to, rel, optional, meta): (String, String, String, i64, String) =
+            s.with_conn(|conn| {
+                Ok(conn.query_row(
+                    "SELECT from_concept, to_concept, relation, optional, meta FROM edges",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )?)
             })
             .expect("edge row");
         assert_eq!((from.as_str(), to.as_str(), rel.as_str()), ("a", "b", REL_IS_A));
@@ -795,8 +804,10 @@ mod tests {
         // A changed graph replaces edges.
         g.remove_edge("a", "b", REL_IS_A);
         s.save_catalog(&g).expect("save changed");
-        let n: i64 = conn.query_row("SELECT COUNT(*) FROM edges", [], |r| r.get(0)).expect("count");
-        assert_eq!(n, 0);
+        let n_edges: i64 = s
+            .with_conn(|conn| Ok(conn.query_row("SELECT COUNT(*) FROM edges", [], |r| r.get(0))?))
+            .expect("count");
+        assert_eq!(n_edges, 0);
     }
 
     #[test]

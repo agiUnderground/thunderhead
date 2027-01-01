@@ -337,8 +337,8 @@ pub(crate) struct Hole {
 
 /// The pixels a glyph is read from (Go's `g.px`/`g.li`/`g.bg` fields, passed
 /// explicitly so a finished glyph owns no borrow of the frame).
-pub(crate) struct GlyphCtx<'a, 'b> {
-    pub px: &'a Pixels<'b>,
+pub(crate) struct GlyphCtx<'a> {
+    pub px: &'a Pixels,
     pub li: Option<&'a LineInk>,
     pub bg: Rgb,
 }
@@ -1530,9 +1530,10 @@ impl Glyph {
         }
         if self.dot_above {
             // Only i and j carry a dot above the body.
-            for ch in gs.s.keys() {
-                if *ch != 'i' && *ch != 'j' {
-                    if let Some(v) = gs.s.get_mut(ch) {
+            let keys: Vec<char> = gs.s.keys().copied().collect();
+            for ch in keys {
+                if ch != 'i' && ch != 'j' {
+                    if let Some(v) = gs.s.get_mut(&ch) {
                         *v *= 0.5;
                     }
                 }
@@ -1596,8 +1597,8 @@ fn refine_memo() -> &'static Mutex<HashMap<RefineKey, RefineVal>> {
 }
 
 /// Scores the letter boxes of one line, remembering each box.
-pub(crate) struct LineReader<'a, 'b> {
-    px: &'a Pixels<'b>,
+pub(crate) struct LineReader<'a> {
+    px: &'a Pixels,
     li: &'a LineInk,
     m: LineMetrics,
     bg: Rgb,
@@ -1613,8 +1614,8 @@ pub(crate) struct LineReader<'a, 'b> {
     numeric: bool,
 }
 
-impl<'a, 'b> LineReader<'a, 'b> {
-    pub(crate) fn new(px: &'a Pixels<'b>, li: &'a LineInk, m: LineMetrics, bg: Rgb, digits: bool) -> Self {
+impl<'a> LineReader<'a> {
+    pub(crate) fn new(px: &'a Pixels, li: &'a LineInk, m: LineMetrics, bg: Rgb, digits: bool) -> Self {
         LineReader {
             px,
             li,
@@ -1628,7 +1629,7 @@ impl<'a, 'b> LineReader<'a, 'b> {
         }
     }
 
-    fn ctx(&self) -> GlyphCtx<'a, 'b> {
+    fn ctx(&self) -> GlyphCtx<'a> {
         GlyphCtx { px: self.px, li: Some(self.li), bg: self.bg }
     }
 
@@ -2263,11 +2264,11 @@ pub(crate) fn decode_word_in(
     vocab: Option<&Vocab>,
     title_hint: bool,
 ) -> (String, f64, bool) {
-    let mut digit_val = 0.0;
-    let mut let_val = 0.0;
+    let mut digit_val: f64 = 0.0;
+    let mut let_val: f64 = 0.0;
     for it in w {
-        let mut num_max = 0.0;
-        let mut let_max = 0.0;
+        let mut num_max: f64 = 0.0;
+        let mut let_max: f64 = 0.0;
         for (&r, &p) in it.s.s.iter() {
             if NUMERIC_RUNES.contains(r) {
                 num_max = num_max.max(p);
@@ -2295,7 +2296,7 @@ pub(crate) fn decode_word_in(
         numeric = true;
     }
     let mut raw: Vec<char> = Vec::with_capacity(w.len());
-    let mut conf_sum = 0.0;
+    let mut conf_sum: f64 = 0.0;
     let word_len = w.len();
     for it in w {
         conf_sum += it.s.conf;
@@ -2312,7 +2313,7 @@ pub(crate) fn decode_word_in(
             let tall = word_len > 1 && h * 100 >= 1.max(it.g.m.xh) * 70;
             let narrow = ww * 100 <= h * 45;
             let mut best_r = '\0';
-            let mut best_p = -1.0;
+            let mut best_p: f64 = -1.0;
             for r in NUMERIC_RUNES.chars() {
                 let p = glyph_prob(it, r);
                 if p <= 0.0 {
@@ -2386,14 +2387,14 @@ pub(crate) fn decode_word_in(
     // ring that reads as a capital (l/I/1, o/O/0, s/S/5) is its lowercase
     // form; in an all-caps word the reverse. The first letter is left to
     // the title-case hint: "File" and "System" start with a capital.
-    let mut lo_score = 0.0;
-    let mut up_score = 0.0;
+    let mut lo_score: f64 = 0.0;
+    let mut up_score: f64 = 0.0;
     for (i, it) in w.iter().enumerate() {
         if i == 0 {
             continue;
         }
-        let mut p_lo = 0.0;
-        let mut p_up = 0.0;
+        let mut p_lo: f64 = 0.0;
+        let mut p_up: f64 = 0.0;
         for (&r, &p) in it.s.s.iter() {
             if is_ascii_case_lower(r) {
                 p_lo = p_lo.max(p);
@@ -2614,7 +2615,7 @@ fn letter_score(sc: &HashMap<char, f64>, r: char) -> f64 {
     // the glyph against either case and take the better reading. Both cases
     // usually carry some probability, so returning the first one found would
     // hide a confident capital ("C" scored by its small lowercase share).
-    let mut best = 0.0;
+    let mut best: f64 = 0.0;
     if let Some(v) = sc.get(&r) {
         if *v > best {
             best = *v;
@@ -2795,8 +2796,8 @@ fn read_line_key_for(px: &Pixels, line: Rect, vocab: Option<&Vocab>) -> Option<R
     const OFF: u64 = 1469598103934665603;
     const PRIME: u64 = 1099511628211;
     let mut hsh = OFF;
-    let mut mix = |v: u8| {
-        hsh = (hsh ^ v as u64).wrapping_mul(PRIME);
+    let mut mix = |hsh: &mut u64, v: u8| {
+        *hsh = (*hsh ^ v as u64).wrapping_mul(PRIME);
     };
     for hr in &px.hide {
         hsh = (hsh ^ hr.x0 as u64).wrapping_mul(PRIME);
@@ -2804,9 +2805,9 @@ fn read_line_key_for(px: &Pixels, line: Rect, vocab: Option<&Vocab>) -> Option<R
         hsh = (hsh ^ hr.x1 as u64).wrapping_mul(PRIME);
         hsh = (hsh ^ hr.y1 as u64).wrapping_mul(PRIME);
     }
-    mix(px.hide_rgb.r);
-    mix(px.hide_rgb.g);
-    mix(px.hide_rgb.b);
+    mix(&mut hsh, px.hide_rgb.r);
+    mix(&mut hsh, px.hide_rgb.g);
+    mix(&mut hsh, px.hide_rgb.b);
     let grown = Rect::new(
         cl.x0 - LINE_INK_PAD_X,
         cl.y0 - LINE_INK_PAD_Y,
@@ -2826,9 +2827,9 @@ fn read_line_key_for(px: &Pixels, line: Rect, vocab: Option<&Vocab>) -> Option<R
                     }
                 }
             }
-            mix(c.r);
-            mix(c.g);
-            mix(c.b);
+            mix(&mut hsh, c.r);
+            mix(&mut hsh, c.g);
+            mix(&mut hsh, c.b);
         }
     }
     k.pixels = hsh;
@@ -2997,7 +2998,7 @@ fn monospaced_items(items: &[GlyphItem], xh: i32) -> bool {
     // scatter with the letters' own widths.
     // In a monospaced font every glyph's ink fits inside the cell; a
     // proportional font's wide letters (m, w) outgrow the median advance.
-    let mut max_w = 0.0;
+    let mut max_w: f64 = 0.0;
     for it in items {
         max_w = max_w.max(it.raw.w() as f64);
     }
@@ -3111,14 +3112,14 @@ pub(crate) fn read_words(items: &[GlyphItem], m: LineMetrics, vocab: Option<&Voc
     // The first glyph of each word tells: when most words start with a
     // capital reading that outweighs the lowercase one, an ambiguous first
     // glyph (the C/c of "Calculator" at 11 px) takes its capital reading.
-    let mut cap_start = 0;
-    let mut lower_start = 0;
+    let mut cap_start: i32 = 0;
+    let mut lower_start: i32 = 0;
     for w in &words {
         if w.is_empty() {
             continue;
         }
-        let mut p_up = 0.0;
-        let mut p_lo = 0.0;
+        let mut p_up: f64 = 0.0;
+        let mut p_lo: f64 = 0.0;
         for (&r, &p) in w[0].s.s.iter() {
             if is_ascii_case_upper(r) {
                 p_up = p_up.max(p);
@@ -3134,7 +3135,7 @@ pub(crate) fn read_words(items: &[GlyphItem], m: LineMetrics, vocab: Option<&Voc
     }
     let title_hint = cap_start >= 2 && cap_start >= lower_start * 2;
     let mut out: Vec<String> = Vec::new();
-    let mut total = 0.0;
+    let mut total: f64 = 0.0;
     let mut weight = 0;
     let mut known = 0;
     for w in &words {

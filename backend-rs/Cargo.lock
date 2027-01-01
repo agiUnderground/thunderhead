@@ -2160,6 +2160,7 @@ dependencies = [
 name = "th-whisper"
 version = "0.5.0"
 dependencies = [
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

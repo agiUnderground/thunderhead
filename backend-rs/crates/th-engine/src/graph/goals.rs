@@ -292,7 +292,7 @@ impl ConceptMemory {
     /// Returns the goals still in play (active, in-progress, waiting,
     /// blocked).
     pub fn active_goals(&self) -> Vec<Goal> {
-        self.goals_of(|g| matches!(g.status.as_str(), GOAL_ACTIVE | GOAL_IN_PROGRESS | GOAL_WAITING | GOAL_BLOCKED))
+        self.goals_of(|g| is_open_status(&g.status))
     }
 
     /// Returns the long-term goals (active first).
@@ -303,7 +303,7 @@ impl ConceptMemory {
     /// Returns the short-term, task and subgoal goals still in play.
     pub fn short_term_goals(&self) -> Vec<Goal> {
         self.goals_of(|g| {
-            g.kind != GOAL_LONG_TERM && matches!(g.status.as_str(), GOAL_ACTIVE | GOAL_IN_PROGRESS | GOAL_WAITING | GOAL_BLOCKED)
+            g.kind != GOAL_LONG_TERM && is_open_status(&g.status)
         })
     }
 
@@ -337,7 +337,7 @@ impl ConceptMemory {
                 .goals
                 .values()
                 .filter(|goal| !goal.command.is_empty())
-                .filter(|goal| matches!(goal.status.as_str(), GOAL_ACTIVE | GOAL_WAITING | GOAL_IN_PROGRESS | GOAL_BLOCKED))
+                .filter(|goal| is_open_status(&goal.status))
                 .filter(|goal| is_zero_time(&goal.expires_at) || now <= goal.expires_at || goal.kind == GOAL_LONG_TERM)
                 .cloned()
                 .collect()
@@ -578,9 +578,11 @@ impl ConceptMemory {
             });
         }
         for el in &f.elements {
-            match el.role.as_str() {
-                ROLE_GOAL | ROLE_PREFERENCE | ROLE_CONSTRAINT | ROLE_REMEMBER | ROLE_FEEDBACK => continue,
-                _ => {}
+            if matches!(
+                el.role.as_str(),
+                r if r == ROLE_GOAL || r == ROLE_PREFERENCE || r == ROLE_CONSTRAINT || r == ROLE_REMEMBER || r == ROLE_FEEDBACK
+            ) {
+                continue;
             }
             let tier = if el.durable && el.importance >= 0.6 { TIER_LONG } else { TIER_SHORT };
             self.remember_element(SemanticElement {
@@ -706,6 +708,11 @@ pub fn goal_rank(status: &str) -> i32 {
         GOAL_MET => 5,
         _ => 6,
     }
+}
+
+/// The statuses of a goal still in play.
+pub fn is_open_status(status: &str) -> bool {
+    status == GOAL_ACTIVE || status == GOAL_IN_PROGRESS || status == GOAL_WAITING || status == GOAL_BLOCKED
 }
 
 fn resume_kind_rank(kind: &str) -> i32 {

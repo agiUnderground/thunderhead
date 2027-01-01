@@ -1123,7 +1123,8 @@ mod tests {
         let cmd = g.add_edge("act.me", "act.click", REL_DONE_BY, 1.0, edge_meta(&[("cmd", "xdotool click 1".into())]));
         assert_eq!(cmd.id, "act.me|done-by>act.click:xdotool click 1");
         // Same relation, different id → both kept.
-        assert_eq!(g.out("a", "").len(), 5);
+        assert_eq!(g.out("a", "").len(), 4);
+        assert_eq!(g.out("act.me", "").len(), 3);
         assert_eq!(g.edges().len(), 7);
         assert!(g.edge_by_id("a|has-part>b").is_some());
     }
@@ -1202,8 +1203,13 @@ mod tests {
         g.add_concept(Concept { id: "leaf".into(), probers: vec!["p.two".into()], ..Default::default() });
         g.add_edge("child", "parent", REL_IS_A, 0.95, HashMap::new());
         g.add_edge("leaf", "child", REL_IS_A, 0.9, HashMap::new());
-        assert_eq!(g.anchor_concepts("child"), vec!["parent".to_string(), "leaf".to_string()]);
-        assert_eq!(g.anchor_concepts("leaf"), vec!["leaf".to_string()]);
+        // A lineage with probers stops the search (subclasses are not borrowed).
+        assert_eq!(g.anchor_concepts("child"), vec!["parent".to_string()]);
+        assert_eq!(g.anchor_concepts("leaf"), vec!["leaf".to_string(), "parent".to_string()]);
+        // A concept without any prober in its lineage borrows its subclasses'.
+        g.add_concept(Concept { id: "plain".into(), ..Default::default() });
+        assert_eq!(g.anchor_concepts("plain"), Vec::<String>::new());
+        assert_eq!(g.anchor_concepts("parent"), vec!["parent".to_string()]);
         assert_eq!(g.prober_concepts("p.one"), vec!["parent".to_string()]);
     }
 
@@ -1232,7 +1238,8 @@ mod tests {
         g.add_edge("a", "d", REL_IS_A, 0.4, HashMap::new());
         g.add_edge("d", "c", REL_IS_A, 0.9, HashMap::new());
         let p = |e: &Edge| e.p;
-        assert_eq!(g.is_a_probability("a", "c", &p), 0.4 * 0.9);
+        // a→b→c = 0.8*0.5 = 0.4 beats a→d→c = 0.4*0.9 = 0.36.
+        assert!((g.is_a_probability("a", "c", &p) - 0.4).abs() < 1e-12);
         assert_eq!(g.is_a_probability("a", "a", &p), 1.0);
         assert_eq!(g.is_a_probability("c", "a", &p), 0.0);
     }

@@ -1,6 +1,7 @@
 //! Port of `backend/internal/execution-engine/concept-space/v1/prototype.go`.
 
 use crate::*;
+use th_core::Ctx;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -279,7 +280,7 @@ impl Prober for PrototypeProber {
         }
         let mut out: Vec<Evidence> = Vec::new();
         for best in best_of.values() {
-            let conf = round(clamp((best.ncc - PROTO_NCC_FLOOR) / PROTO_NCC_SPAN, 0.0, 0.98), 2.0);
+            let conf = round_to(clamp((best.ncc - PROTO_NCC_FLOOR) / PROTO_NCC_SPAN, 0.0, 0.98), 2);
             let mut details: HashMap<String, serde_json::Value> = HashMap::new();
             details.insert("ncc".to_string(), serde_json::json!(round_to(best.ncc, 3)));
             details.insert("patternRect".to_string(), rect_details(rect));

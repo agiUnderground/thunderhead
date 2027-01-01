@@ -16,7 +16,9 @@
 //! in a given context, is closest to the concepts whose entropy is nearest.
 
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use th_core::Ctx;
@@ -232,7 +234,7 @@ fn dominant_color_pix(pix: &[Rgb], w: i32, h: i32, r: Rect, step: i32) -> Rgb {
         }
         y += step;
     }
-    Rgb::new(((best >> 16) & 0xff) as u8 << 3, ((best >> 8) & 0xff) as u8 << 3, (best & 0xff) as u8 << 3)
+    Rgb::new((((best >> 16) & 0xff) as u8) << 3, (((best >> 8) & 0xff) as u8) << 3, ((best & 0xff) as u8) << 3)
 }
 
 fn shannon(hist: &[i32], n: i32) -> f64 {
@@ -306,7 +308,7 @@ fn is_false(v: &bool) -> bool {
 /// entropy, and the font size the boxes imply. The reading's runes are
 /// attached where the words were read.
 pub fn glyph_entropies(
-    img: &Observation,
+    img: &Arc<Observation>,
     line: Rect,
     vocab: Option<&Vocab>,
     known: Option<&[String]>,
@@ -609,14 +611,7 @@ impl Space {
             }
         };
         let threshold = if threshold <= 0.0 { 2.5 } else { threshold };
-        let salient = |id: &str| -> f64 {
-            for inst in self.new_evaluator(obs).evaluate(ctx, id, 1) {
-                if inst.identified {
-                    return 1.0;
-                }
-            }
-            0.0
-        };
+        let salient = |id: &str| -> f64 { salient_on(self, ctx, obs, id) };
         let mut sv = EntropySurvey {
             at: chrono::Utc::now(),
             tile,
@@ -648,14 +643,7 @@ impl Space {
             return Vec::new();
         };
         let ctx = Ctx::background().with_timeout(Duration::from_secs(2));
-        let salient = |id: &str| -> f64 {
-            for inst in self.new_evaluator(&obs).evaluate(&ctx, id, 1) {
-                if inst.identified {
-                    return 1.0;
-                }
-            }
-            0.0
-        };
+        let salient = |id: &str| -> f64 { salient_on(self, &ctx, &obs, id) };
         self.concepts_by_entropy(region_entropy(&obs, r, 2), Some(&salient))
     }
 }
@@ -716,9 +704,36 @@ impl Space {
     }
 
     /// Runs the label probers of a full observation on `obs` (tools).
-    pub fn observe_labels(&self, ctx: &Ctx, obs: &Observation) -> anyhow::Result<()> {
+    pub fn observe_labels(&self, ctx: &Ctx, obs: &Arc<Observation>) -> anyhow::Result<()> {
         self.ensure_evidence(ctx, obs, "desktop.label", 0)
     }
+}
+
+/// Builds an evidence value stamped with the current time (Go's
+/// `&Evidence{...}` literal).
+fn evidence_new(
+    concept_id: &str,
+    prober_id: &str,
+    conf: f64,
+    rect: Rect,
+    details: HashMap<String, serde_json::Value>,
+) -> Evidence {
+    let mut e = Evidence::new(concept_id, prober_id, conf, rect);
+    e.at = chrono::Utc::now();
+    e.details = details;
+    e
+}
+
+/// Whether a concept is salient on `obs`: some identified instance in the
+/// observation's default context (Go's `for _, inst := range
+/// s.NewEvaluator(obs).Evaluate(ctx, id, 1) { if inst.Identified { ... } }`).
+fn salient_on(space: &Space, ctx: &Ctx, obs: &std::sync::Arc<Observation>, id: &str) -> f64 {
+    for inst in space.new_evaluator(obs).evaluate(ctx, id, 1) {
+        if inst.identified {
+            return 1.0;
+        }
+    }
+    0.0
 }
 
 // ---- The entropy prober -----------------------------------------------------------
@@ -739,28 +754,28 @@ fn text_by_entropy(concept_id: &str) -> bool {
 /// and names the concepts that entropy points to (closest first, in context).
 pub(crate) struct EntropyProber;
 
-impl EntropyProber {
-    pub fn id(&self) -> &str {
+impl Prober for EntropyProber {
+    fn id(&self) -> &str {
         "pixel.entropy"
     }
 
-    pub fn kind(&self) -> &str {
+    fn kind(&self) -> &str {
         "pixel"
     }
 
-    pub fn desc(&self) -> &str {
+    fn desc(&self) -> &str {
         "Isolates areas of high entropy in bounding boxes, measures their entropy, and names the concepts that entropy points to (closest first, in context)."
     }
 
-    pub fn needs(&self) -> Vec<String> {
+    fn needs(&self) -> Vec<String> {
         Vec::new()
     }
 
-    pub fn probe(
+    fn probe(
         &self,
         ctx: &Ctx,
         obs: &Observation,
-        _px: &Pixels,
+        px: &Pixels,
         scope: &Scope,
     ) -> anyhow::Result<Vec<Evidence>> {
         let Some(space) = scope.space.clone() else {
@@ -782,19 +797,13 @@ impl EntropyProber {
         // among the candidates its entropy fits equally well.
         // Salience is asked once per concept per observation (a chain evaluation
         // is not cheap, and the same concepts recur across areas).
-        let mut salient_cache: HashMap<String, f64> = HashMap::new();
+        let salient_cache: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
         let salient = |id: &str| -> f64 {
-            if let Some(v) = salient_cache.get(id) {
+            if let Some(v) = salient_cache.borrow().get(id) {
                 return *v;
             }
-            let mut v = 0.0;
-            for inst in space.new_evaluator(obs).evaluate(ctx, id, 1) {
-                if inst.identified {
-                    v = 1.0;
-                    break;
-                }
-            }
-            salient_cache.insert(id.to_string(), v);
+            let v = salient_on(&space, ctx, px.obs(), id);
+            salient_cache.borrow_mut().insert(id.to_string(), v);
             v
         };
         let mut out: Vec<Evidence> = Vec::new();
@@ -889,8 +898,8 @@ fn row_peak(obs: &Observation, r: Rect) -> f64 {
     if rows.is_empty() {
         return 1.0;
     }
-    let mut sum = 0.0;
-    let mut max_row = 0.0;
+    let mut sum: f64 = 0.0;
+    let mut max_row: f64 = 0.0;
     for v in &rows {
         sum += *v;
         max_row = max_row.max(*v);

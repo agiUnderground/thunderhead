@@ -138,7 +138,7 @@ fn render_glyph(face: &GlyphFace, r: char, font_px: i32) -> Option<ReferenceGlyp
     for y in 0..size {
         for x in 0..size {
             let c = pix[(y * size + x) as usize];
-            if c.r as i32 + c.g as i32 + c.b as i32 < 600 {
+            if (c.r as i32 + c.g as i32 + c.b as i32) < 600 {
                 box_.x0 = box_.x0.min(x);
                 box_.y0 = box_.y0.min(y);
                 box_.x1 = box_.x1.max(x + 1);

@@ -11,6 +11,7 @@
 use crate::*;
 use std::path::Path;
 use std::sync::Arc;
+use th_core::Frame;
 
 impl Space {
     /// Stores the pixel pattern of a rect of an image as a prototype of a

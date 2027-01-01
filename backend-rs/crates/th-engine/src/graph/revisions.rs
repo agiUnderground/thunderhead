@@ -888,7 +888,7 @@ fn history_key(scope: &str, entity: &str) -> String {
 
 /// Scans newest-to-oldest: histories are short (bounded), and this stays
 /// correct even if the clock stepped backwards.
-fn revision_at(h: &EntityHistory, t: &DateTime<Utc>) -> Option<&Arc<Revision>> {
+fn revision_at<'a>(h: &'a EntityHistory, t: &DateTime<Utc>) -> Option<&'a Arc<Revision>> {
     for rp in h.revs.iter().rev() {
         if rp.at <= *t {
             return Some(rp);
