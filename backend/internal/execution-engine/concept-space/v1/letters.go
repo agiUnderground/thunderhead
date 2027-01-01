@@ -1545,6 +1545,8 @@ type refineKey struct {
 	content  uint64
 	content2 uint64
 	mask     uint64
+	pitch    uint8 // the line's glyph pitch (px), which bounds a segment's width
+	numeric  uint8 // 1 when the line's lone glyphs are digits and signs only
 }
 
 type refineVal struct {
@@ -1593,7 +1595,7 @@ func (lr *lineReader) refineKeyFor(b Rect, depth int) (refineKey, bool) {
 		}
 	}
 	return refineKey{m: lr.m, w: int32(b.W()), h: int32(b.H()), depth: int8(depth), digits: lr.digits,
-		content: a, content2: c, mask: mh}, true
+		content: a, content2: c, mask: mh, pitch: uint8(min(255, lr.pitch)), numeric: boolByte(lr.numeric)}, true
 }
 
 func (lr *lineReader) rememberRefine(key refineKey, b Rect, out []Rect) {
@@ -1667,6 +1669,18 @@ func (lr *lineReader) partition(b Rect, bridged bool) ([]Rect, bool) {
 	dp := make([]dpState, n)
 	dp[0] = dpState{score: 0, prev: -1, ok: true}
 	maxW := 1.35 * float64(lr.m.XH)
+	if lr.pitch > 0 && float64(lr.pitch) < 0.80*float64(lr.m.XH) {
+		// A line of digits and capitals (a version column, a date) has no
+		// lowercase letter: the band it measures is the digit height, not
+		// the x-height, and 1.35 of it would let two touching digits pass
+		// as one wide glyph ("19" read as a vague "W"). The line's own
+		// glyphs say how wide a letter is.
+		maxW = 1.70 * float64(lr.pitch)
+	} else if lr.numeric && lr.pitch == 0 {
+		// A version or date cell read on its own has no lone letter to
+		// measure: its digits are at most about their own height wide.
+		maxW = 0.95 * float64(lr.m.XH)
+	}
 	// A one-pixel sliver can never be a letter: a cut that leaves one is a
 	// cut through a glyph (the V of "View" loses its left edge as a
 	// quotation mark).
@@ -1718,6 +1732,49 @@ func (lr *lineReader) partition(b Rect, bridged bool) ([]Rect, bool) {
 		return []Rect{b}, true // only the whole box tiles: one glyph
 	}
 	return out, true
+}
+
+// linePitch estimates the width of a typical glyph of the line: the
+// median width of its lone letter boxes (dots, stems and anything wider
+// than a letter excluded), or 0 when the line has too few of them.
+func linePitch(boxes []Rect, m lineMetrics) int {
+	var widths []int
+	for _, b := range boxes {
+		if float64(b.W()) >= 0.60*float64(m.XH) && float64(b.W()) <= 1.30*float64(m.XH) {
+			widths = append(widths, b.W())
+		}
+	}
+	if len(widths) < 3 {
+		return 0
+	}
+	sort.Ints(widths)
+	return widths[len(widths)/2]
+}
+
+func boolByte(b bool) uint8 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// numericLine reports whether the line's lone glyphs are digits and signs
+// only, read with confidence: a version or date column ("6.1.197") holds no
+// wide letter, so two touching digits are never one glyph.
+func (lr *lineReader) numericLine(boxes []Rect, m lineMetrics) bool {
+	digits, letters := 0, 0
+	for _, it := range lr.items(boxes) {
+		if it.g.Rect.W() <= 0 || it.s.conf < 0.70 || float64(it.raw.W()) >= 1.35*float64(m.XH) {
+			continue
+		}
+		switch {
+		case isASCIIDigit(it.s.best) || strings.ContainsRune(".:-/()[]", it.s.best):
+			digits++
+		case isASCIICaseLower(it.s.best):
+			letters++
+		}
+	}
+	return digits > 0 && letters == 0
 }
 
 // maySplit reports whether a box is a candidate for partitioning.
@@ -1924,13 +1981,15 @@ func wideShortSign(it glyphItem) bool {
 
 // lineReader scores the letter boxes of one line, remembering each box.
 type lineReader struct {
-	px     *Pixels
-	li     *lineInk
-	m      lineMetrics
-	bg     rgb
-	digits bool               // where digits are expected (a number pad): small glyphs are read by their masks
-	cache  map[Rect]glyphItem // by raw box
-	masks  map[Rect][]bool    // glyph ownership masks by box
+	px      *Pixels
+	li      *lineInk
+	m       lineMetrics
+	bg      rgb
+	digits  bool               // where digits are expected (a number pad): small glyphs are read by their masks
+	cache   map[Rect]glyphItem // by raw box
+	masks   map[Rect][]bool    // glyph ownership masks by box
+	pitch   int                // width of a typical glyph of the line (0 when the line has no lone glyphs)
+	numeric bool               // the line's lone glyphs are digits and signs only (a version, a date, a key label)
 }
 
 // setMask stores the pixel-ownership mask for a segmented glyph.
@@ -2641,6 +2700,8 @@ func readLineUncached(px *Pixels, line Rect, vocab map[string]bool) reading {
 		lr.setMask(sg.rect, sg.mask)
 		segsBoxes = append(segsBoxes, sg.rect)
 	}
+	lr.pitch = linePitch(segsBoxes, m)
+	lr.numeric = lr.numericLine(segsBoxes, m)
 	best := reading{Score: -1}
 	bestLL := math.Inf(-1)
 	for _, boxes := range lr.alternatives(segsBoxes) {
