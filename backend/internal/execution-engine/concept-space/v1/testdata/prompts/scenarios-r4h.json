@@ -1,90 +1,87 @@
-[
- [
-  "scenarios",
-  [
-   {
-    "id": "r4h-show-desktop-minimized",
-    "title": "show the desktop when the only windows are minimized says they are minimized (not nothing was open)",
-    "setup": [
-     "pkill -x xfce4-terminal; sleep 0.5"
-    ],
-    "steps": [
-     "open terminal",
-     "minimize all windows",
-     "show the desktop"
-    ],
-    "checks": [
-     {
-      "after": 3,
-      "kind": "detail_contains",
-      "text": "minimized"
-     }
-    ]
-   },
-   {
-    "id": "r4h-snap-left",
-    "title": "snap it to the left after opening a terminal tiles the terminal to the left half (not the snap tool)",
-    "setup": [
-     "pkill -x xfce4-terminal; sleep 0.5"
-    ],
-    "steps": [
-     "open terminal",
-     "snap it to the left"
-    ],
-    "checks": [
-     {
-      "after": 2,
-      "kind": "window_half",
-      "class": "terminal",
-      "side": "left"
-     },
-     {
-      "after": 2,
-      "kind": "detail_contains",
-      "text": "left"
-     }
-    ]
-   },
-   {
-    "id": "r4h-clock-date",
-    "title": "what time is it / what is the date read the panel clock's two lines with misread zeros",
-    "setup": [],
-    "steps": [
-     "what time is it?",
-     "what is the date?"
-    ],
-    "checks": [
-     {
-      "after": 1,
-      "kind": "detail_regex",
-      "pattern": "[0-9]{1,2}:[0-9]{2}"
-     },
-     {
-      "after": 2,
-      "kind": "detail_regex",
-      "pattern": "Jan 2027"
-     }
-    ]
-   },
-   {
-    "id": "r4h-term-write-file",
-    "title": "write a file in the terminal: the prompt read with a misread prompt character is still a prompt",
-    "setup": [
-     "pkill -x xfce4-terminal; rm -f /root/r4h.txt; sleep 0.5"
-    ],
-    "steps": [
-     "open a terminal",
-     "run the command echo hello world > /root/r4h.txt"
-    ],
-    "checks": [
-     {
-      "after": 2,
-      "kind": "file_contains",
-      "path": "/root/r4h.txt",
-      "text": "hello world"
-     }
-    ]
-   }
-  ]
+{
+ "scenarios": [
+  {
+   "id": "r4h-show-desktop-minimized",
+   "title": "show the desktop when the only windows are minimized says they are minimized (not nothing was open)",
+   "setup": [
+    "pkill -x xfce4-terminal; sleep 0.5"
+   ],
+   "steps": [
+    "open terminal",
+    "minimize all windows",
+    "show the desktop"
+   ],
+   "checks": [
+    {
+     "after": 3,
+     "kind": "detail_contains",
+     "text": "minimized"
+    }
+   ]
+  },
+  {
+   "id": "r4h-snap-left",
+   "title": "snap it to the left after opening a terminal tiles the terminal to the left half (not the snap tool)",
+   "setup": [
+    "pkill -x xfce4-terminal; sleep 0.5"
+   ],
+   "steps": [
+    "open terminal",
+    "snap it to the left"
+   ],
+   "checks": [
+    {
+     "after": 2,
+     "kind": "window_half",
+     "class": "terminal",
+     "side": "left"
+    },
+    {
+     "after": 2,
+     "kind": "detail_contains",
+     "text": "left"
+    }
+   ]
+  },
+  {
+   "id": "r4h-clock-date",
+   "title": "what time is it / what is the date read the panel clock's two lines with misread zeros",
+   "setup": [],
+   "steps": [
+    "what time is it?",
+    "what is the date?"
+   ],
+   "checks": [
+    {
+     "after": 1,
+     "kind": "detail_regex",
+     "pattern": "[0-9]{1,2}:[0-9]{2}"
+    },
+    {
+     "after": 2,
+     "kind": "detail_regex",
+     "pattern": "Jan 2027"
+    }
+   ]
+  },
+  {
+   "id": "r4h-term-write-file",
+   "title": "write a file in the terminal: the prompt read with a misread prompt character is still a prompt",
+   "setup": [
+    "pkill -x xfce4-terminal; rm -f /root/r4h.txt; sleep 0.5"
+   ],
+   "steps": [
+    "open a terminal",
+    "run the command echo hello world > /root/r4h.txt"
+   ],
+   "checks": [
+    {
+     "after": 2,
+     "kind": "file_contains",
+     "path": "/root/r4h.txt",
+     "text": "hello world"
+    }
+   ]
+  }
  ]
-]
+}
