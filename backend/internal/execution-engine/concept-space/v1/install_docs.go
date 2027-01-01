@@ -6,6 +6,7 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -117,6 +118,374 @@ func findInstallDocsLink(ctx context.Context, official string) (string, error) {
 		}
 	}
 	return best, nil
+}
+
+// installPlan is one documented way to install a program: the commands the
+// documentation page lists, in order (the "Install using the repository"
+// steps: key → repository → apt update → install), or a single convenience
+// command ("curl -fsSL https://get.docker.com | sh").
+type installPlan struct {
+	Steps []string // shell commands, in order
+	Label string   // "the repository steps" / "the convenience script" / ...
+}
+
+// summary is one line describing the plan: its steps joined ("a; b; c"),
+// clipped when long.
+func (p installPlan) summary() string {
+	parts := make([]string, 0, len(p.Steps))
+	for _, st := range p.Steps {
+		parts = append(parts, firstLineOf(st))
+	}
+	out := strings.Join(parts, "; ")
+	if r := []rune(out); len(r) > 360 {
+		out = string(r[:360]) + "…"
+	}
+	return out
+}
+
+func firstLineOf(s string) string {
+	if i := strings.Index(s, "\n"); i >= 0 {
+		return strings.TrimSpace(s[:i]) + " …"
+	}
+	return strings.TrimSpace(s)
+}
+
+// docsBlock is one <pre>/<code> block of a documentation page read as the
+// shell commands it lists, in order.
+type docsBlock struct {
+	Steps []string
+}
+
+// docsCommandWords are the first words of the lines of a documentation
+// page's command block. A line that starts with anything else is prose (or
+// the output a command printed) and ends the block's commands.
+var docsCommandWords = map[string]bool{
+	"apt": true, "apt-get": true, "dnf": true, "yum": true, "pacman": true, "zypper": true, "snap": true,
+	"flatpak": true, "add-apt-repository": true, "dpkg": true, "rpm": true, "install": true, "mkdir": true,
+	"curl": true, "wget": true, "tee": true, "chmod": true, "chown": true, "echo": true, "printf": true,
+	"sh": true, "bash": true, "gpg": true, "apt-key": true, "systemctl": true, "usermod": true,
+	"groupadd": true, "newgrp": true, "tar": true, "unzip": true, "export": true, "source": true,
+	"cd": true, "rm": true, "cp": true, "mv": true, "ln": true, "set": true, "cat": true,
+}
+
+// looksLikeShellCommand reports whether a line of a docs block is a shell
+// command rather than prose or command output.
+func looksLikeShellCommand(line string) bool {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return false
+	}
+	word := strings.Trim(fields[0], `"'`)
+	if i := strings.Index(word, "="); i > 0 {
+		if i == len(word)-1 {
+			return false // "Types:" style prose is not "VAR=value cmd"
+		}
+		word = word[:i] // VAR=value cmd
+	}
+	if docsCommandWords[word] {
+		return true
+	}
+	// A pipeline, a chain or a redirect ("… | sh", "… && …", "… > /dev/null")
+	// is a command whatever its first word.
+	return strings.Contains(line, " | ") || strings.Contains(line, "&&")
+}
+
+// reHeredoc reads the here-document delimiter a line opens
+// ("tee /etc/apt/sources.list.d/docker.sources <<EOF").
+var reHeredoc = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
+
+// heredocDelim returns the delimiter of the here-document line opens ("" none).
+func heredocDelim(line string) string {
+	m := reHeredoc.FindStringSubmatch(line)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// blockSteps reads one docs block as the shell commands it lists: the "$ "
+// prompt and a leading "sudo" are dropped (the command runs in a root shell
+// or through the terminal as the user), comment lines are skipped, a
+// backslash continues the command on the next line, and a here-document
+// ("tee file <<EOF … EOF") is one step whose lines are kept. Reading stops at
+// the first line that is not a command (the output a command printed).
+func blockSteps(block string) []string {
+	var steps []string
+	lines := strings.Split(strings.ReplaceAll(block, "\r\n", "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "$ "), "$"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		for strings.HasSuffix(line, "\\") && i+1 < len(lines) {
+			i++
+			line = strings.TrimRight(strings.TrimSuffix(line, "\\"), " \t") + " " + strings.TrimSpace(lines[i])
+		}
+		if strings.HasPrefix(strings.ToLower(line), "sudo ") {
+			line = strings.TrimSpace(line[5:])
+		}
+		if delim := heredocDelim(line); delim != "" {
+			body := []string{line}
+			closed := false
+			for i+1 < len(lines) {
+				i++
+				l := strings.TrimRight(lines[i], " \t")
+				body = append(body, l)
+				if strings.TrimSpace(l) == delim {
+					closed = true
+					break
+				}
+			}
+			if !closed {
+				return nil
+			}
+			steps = append(steps, strings.Join(body, "\n"))
+			continue
+		}
+		if !looksLikeShellCommand(line) {
+			break
+		}
+		steps = append(steps, line)
+	}
+	return steps
+}
+
+// docsBlocks reads the command blocks a documentation page prints, in
+// document order, each block being one "run these commands" list. A block's
+// text is repeated once per <pre> and once per <code> inside it: identical
+// neighbours are folded into one.
+func docsBlocks(page string) []docsBlock {
+	var out []docsBlock
+	reLineSpan := regexp.MustCompile(`(?i)<span[^>]*class=["']?line["']?[^>]*>`)
+	for _, re := range []*regexp.Regexp{reHTMLPre, reHTMLCode} {
+		for _, m := range re.FindAllStringSubmatch(page, -1) {
+			raw := reLineSpan.ReplaceAllString(m[1], "\n")
+			raw = strings.ReplaceAll(raw, "<br>", "\n")
+			raw = strings.ReplaceAll(raw, "<br/>", "\n")
+			raw = strings.ReplaceAll(raw, "<br />", "\n")
+			raw = reHTMLTag.ReplaceAllString(raw, "")
+			block := html.UnescapeString(raw)
+			block = strings.ReplaceAll(block, `\n`, "\n")
+			steps := blockSteps(block)
+			if len(steps) == 0 {
+				continue
+			}
+			if n := len(out); n > 0 && strings.Join(out[n-1].Steps, "\n") == strings.Join(steps, "\n") {
+				continue
+			}
+			out = append(out, docsBlock{Steps: steps})
+		}
+	}
+	return out
+}
+
+// isInstallStep reports whether a documented command is a package install.
+func isInstallStep(cmd string) bool {
+	low := strings.ToLower(strings.TrimSpace(cmd))
+	for _, pre := range []string{"apt-get install", "apt install", "dnf install", "yum install", "pacman -s", "zypper install", "snap install", "flatpak install"} {
+		if strings.HasPrefix(low, pre) {
+			return true
+		}
+	}
+	return false
+}
+
+// blockSetsUpRepo reports whether a block configures a package repository
+// (a signing key, an apt source list, a yum repo file): the steps a "install
+// using the repository" section prints before the install command.
+func blockSetsUpRepo(b docsBlock) bool {
+	if len(b.Steps) == 0 {
+		return false
+	}
+	// A block that only installs packages (no repository file written) is
+	// not a repository setup ("apt install ca-certificates curl" alone).
+	for _, st := range b.Steps {
+		low := strings.ToLower(st)
+		if strings.Contains(low, "/etc/apt/") || strings.Contains(low, "sources.list") ||
+			strings.Contains(low, "keyring") || strings.Contains(low, "apt-key") ||
+			strings.Contains(low, "yum.repos.d") || strings.Contains(low, "gpg --dearmor") ||
+			strings.Contains(low, "repo.d") {
+			return true
+		}
+	}
+	return false
+}
+
+// urlInCommand returns the https URL a documented command downloads from.
+func urlInCommand(cmd string) string {
+	return regexp.MustCompile(`https?://[^\s"'<>|]+`).FindString(cmd)
+}
+
+// installPlansFromBlocks turns the command blocks a docs page prints into the
+// ways it documents to install name, in the order they are followed:
+//
+//  1. the multi-step repository install — the source/key steps printed right
+//     before the install command that names the program (Docker's "Install
+//     using the repository": ca-certificates/curl → GPG key → apt source →
+//     apt update → install docker-ce);
+//  2. the convenience script (curl -o file; sh file → curl -fsSL … | sh);
+//  3. a single documented command naming the program.
+//
+// Duplicates are dropped.
+func installPlansFromBlocks(blocks []docsBlock, name string) []installPlan {
+	lowName := strings.ToLower(strings.TrimSpace(name))
+	var repo, conv, single []installPlan
+	seen := map[string]bool{}
+	add := func(dst *[]installPlan, p installPlan) {
+		key := strings.Join(p.Steps, "\n")
+		if len(p.Steps) == 0 || seen[key] {
+			return
+		}
+		seen[key] = true
+		*dst = append(*dst, p)
+	}
+	for i, b := range blocks {
+		for j, st := range b.Steps {
+			// 1/3. the install command that names the program.
+			if isInstallStep(st) && (lowName == "" || strings.Contains(strings.ToLower(st), lowName)) {
+				switch {
+				case len(b.Steps) > 1:
+					// The block itself is the "run these commands" list.
+					add(&repo, installPlan{Steps: append([]string(nil), b.Steps...), Label: "the documented steps"})
+				case i > 0 && blockSetsUpRepo(blocks[i-1]):
+					// The repository is set up in the block printed just
+					// before the install: the section's steps are one way.
+					steps := append(append([]string(nil), blocks[i-1].Steps...), st)
+					add(&repo, installPlan{Steps: steps, Label: "the repository steps"})
+				default:
+					add(&single, installPlan{Steps: []string{st}, Label: "the documented command"})
+				}
+			}
+			// 2. the convenience script.
+			low := strings.ToLower(st)
+			if strings.Contains(low, "--dry-run") {
+				continue
+			}
+			if strings.Contains(low, "| sh") || strings.Contains(low, "| bash") {
+				if u := urlInCommand(st); u != "" {
+					add(&conv, installPlan{Steps: []string{"curl -fsSL " + u + " | sh"}, Label: "the convenience script"})
+				}
+				continue
+			}
+			if (strings.HasPrefix(low, "curl ") || strings.HasPrefix(low, "wget ")) && j+1 < len(b.Steps) {
+				nxt := strings.ToLower(b.Steps[j+1])
+				if (strings.HasPrefix(nxt, "sh ") || strings.HasPrefix(nxt, "bash ")) && !strings.Contains(nxt, "--dry-run") {
+					if u := urlInCommand(st); u != "" {
+						add(&conv, installPlan{Steps: []string{"curl -fsSL " + u + " | sh"}, Label: "the convenience script"})
+					}
+				}
+			}
+		}
+	}
+	// The get.docker.com script comes before a test-channel one
+	// (test.docker.com), and a test channel is only a last resort: it
+	// installs the test build.
+	real := conv[:0]
+	for _, p := range conv {
+		if !strings.Contains(p.Steps[0], "test.") {
+			real = append(real, p)
+		}
+	}
+	if len(real) > 0 {
+		conv = real
+	}
+	sort.SliceStable(conv, func(i, j int) bool {
+		return strings.Contains(conv[i].Steps[0], "get.") && !strings.Contains(conv[j].Steps[0], "get.")
+	})
+	out := append(append(append([]installPlan{}, repo...), conv...), single...)
+	return out
+}
+
+// documentedInstallPages fetches a documentation page and, when it prints no
+// install command, the install links it names (the per-system install page —
+// Ubuntu, Debian, Linux — or a generic install page) and the well-known
+// documentation paths on the same host (Docker's docs.docker.com/engine/install/).
+func documentedInstallPages(ctx context.Context, docsURL string) []string {
+	raw, err := wikiGET(ctx, docsURL)
+	if err != nil {
+		return nil
+	}
+	page := string(raw)
+	if len(docsBlocks(page)) > 0 {
+		return []string{page}
+	}
+	pages := []string{}
+	base, berr := url.Parse(docsURL)
+	if berr == nil && base.Host != "" {
+		for _, p := range []string{"/engine/install/", "/install/", "/installation/", "/get-started/", "/docs/install/"} {
+			c := *base
+			c.Path = p
+			c.RawQuery, c.Fragment = "", ""
+			if c.String() == docsURL {
+				continue
+			}
+			sub, err := wikiGET(ctx, c.String())
+			if err != nil {
+				continue
+			}
+			if len(docsBlocks(string(sub))) > 0 {
+				pages = append(pages, string(sub))
+			}
+		}
+	}
+	if len(pages) > 0 {
+		return pages
+	}
+	// Follow the install links printed on the page: the page for this
+	// computer's distribution family first, then a generic install page.
+	if berr == nil && base.Host != "" {
+		links := reHTMLLink.FindAllStringSubmatch(page, -1)
+		fam := hostDistroFamily()
+		want := []string{"linux"}
+		switch fam {
+		case "debian":
+			want = []string{"ubuntu", "debian", "linux"}
+		case "fedora":
+			want = []string{"fedora", "rhel", "centos", "linux"}
+		}
+		for _, w := range want {
+			for _, m := range links {
+				u, err := base.Parse(linkHref(m))
+				if err != nil || u.Host == "" || registrableDomain(strings.ToLower(u.Host)) != registrableDomain(strings.ToLower(base.Host)) {
+					continue
+				}
+				hay := strings.ToLower(u.Path + " " + linkText(m))
+				if strings.Contains(hay, w) && strings.Contains(hay, "install") {
+					if sub, err := wikiGET(ctx, u.String()); err == nil && len(docsBlocks(string(sub))) > 0 {
+						pages = append(pages, string(sub))
+					}
+				}
+			}
+		}
+		for _, m := range links {
+			u, err := base.Parse(linkHref(m))
+			if err != nil || u.Host == "" || registrableDomain(strings.ToLower(u.Host)) != registrableDomain(strings.ToLower(base.Host)) {
+				continue
+			}
+			hay := strings.ToLower(u.Path + " " + linkText(m))
+			if strings.Contains(hay, "install") {
+				if sub, err := wikiGET(ctx, u.String()); err == nil && len(docsBlocks(string(sub))) > 0 {
+					pages = append(pages, string(sub))
+				}
+			}
+		}
+	}
+	return pages
+}
+
+// documentedInstallPlans reads the install documentation of a program and
+// returns the ways the pages document, in order of preference.
+func documentedInstallPlans(ctx context.Context, docsURL, name string) []installPlan {
+	for _, page := range documentedInstallPages(ctx, docsURL) {
+		if plans := installPlansFromBlocks(docsBlocks(page), name); len(plans) > 0 {
+			return plans
+		}
+	}
+	return nil
 }
 
 // documentedInstallCommands reads a documentation page for the shell
@@ -240,8 +609,23 @@ func chooseDocumentedInstall(cmds []string, name string) string {
 
 // installCommandsFromPage extracts the install command(s) a docs page prints.
 func installCommandsFromPage(page string) []string {
+	// The command blocks the page prints, read as the ordered lists of
+	// commands they are ("run these commands": the repository steps, the
+	// install command, the convenience script).
 	var cmds []string
 	seen := map[string]bool{}
+	for _, b := range docsBlocks(page) {
+		for _, st := range b.Steps {
+			if !seen[st] {
+				seen[st] = true
+				cmds = append(cmds, st)
+			}
+		}
+	}
+	if len(cmds) > 0 {
+		return cmds
+	}
+	seen = map[string]bool{}
 	add := func(c string) {
 		c = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(c), "\\"))
 		c = strings.TrimPrefix(c, "$ ")
@@ -345,26 +729,52 @@ func (r *Runner) installFromDocs(ctx context.Context, res *Resolution, actOn str
 		return r.fail(ctx, fmt.Sprintf("%s was not installed: %s", name, strings.Join(notes, "; ")))
 	}
 	r.event("plan", actOn, "", fmt.Sprintf("the installation documentation of %s on its official site: %s", name, docs))
-	cmds := documentedInstallCommands(ctx, docs)
-	if len(cmds) == 0 {
+	plans := documentedInstallPlans(ctx, docs, name)
+	if len(plans) == 0 {
 		notes = append(notes, fmt.Sprintf("its official site is %s and its documentation %s, but no install command for this computer could be read there", official, docs))
 		return r.fail(ctx, fmt.Sprintf("%s was not installed: %s", name, strings.Join(notes, "; ")))
 	}
-	cmd := chooseDocumentedInstall(cmds, name)
-	r.event("plan", actOn, "", fmt.Sprintf("the documented install of %s (%s): %s", name, docs, cmd))
-	r.subtask(3, fmt.Sprintf("Install %s the documented way: %s", name, cmd), true, nil)
 	installed := func() bool { return r.anyCommandInstalled(actOn) }
-	if err := r.runInstall(ctx, cmd, "installing "+name+" (the documented way)", installed); err != nil {
-		notes = append(notes, fmt.Sprintf("%s (from %s) failed: %v", cmd, docs, err))
-		return r.fail(ctx, fmt.Sprintf("%s was not installed: %s", name, strings.Join(notes, "; ")))
+	lowName := strings.ToLower(strings.TrimSpace(name))
+	onPath := func() bool { return r.anyCommandInstalled(actOn) || (lowName != "" && r.commandOnPath(lowName)) }
+	for i, plan := range plans {
+		if i > 0 {
+			r.event("plan", actOn, "", fmt.Sprintf("trying the other documented way of %s (%s): %s", name, plan.Label, plan.summary()))
+		}
+		r.event("plan", actOn, "", fmt.Sprintf("the documented install of %s (%s, %s, %d step(s)): %s", name, docs, plan.Label, len(plan.Steps), plan.summary()))
+		r.subtask(3, fmt.Sprintf("Install %s (%s): %s", name, plan.Label, plan.summary()), true, nil)
+		if err := r.runInstallPlan(ctx, plan, name, installed); err != nil {
+			notes = append(notes, fmt.Sprintf("%s (from %s) failed: %v", plan.Label, docs, err))
+			r.event("explore", actOn, "", fmt.Sprintf("the documented way of %s did not work: %v", name, err))
+			continue
+		}
+		sleepCtx(ctx, 500*time.Millisecond)
+		if onPath() {
+			r.protectPrivacy(ctx, actOn)
+			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s installed the documented way (%s, from its official docs %s): %s", name, plan.Label, docs, plan.summary()))
+		}
+		notes = append(notes, fmt.Sprintf("%s ran (from %s) but %s was not found on PATH afterwards", plan.summary(), docs, name))
 	}
-	sleepCtx(ctx, 500*time.Millisecond)
-	if r.anyCommandInstalled(actOn) || r.commandOnPath("docker") {
-		r.protectPrivacy(ctx, actOn)
-		return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s installed the documented way: %s (from its official docs %s)", name, cmd, docs))
-	}
-	notes = append(notes, fmt.Sprintf("%s ran (from %s) but %s was not found on PATH afterwards", cmd, docs, name))
 	return r.fail(ctx, fmt.Sprintf("%s was not installed: %s", name, strings.Join(notes, "; ")))
+}
+
+// runInstallPlan runs the commands of a documented install plan in order in
+// the visible terminal (one terminal, as a person following the docs would):
+// each step is confirmed by its own exit status, and the last one also by the
+// program being on PATH afterwards. A failing step stops the plan with the
+// step that failed named.
+func (r *Runner) runInstallPlan(ctx context.Context, plan installPlan, name string, installed func() bool) error {
+	for i, step := range plan.Steps {
+		what := fmt.Sprintf("installing %s (step %d of %d: %s)", name, i+1, len(plan.Steps), firstLineOf(step))
+		var done func() bool
+		if i == len(plan.Steps)-1 {
+			done = installed
+		}
+		if err := r.runInstall(ctx, step, what, done); err != nil {
+			return fmt.Errorf("step %d of %d (%s): %w", i+1, len(plan.Steps), firstLineOf(step), err)
+		}
+	}
+	return nil
 }
 
 // commandOnPath reports whether a command binary is on PATH now (the

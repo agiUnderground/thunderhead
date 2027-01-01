@@ -1,0 +1,162 @@
+{
+  "scenarios": [
+    {
+      "id": "r5d-close-calculator-two",
+      "title": "two calculator windows open: \"close the calculator\" closes every window of the calculator (and says how many)",
+      "setup": [
+        "pkill -x galculator; sleep 0.5"
+      ],
+      "steps": [
+        "open two instances of calc",
+        "close the calculator"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 2
+        },
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 0
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "closed 2 window(s)"
+        }
+      ]
+    },
+    {
+      "id": "r5d-close-calculator-right-one",
+      "title": "two calculators open: \"close the right calculator\" closes only one (a window singled out is one)",
+      "setup": [
+        "pkill -x galculator; sleep 0.5"
+      ],
+      "steps": [
+        "open two instances of the calculator and place them side by side",
+        "close the right calculator"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 1
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "closed 1 window(s)"
+        }
+      ]
+    },
+    {
+      "id": "r5d-unpack-ambiguous-archives",
+      "title": "two archives in Downloads and \"unpack downloaded archive\": the newest is unpacked and the reply names it and the other",
+      "setup": [
+        "mkdir -p /root/Downloads /tmp/r5d-a/src /tmp/r5d-b; rm -f /root/Downloads/*.tar.gz /root/Downloads/*.zip /root/Downloads/*.txt",
+        "echo a > /tmp/r5d-a/src/a.txt; echo b > /tmp/r5d-b/b.txt; tar -C /tmp/r5d-a -czf /root/Downloads/a.tar.gz src",
+        "cd /tmp/r5d-b && python3 -c \"import zipfile;z=zipfile.ZipFile('/root/Downloads/b.zip','w');z.write('b.txt');z.close()\"",
+        "touch -d '2 hours ago' /root/Downloads/a.tar.gz; pkill -x xfce4-terminal; sleep 0.5"
+      ],
+      "steps": [
+        "unpack downloaded archive"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "newest of 2 archives in Downloads"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "b.zip"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "a.tar.gz"
+        }
+      ]
+    },
+    {
+      "id": "r5d-terminal-verb-grep",
+      "title": "\"open terminal and grep asdf\": grep used as a verb runs in the visible terminal",
+      "setup": [
+        "pkill -x xfce4-terminal; sleep 0.5"
+      ],
+      "steps": [
+        "open terminal and grep asdf"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "grep asdf"
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "r5d-terminal-verb-ping",
+      "title": "\"ping 9.9.9.9\" runs ping -c 4 in the terminal (needs iputils-ping installed in the container)",
+      "setup": [
+        "pkill -x xfce4-terminal; sleep 0.5",
+        "command -v ping >/dev/null || (apt-get update -qq && apt-get install -y -qq iputils-ping)"
+      ],
+      "steps": [
+        "open terminal and ping 9.9.9.9"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "ping -c 4 9.9.9.9"
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "r5d-dismiss-banner-local",
+      "title": "local page with a cookie banner (\"We use cookies. Dismiss for 7 days\"): \"click Dismiss for 7 days\" clicks the banner button",
+      "setup": [
+        "mkdir -p /tmp/banner && printf '%s' '<!doctype html><html><head><title>Welcome Home</title></head><body><h1>Welcome to the local test page</h1><p>This is a plain page served on the local machine.</p><div style=\"position:fixed;left:0;right:0;bottom:0;background:#222;color:#eee;padding:14px 24px;font:20px sans-serif;\">We use cookies. <button id=\"dismiss\" onclick=\"this.parentNode.remove()\" style=\"font:20px sans-serif;padding:8px 16px;\">Dismiss for 7 days</button></div></body></html>' > /tmp/banner/index.html",
+        "grep -q 'banner.test' /etc/hosts || echo '127.0.0.1 banner.test' >> /etc/hosts",
+        "pgrep -f 'http.server 80' >/dev/null || (cd /tmp/banner && setsid python3 -m http.server 80 --bind 127.0.0.1 >/dev/null 2>&1 < /dev/null &)",
+        "sleep 1"
+      ],
+      "steps": [
+        "open the browser",
+        "go to http://banner.test",
+        "click Dismiss for 7 days"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "website confirmed"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "click, the page loaded confirmed"
+        }
+      ]
+    }
+  ]
+}
