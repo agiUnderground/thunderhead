@@ -2332,4 +2332,37 @@ mod tests {
         assert_eq!(key_of("fn.search-files"), "ctrl+f");
         assert_eq!(key_of("fn.toggle-hidden"), "ctrl+h");
     }
+    #[test]
+    fn zz_diag_seed_counts() {
+        let g = Graph::new();
+        macro_rules! step { ($f:ident) => {{ let n = g.concepts().len(); $f(&g); eprintln!("{}: concepts {} (+{})", stringify!($f), g.concepts().len(), g.concepts().len() - n); }} }
+        step!(seed_desktop_world);
+        step!(seed_reaching_what_is_not_on_screen);
+        step!(seed_more_of_the_world);
+        step!(seed_the_world);
+        step!(seed_the_world2);
+        step!(seed_the_world3);
+        step!(seed_the_world4);
+        step!(seed_the_world5);
+        step!(seed_the_world6);
+        step!(seed_the_world7);
+        step!(seed_functions_and_states);
+        step!(seed_calculator_functions);
+        step!(seed_entropy_and_structure);
+        step!(seed_privacy);
+        step!(seed_browser_and_web);
+        step!(seed_common_desktop);
+        step!(seed_file_manager);
+        step!(seed_terminal_filesystem);
+        step!(seed_archives);
+        step!(seed_program_downloads);
+        step!(seed_layers);
+        step!(seed_integrity);
+        step!(seed_window_placement);
+        step!(seed_image_editor);
+        step!(seed_terminal_programs);
+        step!(seed_neovim);
+        eprintln!("TOTAL {}", g.concepts().len());
+    }
+
 }

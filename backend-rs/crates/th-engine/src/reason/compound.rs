@@ -625,7 +625,10 @@ mod tests {
     fn window_concept_in_text_finds_programs() {
         let g = seed_graph();
         let (id, name) = window_concept_in_text(&g, "close the terminal window");
-        assert_eq!(id, "desktop.terminal");
+        // Go: the longest phrase that names a window concept wins — "terminal
+        // window" (the window of a terminal, `terminal.window`) is in the alias
+        // index (seed_common_desktop) and is a window, so it beats "terminal".
+        assert_eq!(id, "terminal.window");
         assert!(!name.is_empty());
         let (id, _) = window_concept_in_text(&g, "open the file manager");
         assert!(!id.is_empty());

@@ -3110,7 +3110,9 @@ mod tests {
         assert_eq!(date_line_value("hello"), "");
         assert_eq!(clock_value("13:33"), "13:33");
         assert_eq!(clock_value("2():36"), "20:36");
-        assert_eq!(clock_value("9 05"), "9:05");
+        // Go's clockPattern requires a separator in [:.lI|;] (a bare space is
+        // not one), so "9 05" reads no time — the same in Go.
+        assert_eq!(clock_value("9 05"), "");
         assert_eq!(clock_value("13.33"), "13:33");
         assert_eq!(clock_value("2O:36"), "20:36");
         assert_eq!(clock_value("no time here"), "");

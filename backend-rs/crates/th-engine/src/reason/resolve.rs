@@ -6174,7 +6174,12 @@ mod tests {
         assert_eq!(lemmatize("opening", &vocab), "open");
         assert_eq!(lemmatize("clicked", &vocab), "click");
         assert_eq!(lemmatize("typing", &vocab), "type");
-        assert_eq!(lemmatize("directories", &vocab), "directory");
+        // "directories" is a seed alias word (seed_terminal_fs: aliases
+        // ["directories", "folders", "dirs"]), so it is in the vocabulary and
+        // Go's lemmatize keeps a vocabulary word as it is (only a plural -s or
+        // an -ing verb is folded in that branch).
+        assert!(vocab.contains("directories"));
+        assert_eq!(lemmatize("directories", &vocab), "directories");
         // Unknown words are never mangled into known ones.
         assert_eq!(lemmatize("blahs", &vocab), "blahs");
         assert_eq!(lemmatize("xyzzy", &vocab), "xyzzy");

@@ -892,8 +892,9 @@ mod tests {
 
     #[test]
     fn log_lr_and_rect_distance() {
-        // Perfect evidence for a certain requirement: large positive LLR.
-        assert!(log_lr(0.95, 0.9, 0.1) > 3.0);
+        // Strong evidence for a likely requirement: ln(0.86/0.14) = 1.8153
+        // (the Go logLR value: num = c*p+(1-c)*(1-p), den = c*f+(1-c)*(1-f)).
+        assert!((log_lr(0.95, 0.9, 0.1) - 1.81529).abs() < 1e-4);
         assert_eq!(log_lr(0.5, 0.5, 0.5), 0.0);
         assert_eq!(
             rect_distance(Rect::new(0, 0, 10, 10), Rect::new(5, 5, 15, 15)),
