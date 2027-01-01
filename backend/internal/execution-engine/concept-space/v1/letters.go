@@ -1611,10 +1611,52 @@ func (lr *lineReader) rememberRefine(key refineKey, b Rect, out []Rect) {
 }
 
 func (lr *lineReader) refineGlyphBoxUncached(b Rect, depth int) []Rect {
-	bounds := lr.boundaries(b)
+	out, ok := lr.partition(b, false)
+	if !ok {
+		// A run of glyphs bridged by anti-aliased fringes (bold digits at
+		// 13 px) has no cut that leaves one component on each side: a cut
+		// through the bridge leaves a fragment of the neighbour behind.
+		// Such a blob is partitioned again, reading each cut segment as the
+		// whole sub-box and offering every even split as a cut.
+		out, ok = lr.partition(b, true)
+	}
+	if !ok {
+		return []Rect{b}
+	}
+	unsplitScore := lr.boxesLogScore([]Rect{b})
+	force := float64(b.W()) > 1.35*float64(lr.m.XH)
+	if !force && lr.boxesLogScore(out) <= unsplitScore {
+		return []Rect{b}
+	}
+	if len(out) == 1 {
+		return []Rect{b}
+	}
+	// If a chosen segment is still wide (the boundary list missed a cut),
+	// refine it recursively.
+	var final []Rect
+	for _, r := range out {
+		if float64(r.W()) > 1.35*float64(lr.m.XH) && depth > 1 {
+			final = append(final, lr.refineGlyphBox(r, depth-1)...)
+		} else {
+			final = append(final, r)
+		}
+	}
+	return final
+}
+
+// partition tiles a box with glyph segments by dynamic programming over
+// candidate cut columns: the best sequence of single-glyph segments wins,
+// not the best one-cut-at-a-time guess. A segment is one glyph when the
+// ink of its sub-box forms one component; with bridged set, a sub-box
+// that still holds fragments of its neighbours counts as one glyph too
+// (at a small cost, so a clean cut is preferred) and every even split of
+// the box is offered as a cut. It reports false when the box cannot be
+// tiled at all (not even as one segment).
+func (lr *lineReader) partition(b Rect, bridged bool) ([]Rect, bool) {
+	bounds := lr.boundaries(b, bridged)
 	n := len(bounds)
 	if n < 3 {
-		return []Rect{b}
+		return nil, false
 	}
 	type dpState struct {
 		score float64
@@ -1624,7 +1666,6 @@ func (lr *lineReader) refineGlyphBoxUncached(b Rect, depth int) []Rect {
 	}
 	dp := make([]dpState, n)
 	dp[0] = dpState{score: 0, prev: -1, ok: true}
-	unsplitScore := lr.boxesLogScore([]Rect{b})
 	maxW := 1.35 * float64(lr.m.XH)
 	// A one-pixel sliver can never be a letter: a cut that leaves one is a
 	// cut through a glyph (the V of "View" loses its left edge as a
@@ -1642,18 +1683,29 @@ func (lr *lineReader) refineGlyphBoxUncached(b Rect, depth int) []Rect {
 			}
 			sub := Rect{X0: b.X0 + bounds[i], Y0: b.Y0, X1: b.X0 + bounds[j], Y1: b.Y1}
 			rb := lr.refineBox(sub)
-			if len(rb) != 1 {
+			if len(rb) == 0 {
+				continue // no ink here
+			}
+			sc, boxes := 0.0, rb
+			if len(rb) == 1 {
+				sc = lr.boxesLogScore(rb)
+			} else if bridged {
+				// The cut went through a bridge: the segment is a glyph
+				// with a fragment of its neighbour at its edge, read as
+				// the whole sub-box.
+				boxes = []Rect{sub}
+				sc = lr.boxesLogScore(boxes) - 0.15
+			} else {
 				continue // this segment still holds more than one component
 			}
-			sc := lr.boxesLogScore(rb)
 			cand := dp[i].score + sc
 			if cand > dp[j].score {
-				dp[j] = dpState{score: cand, prev: i, boxes: rb, ok: true}
+				dp[j] = dpState{score: cand, prev: i, boxes: boxes, ok: true}
 			}
 		}
 	}
 	if !dp[n-1].ok {
-		return []Rect{b}
+		return nil, false
 	}
 	var out []Rect
 	for j := n - 1; j > 0; j = dp[j].prev {
@@ -1663,23 +1715,9 @@ func (lr *lineReader) refineGlyphBoxUncached(b Rect, depth int) []Rect {
 		out[i], out[j] = out[j], out[i]
 	}
 	if len(out) < 2 {
-		return []Rect{b}
+		return []Rect{b}, true // only the whole box tiles: one glyph
 	}
-	force := float64(b.W()) > 1.35*float64(lr.m.XH)
-	if !force && dp[n-1].score <= unsplitScore {
-		return []Rect{b}
-	}
-	// If a chosen segment is still wide (the boundary list missed a cut),
-	// refine it recursively.
-	var final []Rect
-	for _, r := range out {
-		if float64(r.W()) > 1.35*float64(lr.m.XH) && depth > 1 {
-			final = append(final, lr.refineGlyphBox(r, depth-1)...)
-		} else {
-			final = append(final, r)
-		}
-	}
-	return final
+	return out, true
 }
 
 // maySplit reports whether a box is a candidate for partitioning.
@@ -1739,8 +1777,10 @@ func (lr *lineReader) bestSplit(b Rect) ([]Rect, bool) {
 }
 
 // boundaries returns sorted candidate cut positions (relative to b.X0),
-// including both ends.
-func (lr *lineReader) boundaries(b Rect) []int {
+// including both ends. With even, every even split of the box into 2..6
+// parts (and the columns next to it) is offered too: a bridged run of
+// glyphs has no ink valley where its letters touch.
+func (lr *lineReader) boundaries(b Rect, even bool) []int {
 	it := lr.items([]Rect{b})
 	if len(it) == 0 {
 		return nil
@@ -1762,6 +1802,16 @@ func (lr *lineReader) boundaries(b Rect) []int {
 		add(b.W() / 2)
 		add(2 * b.W() / 3)
 		add(3 * b.W() / 4)
+	}
+	if even {
+		for parts := 2; parts <= 6; parts++ {
+			for k := 1; k < parts; k++ {
+				p := b.W() * k / parts
+				add(p - 1)
+				add(p)
+				add(p + 1)
+			}
+		}
 	}
 	sort.Ints(out)
 	all := append([]int{0}, out...)
