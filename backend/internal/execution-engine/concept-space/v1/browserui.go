@@ -2722,7 +2722,13 @@ func (r *Runner) scrollPageDown(ctx context.Context, obs *Observation) bool {
 	}
 	cx := w.X + w.Width/2
 	cy := w.Y + w.Height*3/4 // in the page area, below the toolbar
-	if err := r.deps.Actuator.Scroll(ctx, cx, cy, 6); err != nil {
+	// Scroll's amount is positive UP and negative DOWN (the wheel convention
+	// the rest of the engine uses: act.scroll sends -3 for "scroll down",
+	// the file manager -4 down and +8 back to the top): +6 here scrolled a
+	// page already at the top further up — nothing moved — so a link below
+	// the fold ("which-2.23.tar.gz" 13 rows down ftp.gnu.org/gnu/which/)
+	// was never reached.
+	if err := r.deps.Actuator.Scroll(ctx, cx, cy, -6); err != nil {
 		return false
 	}
 	r.event("act", "web.page", "", fmt.Sprintf("scrolled the page of %q down to look for the named link below the fold", w.Title))
