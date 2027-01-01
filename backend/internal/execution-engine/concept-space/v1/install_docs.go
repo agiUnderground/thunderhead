@@ -25,11 +25,29 @@ import (
 var (
 	reHTMLStyle  = regexp.MustCompile(`(?is)<(script|style|noscript)[^>]*>.*?</(script|style|noscript)>`)
 	reHTMLTag    = regexp.MustCompile(`(?s)<[^>]+>`)
-	reHTMLLink   = regexp.MustCompile(`(?is)<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>`)
+	reHTMLLink   = regexp.MustCompile(`(?is)<a\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>(.*?)</a>`)
 	reHTMLPre    = regexp.MustCompile(`(?is)<pre[^>]*>(.*?)</pre>`)
 	reHTMLCode   = regexp.MustCompile(`(?is)<code[^>]*>(.*?)</code>`)
 	reShellLines = regexp.MustCompile(`(?im)^\s*(?:sudo\s+)?(?:DEBIAN_FRONTEND=\S+\s+)?(?:curl|wget|apt-get|apt|dnf|yum|pacman|zypper|snap|bash|sh)\b[^\n]*$`)
 )
+
+// linkHref reads the href of a reHTMLLink match (quoted or bare attribute).
+func linkHref(m []string) string {
+	for _, i := range []int{1, 2, 3} {
+		if i < len(m) && strings.TrimSpace(m[i]) != "" {
+			return strings.TrimSpace(html.UnescapeString(m[i]))
+		}
+	}
+	return ""
+}
+
+// linkText is the visible text of a reHTMLLink match.
+func linkText(m []string) string {
+	if len(m) > 4 {
+		return htmlToText(m[4])
+	}
+	return ""
+}
 
 // htmlToText strips tags and decodes entities.
 func htmlToText(raw string) string {
@@ -52,8 +70,8 @@ func findInstallDocsLink(ctx context.Context, official string) (string, error) {
 	page := string(raw)
 	best, bestScore := "", 0
 	for _, m := range reHTMLLink.FindAllStringSubmatch(page, -1) {
-		href := strings.TrimSpace(html.UnescapeString(m[1]))
-		text := strings.ToLower(strings.TrimSpace(htmlToText(m[2])))
+		href := linkHref(m)
+		text := strings.ToLower(strings.TrimSpace(linkText(m)))
 		if href == "" || strings.HasPrefix(href, "#") || strings.HasPrefix(href, "mailto:") || strings.HasPrefix(href, "javascript:") {
 			continue
 		}
@@ -170,11 +188,11 @@ func installCommandsFromPageLinks(ctx context.Context, docsURL, page string) []s
 	// 1. the page for this computer's distribution family.
 	for _, w := range want {
 		for _, m := range links {
-			u, err := base.Parse(strings.TrimSpace(html.UnescapeString(m[1])))
+			u, err := base.Parse(linkHref(m))
 			if err != nil || !sameDomain(u) {
 				continue
 			}
-			hay := strings.ToLower(u.Path + " " + htmlToText(m[2]))
+			hay := strings.ToLower(u.Path + " " + linkText(m))
 			if strings.Contains(hay, w) && strings.Contains(hay, "install") {
 				if cmds := try(u); len(cmds) > 0 {
 					return cmds
@@ -184,11 +202,11 @@ func installCommandsFromPageLinks(ctx context.Context, docsURL, page string) []s
 	}
 	// 2. a generic install page ("Install Docker Engine", /engine/install/).
 	for _, m := range links {
-		u, err := base.Parse(strings.TrimSpace(html.UnescapeString(m[1])))
+		u, err := base.Parse(linkHref(m))
 		if err != nil || !sameDomain(u) {
 			continue
 		}
-		hay := strings.ToLower(u.Path + " " + htmlToText(m[2]))
+		hay := strings.ToLower(u.Path + " " + linkText(m))
 		if strings.Contains(hay, "install") {
 			if cmds := try(u); len(cmds) > 0 {
 				return cmds
