@@ -298,6 +298,11 @@ func seedTheWorld(g *Graph) {
 		{"app.files-search", "File search", "file search,search files,find files,tracker,locate,fsearch,catfish,kfind,gnome search", "file"},
 		{"app.terminal-file-manager", "Midnight Commander", "midnight commander,mc", "folder"},
 	}
+	// Docker: the program (the engine that builds and runs containers) is
+	// its own thing, not the container concept it runs — "install docker"
+	// asks for the program.
+	add("app.docker", "Docker", "the container engine: builds and runs containers", sw, "program", "docker", "docker engine", "docker ce", "docker desktop")
+	e("app.docker", "docker.container", RelCauses, 0.8, nil)
 	for _, pr := range programs {
 		add(pr.id, pr.name, "a program", sw, "program", strings.Split(pr.alias, ",")...)
 		if pr.shown != "" {
@@ -315,6 +320,7 @@ func seedTheWorld(g *Graph) {
 		"app.firefox":             {{"firefox", 0.7, ""}, {"firefox-esr", 0.4, ""}},
 		"app.chromium":            {{"chromium", 0.6, ""}, {"chromium-browser", 0.5, ""}, {"brave-browser", 0.2, ""}},
 		"app.google-chrome":       {{"google-chrome", 0.7, ""}, {"google-chrome-stable", 0.5, ""}},
+		"app.docker":              {{"docker", 0.8, ""}},
 		"app.konsole":             {{"konsole", 0.8, "kde"}},
 		"app.gnome-terminal":      {{"gnome-terminal", 0.8, "gnome"}},
 		"app.dolphin":             {{"dolphin", 0.8, "kde"}},

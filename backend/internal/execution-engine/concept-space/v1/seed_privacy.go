@@ -136,6 +136,10 @@ const chromiumPrivacyPolicies = `{` +
 	`"PrivacySandboxSiteEnabledAdsEnabled":false,` +
 	`"PrivacySandboxAdMeasurementEnabled":false,` +
 	`"GenAiDefaultSettings":2,` +
+	`"GeminiSettings":1,` +
+	`"AIModeSettings":1,` +
+	`"DevToolsGenAiSettings":2,` +
+	`"OptimizationGuideModelDownloading":2,` +
 	`"HelpMeWriteSettings":2,` +
 	`"ComposeSettings":2,` +
 	`"TabCompareSettings":2,` +

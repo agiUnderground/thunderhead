@@ -1,0 +1,253 @@
+{
+  "scenarios": [
+    {
+      "id": "r4d-bg-covered",
+      "title": "change background with the desktop covered: minimize covering windows first, set, verify pixels, restore windows",
+      "setup": [
+        "rm -f /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml",
+        "pkill -x thunar; pkill -x Thunar; sleep 0.5"
+      ],
+      "steps": [
+        "open the file manager",
+        "maximize the file manager",
+        "change background to red"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "minimized"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "verified on the desktop's own pixels"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "red confirmed"
+        }
+      ]
+    },
+    {
+      "id": "r4d-desktop-folder-create",
+      "title": "create a folder on the desktop through the visible file manager flow",
+      "setup": [
+        "rm -rf /root/Desktop/foo",
+        "pkill -x thunar; pkill -x Thunar; sleep 0.5"
+      ],
+      "steps": [
+        "create new dir on desktop named foo"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/root/Desktop/foo"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "file manager"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "shown in the file manager window"
+        }
+      ]
+    },
+    {
+      "id": "r4d-desktop-folder-delete",
+      "title": "delete a folder that sits on the desktop by its bare name ('delete foo dir')",
+      "setup": [
+        "rm -rf /root/Desktop/foo && mkdir -p /root/Desktop/foo",
+        "pkill -x thunar; pkill -x Thunar; sleep 0.5"
+      ],
+      "steps": [
+        "delete foo dir"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "absent",
+          "path": "/root/Desktop/foo"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "deleted"
+        }
+      ]
+    },
+    {
+      "id": "r4d-apps-menu-arrow",
+      "title": "menu navigation arrow: open applications menu->settings",
+      "setup": [
+        "pkill -x xfce4-settings-manager; sleep 0.5",
+        "pkill -x thunar; pkill -x Thunar; sleep 0.3"
+      ],
+      "steps": [
+        "open applications menu->settings"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "open applications menu"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "clicked its entry in the menu"
+        }
+      ]
+    },
+    {
+      "id": "r4d-mkdir-intermediate",
+      "title": "create a folder whose parent folders do not exist yet (mkdir -p, system dir stated)",
+      "setup": [
+        "rm -rf /etc/foo",
+        "pkill -x thunar; pkill -x Thunar; sleep 0.5"
+      ],
+      "steps": [
+        "open file manager and create dir wasssup in /etc/foo"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/etc/foo/wasssup"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "wasssup"
+        }
+      ]
+    },
+    {
+      "id": "r4d-chrome-ai-policy",
+      "title": "Google Chrome/Chromium policy disables on-device AI and every AI feature (GenAiDefaultSettings, GeminiSettings)",
+      "setup": [
+        "rm -rf /etc/opt/chrome/policies /etc/chromium/policies"
+      ],
+      "steps": [
+        "disable ai features in google chrome"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "file_contains",
+          "path": "/etc/opt/chrome/policies/managed/thunderhead-privacy.json",
+          "text": "GenAiDefaultSettings"
+        },
+        {
+          "after": 1,
+          "kind": "file_contains",
+          "path": "/etc/opt/chrome/policies/managed/thunderhead-privacy.json",
+          "text": "GeminiSettings"
+        },
+        {
+          "after": 1,
+          "kind": "file_contains",
+          "path": "/etc/chromium/policies/managed/thunderhead-privacy.json",
+          "text": "GenAiDefaultSettings"
+        }
+      ]
+    },
+    {
+      "id": "r4d-window-ws2",
+      "title": "open a program whose window is minimized on workspace 1 while called from workspace 2",
+      "setup": [
+        "pkill -x xfce4-terminal; sleep 0.5",
+        "wmctrl -s 0; sleep 0.5; (xfce4-terminal >/dev/null 2>&1 &); sleep 2; id=$(xdotool search --onlyvisible --class xfce4-terminal | head -1); xdotool windowminimize $id; sleep 0.5; wmctrl -s 1; sleep 0.5"
+      ],
+      "steps": [
+        "open terminal"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "minimized"
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "terminal"
+        }
+      ]
+    },
+    {
+      "id": "r4d-ping-verb",
+      "title": "a program used as a verb in a terminal clause: open terminal and ping 9.9.9.9",
+      "setup": [
+        "pkill -x xfce4-terminal; sleep 0.5",
+        "wmctrl -s 0; sleep 0.3"
+      ],
+      "steps": [
+        "open terminal and ping 9.9.9.9"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "9.9.9.9"
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "terminal"
+        }
+      ]
+    },
+    {
+      "id": "r4d-worksp-fuzzy",
+      "title": "fuzzy concept word: select worksp 2 / select worksp 1",
+      "setup": [
+        "wmctrl -s 0; sleep 0.3"
+      ],
+      "steps": [
+        "select worksp 2",
+        "select worksp 1"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "workspace 2"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "workspace 1"
+        }
+      ]
+    },
+    {
+      "id": "r4d-update-packages",
+      "title": "update packages runs in a visible terminal (human observer filter)",
+      "setup": [
+        "pkill -x xfce4-terminal; sleep 0.5",
+        "wmctrl -s 0; sleep 0.3"
+      ],
+      "steps": [
+        "update packages"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "apt-get update"
+        },
+        {
+          "after": 1,
+          "kind": "detail_contains",
+          "text": "terminal"
+        }
+      ]
+    }
+  ]
+}

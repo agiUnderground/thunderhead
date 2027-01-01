@@ -1145,6 +1145,15 @@ type Runner struct {
 	interrupted            *interruption // something the plan did not open appeared during the action
 	interruptDismissed     bool          // the unexpected dialog was already dismissed once for this attempt
 	lastGeom               *windowGeom   // geometry the window manager reached for the current action (minimum size accepted etc.)
+	bgHidden               []uint32      // windows minimized to uncover the desktop for a background change (shown again when the task ends)
+}
+
+// taskCtx is the task's context (a background context when it was not kept).
+func (r *Runner) taskCtx() context.Context {
+	if r.ctx != nil {
+		return r.ctx
+	}
+	return context.Background()
 }
 
 // NewRunner creates a runner for one task.
@@ -1373,6 +1382,30 @@ func (r *Runner) Run(ctx context.Context) error {
 	// package manager puts it on the computer; it is then there to be opened.
 	if res.ActionID == "act.install" && r.s.graph.IsA(actOn, "program") {
 		return r.installProgram(ctx, res, actOn)
+	}
+	// Turning off what a program sends home when asked outright ("disable ai
+	// in chrome", "disable telemetry in firefox", "protect privacy in
+	// chrome"): its own policy file is written and read back.
+	if res.ActionID == "act.protect-privacy" && r.s.graph.IsA(actOn, "program") {
+		r.protectPrivacy(ctx, actOn)
+		r.closeVisibleTerminal(ctx)
+		done := false
+		if f, ok := r.s.Memory().GetFact("privacy:" + actOn); ok {
+			done, _ = f.Value.(bool)
+		}
+		if done {
+			return r.finish(executionengine.StatusCompleted, fmt.Sprintf("%s: the %s policy file is in place (telemetry and AI features, on-device AI included, off)", r.ep.Request, res.ConceptName))
+		}
+		return r.fail(ctx, fmt.Sprintf("%s: the policy of the %s could not be written and read back, so its telemetry and AI features are not confirmed off", r.ep.Request, res.ConceptName))
+	}
+	// Updating the packages ("update packages", "upgrade packages"): a
+	// person opens a terminal and runs the update there, visibly — it is not
+	// done in the background unless the request asked to work behind the
+	// scenes ("in the background", "without a terminal", "maximally").
+	if (res.ActionID == "act.update" || res.ActionID == "act.upgrade") && !r.deps.BehindTheScenes {
+		if handled, err := r.packageUpdateStep(ctx, res, actOn); handled {
+			return err
+		}
 	}
 	// Editing in Neovim when nvim is on screen in a terminal ("delete this
 	// line in neovim" -> dd, "save and quit" -> :wq, "insert hello at the top"
@@ -3986,6 +4019,14 @@ func (r *Runner) actAndVerifyOnce(ctx context.Context, res *Resolution, plan Pla
 	// frame before aiming. A moved thing is aimed at where it is now; a gone
 	// thing stops the attempt instead of clicking where it was.
 	r.interrupted, r.interruptDismissed = nil, false
+	// Changing the background's color: if windows cover the desktop, minimize
+	// them first — the color change is then seen and verified on the
+	// desktop's own pixels (and the windows are shown again when done).
+	if plan.Primitive == "act.run" && isColorSetting(res) && (isBackgroundThing(r.s.graph, res.ConceptID) || isBackgroundThing(r.s.graph, res.ActOn)) {
+		if host, _ := plan.Params["host"].(bool); host {
+			r.uncoverDesktopForBackground(ctx)
+		}
+	}
 	if fresh, note, ok := r.revalidateInstance(ctx, inst.ConceptID, inst); !ok {
 		att.Outcome = "error"
 		att.Note = note
@@ -6693,6 +6734,11 @@ func (r *Runner) actualDur() string {
 
 func (r *Runner) finish(status, msg string) error {
 	r.setPhase(PhaseDone)
+	if n := len(r.bgHidden); n > 0 {
+		msg += fmt.Sprintf(" (the desktop was covered by %d window(s): the covering window(s) were minimized first, the color verified on the desktop's own pixels, then the window(s) shown again)", n)
+	}
+	r.restoreBackgroundWindows(r.taskCtx())
+	r.bgHidden = nil
 	r.ep.Outcome = status
 	r.ep.Summary = msg
 	r.event(status, "", "", msg)

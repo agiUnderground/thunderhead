@@ -732,6 +732,13 @@ func resolveLocalCtx(g *Graph, text string, rc ResolveContext) *Resolution {
 	if res := officialWebsiteRequest(g, text); res != nil {
 		return withSemantics(g, text, res)
 	}
+	// A word that is no concept of the space but a near miss of one ("worksp"
+	// → workspace, "backgrnd" → background, "term" → terminal): the closest
+	// known word is read in its place, scaled by how close it is.
+	if expanded := fuzzyExpandRequest(g, text); expanded != text {
+		logf("fuzzy concept match: %q → %q", text, expanded)
+		text = expanded
+	}
 	// Strip quoted literals and explicit name values ("named photos",
 	// "called terminal") before matching objects/actions so user-supplied
 	// names never hijack the target concept or action.
@@ -3969,4 +3976,203 @@ func activeWindowAction(g *Graph, res *Resolution, text string) *Resolution {
 	res.Params["window"] = "active"
 	res.Reason = fmt.Sprintf("the window on screen (active window) is what the %s acts on", res.ActionName)
 	return res
+}
+
+
+// ---- Fuzzy concept words -----------------------------------------------------
+
+var fuzzyWordRe = regexp.MustCompile(`[A-Za-z]{4,}`)
+
+// fuzzyStopWords are common English words that are never corrected to a
+// concept ("with" is not "width", "that" is not "chat").
+var fuzzyStopWords = map[string]bool{
+	"please": true, "could": true, "would": true, "should": true, "about": true,
+	"there": true, "where": true, "which": true, "what": true, "when": true,
+	"with": true, "into": true, "onto": true, "over": true, "under": true,
+	"inside": true, "within": true, "after": true, "before": true, "again": true,
+	"still": true, "using": true, "named": true, "called": true, "have": true,
+	"does": true, "then": true, "just": true, "only": true, "some": true,
+	"more": true, "most": true, "very": true, "this": true, "that": true,
+	"these": true, "those": true, "from": true, "your": true, "mine": true,
+	"want": true, "need": true, "like": true, "here": true,
+	"everything": true, "something": true, "anything": true, "nothing": true,
+	"everyone": true, "somewhere": true, "anywhere": true,
+}
+
+// wordEditDistance is the Levenshtein distance between two short words.
+func wordEditDistance(a, b string) int {
+	la, lb := len(a), len(b)
+	if la == 0 {
+		return lb
+	}
+	if lb == 0 {
+		return la
+	}
+	prev := make([]int, lb+1)
+	cur := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		cur[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			m := prev[j] + 1
+			if v := cur[j-1] + 1; v < m {
+				m = v
+			}
+			if v := prev[j-1] + cost; v < m {
+				m = v
+			}
+			cur[j] = m
+		}
+		prev, cur = cur, prev
+	}
+	return prev[lb]
+}
+
+// fuzzyWordScore grades how close a word is to a known concept word: a prefix
+// of it ("worksp" → workspace, "term" → terminal) or a small edit distance
+// ("backgrnd" → background). 0 when it is not close enough.
+func fuzzyWordScore(t, a string) float64 {
+	if t == a {
+		return 1
+	}
+	if len(t) >= 4 && len(a) > len(t) && strings.HasPrefix(a, t) && len(a)-len(t) <= 4 {
+		return 0.85 + 0.14*float64(len(t))/float64(len(a))
+	}
+	if len(a) >= 4 && len(t) > len(a) && strings.HasPrefix(t, a) && len(t)-len(a) <= 2 {
+		return 0.70 + 0.20*float64(len(a))/float64(len(t))
+	}
+	maxl := len(t)
+	if len(a) > maxl {
+		maxl = len(a)
+	}
+	// Two edits on a long word ("backgrnd" → background): a single edit is
+	// too often a different word of its own ("finals" is not "final").
+	d := wordEditDistance(t, a)
+	if maxl >= 8 && d >= 2 && d <= 2 {
+		if s := 1 - float64(d)/float64(maxl); s >= 0.72 {
+			return s
+		}
+	}
+	return 0
+}
+
+// fuzzyExpandRequest replaces a word that names no concept of the space by
+// the concept word it is a near miss of: prefix or small edit distance,
+// unique enough that the reading is not a guess between two concepts.
+// Paths, file names, numbers and words that are already known are untouched.
+func fuzzyExpandRequest(g *Graph, text string) string {
+	if g == nil || text == "" {
+		return text
+	}
+	// What counts as a known word: the single-word aliases and names of the
+	// concepts (a word that is only part of a longer phrase — "term" in
+	// "search term" — does not make "term" untouchable: it is abbreviated
+	// "terminal").
+	known := map[string]bool{"open": true}
+	for _, c := range g.Concepts() {
+		for _, al := range append([]string{c.Name}, c.Aliases...) {
+			ws := Tokenize(al)
+			if len(ws) == 1 {
+				known[ws[0]] = true
+			}
+		}
+	}
+	for w := range actionWords_ {
+		known[w] = true
+	}
+	for _, m := range reNamedPhrase.FindAllStringIndex(text, -1) {
+		for _, w := range Tokenize(text[m[0]:m[1]]) {
+			known[w] = true
+		}
+	}
+	for _, p := range pathsIn(text) {
+		for _, w := range Tokenize(p) {
+			known[w] = true
+		}
+	}
+	var aliasWords []string
+	seen := map[string]bool{}
+	for _, c := range g.Concepts() {
+		if c.Kind == KindAction {
+			continue
+		}
+		for _, al := range append([]string{c.Name}, c.Aliases...) {
+			for _, w := range Tokenize(al) {
+				if len(w) >= 4 && !seen[w] {
+					seen[w] = true
+					aliasWords = append(aliasWords, w)
+				}
+			}
+		}
+	}
+	changed := false
+	out := fuzzyWordRe.ReplaceAllStringFunc(text, func(word string) string {
+		low := strings.ToLower(word)
+		if known[low] || fuzzyStopWords[low] || shellVerbPrograms[low] || clauseFillers[low] {
+			return word
+		}
+		// "term" means the terminal when it is the thing opened ("open term").
+		if low == "term" && reOpenTerm.MatchString(text) {
+			changed = true
+			if word[0] >= 'A' && word[0] <= 'Z' {
+				return "Terminal"
+			}
+			return "terminal"
+		}
+		best, bestScore, second := "", 0.0, 0.0
+		for _, a := range aliasWords {
+			sc := fuzzyWordScore(low, a)
+			if sc == 0 {
+				continue
+			}
+			if best != "" && sameFuzzyFamily(low, best, a) {
+				if sc > bestScore {
+					best, bestScore = a, sc
+				}
+				continue
+			}
+			if sc > bestScore {
+				second = bestScore
+				best, bestScore = a, sc
+			} else if sc > second {
+				second = sc
+			}
+		}
+		if best == "" || bestScore < 0.72 || second >= bestScore-0.04 {
+			return word
+		}
+		changed = true
+		if word[0] >= 'A' && word[0] <= 'Z' {
+			return strings.ToUpper(best[:1]) + best[1:]
+		}
+		return best
+	})
+	if !changed {
+		return text
+	}
+	return out
+}
+
+
+// reOpenTerm matches a request that opens/acts on a program called "term"
+// (the abbreviation of terminal).
+var reOpenTerm = regexp.MustCompile(`(?i)^\s*(?:please\s+)?(?:open|launch|start|close|minimize|restore|focus|maximize|switch\s+to)\s+(?:the\s+)?term\b`)
+
+// sameFuzzyFamily reports whether two alias words are the same word family
+// for a token ("workspace" and "workspaces" for "worksp"): only the closest
+// of them competes.
+func sameFuzzyFamily(tok, a, b string) bool {
+	if strings.HasPrefix(a, tok) && strings.HasPrefix(b, tok) {
+		return true
+	}
+	if strings.HasPrefix(tok, a) && strings.HasPrefix(tok, b) {
+		return true
+	}
+	return false
 }

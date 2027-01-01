@@ -479,6 +479,14 @@ func (d *fakeFSDesktop) runLine(line string) {
 		if strings.Contains(core, "column -t") || strings.Contains(core, "awk ") {
 			term.lines = append(term.lines, "-- table --")
 		}
+	case core == "apt-get update":
+		term.lines = append(term.lines, "Hit:1 http://archive.ubuntu.com/ubuntu noble InRelease")
+		term.lines = append(term.lines, "Reading package lists... Done")
+	case strings.HasPrefix(core, "ping "):
+		host := strings.Fields(core)[1]
+		term.lines = append(term.lines, "PING "+host+" ("+host+") 56(84) bytes of data.")
+		term.lines = append(term.lines, "64 bytes from "+host+": icmp_seq=1 ttl=59 time=4.21 ms")
+		term.lines = append(term.lines, "4 packets transmitted, 4 received, 0% packet loss")
 	case core == "uname -a":
 		term.lines = append(term.lines, "Linux testhost 7.0.0-56-generic #56-Ubuntu SMP PREEMPT_DYNAMIC x86_64 GNU/Linux")
 	case core == "uname -r":
