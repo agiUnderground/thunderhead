@@ -10,10 +10,14 @@
 //! changing one goes through [`Graph::update_concept`] /
 //! [`Graph::update_edge`], which clone-and-replace the shared value.
 
+// Every module starts with this glob (PORTING.md); this foundation file only
+// defines the core types, so nothing is imported from the crate root.
+#[allow(unused_imports)]
 use crate::*;
 
-pub use th_core::{Point, Rect, Rgb};
+pub use th_core::{Ctx, Frame, Point, Rect, Rgb};
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -399,7 +403,12 @@ impl Graph {
 
     /// Insert or replace a concept and apply defaults (kind `abstract`,
     /// prior 0.5, false-positive 0.3 when left unset).
-    pub fn add_concept(&self, mut c: Concept) -> Arc<Concept> {
+    ///
+    /// Accepts the concept by value, by reference or as an `Arc` (`impl
+    /// Borrow<Concept>`), so both `g.add_concept(concept)` and
+    /// `g.add_concept(&concept)` work.
+    pub fn add_concept<C: Borrow<Concept>>(&self, c: C) -> Arc<Concept> {
+        let mut c = c.borrow().clone();
         if c.kind.is_empty() {
             c.kind = KIND_ABSTRACT.to_string();
         }
@@ -838,6 +847,12 @@ impl Graph {
             }
         }
         out
+    }
+
+    /// Whether some concept already has the alias (Go's `aliasTaken`).
+    pub fn alias_taken(&self, alias: &str) -> bool {
+        let inner = self.rd();
+        inner.concepts.values().any(|c| c.aliases.iter().any(|a| a == alias))
     }
 
     /// A bounded, high-signal subgraph within `depth` hops of `id` (at most
@@ -1323,6 +1338,18 @@ mod tests {
         assert_eq!(e.meta_float("i"), 3.0);
         assert_eq!(e.meta_where().and_then(|m| m.get("x")), Some(&Value::String("y".into())));
         assert_eq!(e.key(), "|>");
+    }
+
+    #[test]
+    fn alias_taken_scans_every_concept() {
+        let g = Graph::new();
+        g.add_concept(Concept { id: "a".into(), aliases: vec!["alpha".into()], ..Default::default() });
+        assert!(g.alias_taken("alpha"));
+        assert!(!g.alias_taken("beta"));
+        // Both call styles compile.
+        let _ = g.add_concept(Concept { id: "b".into(), ..Default::default() });
+        let c = Concept { id: "c".into(), ..Default::default() };
+        let _ = g.add_concept(&c);
     }
 
     #[test]

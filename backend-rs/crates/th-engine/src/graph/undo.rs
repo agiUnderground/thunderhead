@@ -13,6 +13,7 @@ use crate::*;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use th_core::Ctx;
 use std::time::Duration;
 
 fn undo_re() -> &'static Regex {
@@ -56,7 +57,7 @@ impl Space {
         let mut steps: Vec<InverseStep> = Vec::new();
         let mut skipped: Vec<String> = Vec::new();
         let eps: Vec<Episode> = {
-            let st = self.state();
+            let st = self.lock_state();
             st.episodes
                 .iter()
                 .filter(|rec| rec.task_id == task_id)

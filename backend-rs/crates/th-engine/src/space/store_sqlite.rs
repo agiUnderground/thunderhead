@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -418,7 +418,7 @@ impl Store for SQLiteStore {
                     source: row.get(2)?,
                     tp: row.get(3)?,
                     fp: row.get(4)?,
-                    fn_: row.get(5)?,
+                    fn_count: row.get(5)?,
                     runs: row.get(6)?,
                     total_latency: duration_from_nanos(latency),
                     samples: row.get(8)?,
@@ -440,7 +440,7 @@ impl Store for SQLiteStore {
                     sc.source,
                     sc.tp,
                     sc.fp,
-                    sc.fn_,
+                    sc.fn_count,
                     sc.runs,
                     sc.total_latency.as_nanos().min(i64::MAX as u128) as i64,
                     sc.samples,
@@ -731,14 +731,6 @@ pub fn open_sqlite_store_shared(path: &str) -> anyhow::Result<Arc<dyn Store>> {
     Ok(Arc::new(SQLiteStore::open(path)?))
 }
 
-/// Helper for callers that want to check a row's existence without caring
-/// about the value (kept for parity with Go's `sql.ErrNoRows` handling).
-#[allow(dead_code)]
-fn row_exists(conn: &Connection, q: &str, args: impl rusqlite::Params) -> anyhow::Result<bool> {
-    let found: Option<i64> = conn.query_row(q, args, |r| r.get(0)).optional()?;
-    Ok(found.is_some())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -889,7 +881,7 @@ mod tests {
             source: "runtime".into(),
             tp: 4,
             fp: 1,
-            fn_: 2,
+            fn_count: 2,
             runs: 3,
             total_latency: Duration::from_millis(30),
             samples: 7,
@@ -899,7 +891,7 @@ mod tests {
         let list = s.load_scores().expect("load");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].prober_id, "pixel.regions");
-        assert_eq!(list[0].fn_, 2);
+        assert_eq!(list[0].fn_count, 2);
         assert_eq!(list[0].total_latency, Duration::from_millis(30));
         assert_eq!(list[0].samples, 7);
         // Upsert on the primary key.

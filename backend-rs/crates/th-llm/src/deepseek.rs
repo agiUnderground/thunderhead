@@ -21,7 +21,7 @@ use th_core::Ctx;
 use crate::http::{apply_auth, build_http_client, ctx_check, http_error_text};
 use crate::provider::{
     ChatCompletionRequest, ChatCompletionResponse, ChatCompletionStream, ChatCompletionStreamResponse,
-    Client, Message, ProviderConfig, TokenEstimate,
+    Client, Message, ProviderConfig, TokenEstimate, wire_messages,
 };
 use crate::stream::{SseDecoder, StreamStyle};
 use crate::LlmError;
@@ -108,7 +108,7 @@ impl DeepSeekClient {
         if !req.model.is_empty() {
             body.insert("model".to_string(), json!(req.model));
         }
-        body.insert("messages".to_string(), json!(req.messages));
+        body.insert("messages".to_string(), Value::Array(wire_messages(&req.messages)));
         if req.temperature != 0.0 {
             body.insert("temperature".to_string(), json!(req.temperature));
         }

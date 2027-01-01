@@ -60,7 +60,7 @@ pub struct Resolution {
 /// Attempt is one try of acting on a recognized instance and verifying the
 /// expected outcome. Failed attempts are kept with the reason they failed so
 /// successful and failed branches can both be reused later.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Attempt {
     pub index: i32,
@@ -95,8 +95,33 @@ pub struct Attempt {
     pub windows_after: Vec<u32>,
 }
 
+impl Default for Attempt {
+    fn default() -> Self {
+        Attempt {
+            index: 0,
+            instance_id: String::new(),
+            rect: Rect::default(),
+            posterior: 0.0,
+            action_id: String::new(),
+            at: zero_time(),
+            outcome: String::new(),
+            no_effect: false,
+            note: String::new(),
+            chain: Vec::new(),
+            plan_edge: String::new(),
+            latency_ms: 0,
+            goal: String::new(),
+            text: String::new(),
+            concept_id: String::new(),
+            window_id: 0,
+            windows_before: Vec::new(),
+            windows_after: Vec::new(),
+        }
+    }
+}
+
 /// ExpectationState tracks one expected consequence of an action over time.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ExpectationState {
     pub concept_id: String,
@@ -141,9 +166,39 @@ pub struct ExpectationState {
     pub settling: bool,
 }
 
+impl Default for ExpectationState {
+    fn default() -> Self {
+        ExpectationState {
+            concept_id: String::new(),
+            concept_name: String::new(),
+            relation: String::new(),
+            group: String::new(),
+            target: String::new(),
+            gone: false,
+            hidden: false,
+            window_id: 0,
+            match_size: false,
+            inside_work: false,
+            want: String::new(),
+            want_color: String::new(),
+            may_hold: false,
+            optional: false,
+            min_ms: 0,
+            max_ms: 0,
+            status: String::new(),
+            actual_ms: 0,
+            posterior: 0.0,
+            rect: Rect::default(),
+            test: None,
+            polls: 0,
+            settling: false,
+        }
+    }
+}
+
 /// TimelineEvent is a dated step of an episode; expectation events carry the
 /// time window they were expected in and the time they actually took.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TimelineEvent {
     pub seq: i32,
@@ -165,6 +220,23 @@ pub struct TimelineEvent {
     pub actual_ms: i64,
 }
 
+impl Default for TimelineEvent {
+    fn default() -> Self {
+        TimelineEvent {
+            seq: 0,
+            at: zero_time(),
+            offset_ms: 0,
+            kind: String::new(),
+            concept: String::new(),
+            prober: String::new(),
+            note: String::new(),
+            expect_min_ms: 0,
+            expect_max_ms: 0,
+            actual_ms: 0,
+        }
+    }
+}
+
 /// EpisodeEffect is a change a step made to the file system: undo reads it to
 /// reverse the step (a created folder or file is removed, a renamed entry is
 /// renamed back; a deleted file's content is not kept, so it cannot be
@@ -182,7 +254,7 @@ pub struct EpisodeEffect {
 
 /// Episode is one engine run: the request, how it was conceptualized, what
 /// was recognized, which actions were tried and what came of them.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Episode {
     pub id: String,
@@ -213,13 +285,41 @@ pub struct Episode {
     pub semantics: Option<Box<SemanticFrame>>,
 }
 
+impl Default for Episode {
+    fn default() -> Self {
+        Episode {
+            id: String::new(),
+            task_id: String::new(),
+            request: String::new(),
+            phase: String::new(),
+            outcome: String::new(),
+            summary: String::new(),
+            started_at: zero_time(),
+            updated_at: zero_time(),
+            target: None,
+            effects: Vec::new(),
+            attempts: Vec::new(),
+            plans: Vec::new(),
+            expectations: Vec::new(),
+            on_screen: Vec::new(),
+            instances: Vec::new(),
+            chain: Vec::new(),
+            frame: None,
+            timeline: Vec::new(),
+            llm_requests: 0,
+            semantics: None,
+        }
+    }
+}
+
 /// ScoreView is a compact prober score.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ScoreView {
     pub tp: i32,
     pub fp: i32,
-    pub fn_: i32,
+    #[serde(rename = "fn")]
+    pub fn_count: i32,
     pub precision: f64,
     pub recall: f64,
     pub f1: f64,
@@ -230,13 +330,13 @@ pub struct ScoreView {
 /// outcomes yet).
 pub fn score_view(s: Option<&ProberScore>) -> Option<ScoreView> {
     let s = s?;
-    if s.tp + s.fp + s.fn_ == 0 {
+    if s.tp + s.fp + s.fn_count == 0 {
         return None;
     }
     Some(ScoreView {
         tp: s.tp,
         fp: s.fp,
-        fn_: s.fn_,
+        fn_count: s.fn_count,
         precision: round_to(s.precision(), 3),
         recall: round_to(s.recall(), 3),
         f1: round_to(s.f1(), 3),
@@ -295,7 +395,7 @@ pub struct SnapshotThresholds {
 }
 
 /// Snapshot is the complete live state of the engine for the UI.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Snapshot {
     pub engine: EngineInfo,
@@ -311,7 +411,7 @@ pub struct Snapshot {
     pub beliefs: Vec<BeliefView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entropy: Option<EntropyReport>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "entropyAreas", skip_serializing_if = "Vec::is_empty")]
     pub areas: Vec<HighEntropyRegion>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub foci: Vec<Focus>,
@@ -321,6 +421,31 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<StepView>,
     pub thresholds: SnapshotThresholds,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Snapshot {
+            engine: EngineInfo::default(),
+            env: String::new(),
+            phase: String::new(),
+            updated_at: zero_time(),
+            concepts: 0,
+            edges: 0,
+            task: None,
+            frame: None,
+            on_screen: Vec::new(),
+            probers: Vec::new(),
+            beliefs: Vec::new(),
+            entropy: None,
+            areas: Vec::new(),
+            foci: Vec::new(),
+            prototypes: 0,
+            memory: None,
+            step: None,
+            thresholds: SnapshotThresholds::default(),
+        }
+    }
 }
 
 pub(crate) fn is_false(b: &bool) -> bool {

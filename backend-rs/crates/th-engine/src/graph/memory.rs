@@ -9,7 +9,7 @@ use std::time::Duration;
 
 /// TrackedConcept is a concept instance tracked across frames and tasks in
 /// working memory (pure symbolic/spatial state — never raw images).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TrackedConcept {
     pub id: String,
@@ -29,6 +29,26 @@ pub struct TrackedConcept {
     pub label: String,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub meta: HashMap<String, serde_json::Value>,
+}
+
+impl Default for TrackedConcept {
+    fn default() -> Self {
+        TrackedConcept {
+            id: String::new(),
+            concept_id: String::new(),
+            concept_name: String::new(),
+            rect: Rect::default(),
+            prev_rect: Rect::default(),
+            posterior: 0.0,
+            state: String::new(),
+            first_seen: zero_time(),
+            last_seen: zero_time(),
+            last_changed: zero_time(),
+            seen_count: 0,
+            label: String::new(),
+            meta: HashMap::new(),
+        }
+    }
 }
 
 /// MemoryFact is a compact, timestamped fact the engine knows about the
@@ -72,7 +92,7 @@ impl MemoryFact {
 /// WorldEvent is a structured, causally-linked entry in the cross-episode
 /// world timeline (concept appeared/moved/disappeared, action taken, fact
 /// learned).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorldEvent {
     pub seq: i64,
@@ -93,6 +113,23 @@ pub struct WorldEvent {
     pub cause_seq: i64,
     #[serde(skip_serializing_if = "is_zero_i64")]
     pub duration_ms: i64,
+}
+
+impl Default for WorldEvent {
+    fn default() -> Self {
+        WorldEvent {
+            seq: 0,
+            at: zero_time(),
+            kind: String::new(),
+            concept_id: String::new(),
+            concept_name: String::new(),
+            entity_id: String::new(),
+            rect: None,
+            summary: String::new(),
+            cause_seq: 0,
+            duration_ms: 0,
+        }
+    }
 }
 
 /// MemoryView is the compact JSON snapshot of working memory and world
@@ -244,7 +281,7 @@ impl ConceptMemory {
     /// Updates tracked concept entities from a full observation's identified
     /// instances, emitting structured appeared/moved/resized/disappeared
     /// events on the world timeline.
-    pub fn sync_observation(&self, at: DateTime<Utc>, instances: &[Arc<Instance>], g: Option<&Graph>) {
+    pub fn sync_observation(&self, at: DateTime<Utc>, instances: &[Arc<Instance>], g: &Graph) {
         let _ = g;
         let at = if is_zero_time(&at) { Utc::now() } else { at };
         let mut inner = self.lock();
@@ -570,7 +607,8 @@ impl ConceptMemory {
                 ..Default::default()
             });
         }
-        self.record_fact_revision(&prev, existed, &fact, ttl, meta);
+        let action_seq = inner.recent_action_cause(&fact.updated_at);
+        self.record_fact_revision(&prev, existed, &fact, ttl, meta, action_seq);
         if inner.facts.len() > 128 {
             // Drop oldest fact.
             let old_key = inner
@@ -585,7 +623,15 @@ impl ConceptMemory {
     }
 
     /// Appends a revision when a fact appears or its value/concept changes.
-    pub(crate) fn record_fact_revision(&self, prev: &Option<MemoryFact>, existed: bool, fact: &MemoryFact, ttl: Duration, meta: RevisionMeta) {
+    pub(crate) fn record_fact_revision(
+        &self,
+        prev: &Option<MemoryFact>,
+        existed: bool,
+        fact: &MemoryFact,
+        ttl: Duration,
+        meta: RevisionMeta,
+        action_seq: i64,
+    ) {
         let revs = self.revisions();
         let concept_changed = match prev {
             Some(p) => existed && p.concept_id != fact.concept_id,
@@ -603,9 +649,8 @@ impl ConceptMemory {
         if !ttl.is_zero() {
             data.insert("ttlMs".to_string(), serde_json::json!(ttl.as_millis() as i64));
         }
-        let seq = self.lock().recent_action_cause(&fact.updated_at);
-        if seq > 0 {
-            data.insert("actionSeq".to_string(), serde_json::json!(seq));
+        if action_seq > 0 {
+            data.insert("actionSeq".to_string(), serde_json::json!(action_seq));
         }
         let mut m2 = meta.clone();
         if m2.cause.is_empty() {
@@ -682,14 +727,14 @@ impl ConceptMemory {
     }
 
     /// Returns currently present tracked entities matching conceptID (or IsA).
-    pub fn present(&self, concept_id: &str, g: Option<&Graph>) -> Vec<TrackedConcept> {
+    pub fn present(&self, concept_id: &str, g: &Graph) -> Vec<TrackedConcept> {
         let inner = self.lock();
         let mut out: Vec<TrackedConcept> = Vec::new();
         for ent in inner.entities.values() {
             if ent.state != "present" {
                 continue;
             }
-            if ent.concept_id == concept_id || g.map(|g| g.is_a(&ent.concept_id, concept_id)).unwrap_or(false) {
+            if ent.concept_id == concept_id || g.is_a(&ent.concept_id, concept_id) {
                 out.push(ent.clone());
             }
         }
@@ -698,11 +743,11 @@ impl ConceptMemory {
     }
 
     /// Returns the most recently seen tracked entity for conceptID.
-    pub fn remembered(&self, concept_id: &str, g: Option<&Graph>) -> Option<TrackedConcept> {
+    pub fn remembered(&self, concept_id: &str, g: &Graph) -> Option<TrackedConcept> {
         let inner = self.lock();
         let mut best: Option<TrackedConcept> = None;
         for ent in inner.entities.values() {
-            if ent.concept_id != concept_id && !g.map(|g| g.is_a(&ent.concept_id, concept_id)).unwrap_or(false) {
+            if ent.concept_id != concept_id && !g.is_a(&ent.concept_id, concept_id) {
                 continue;
             }
             let better = match &best {
@@ -871,7 +916,8 @@ mod tests {
             use chrono::TimeZone;
             Utc.with_ymd_and_hms(2026, 7, 1, 14, 0, 0).unwrap()
         };
-        mem.sync_observation(t0, &[ident(C_WINDOW, Rect::new(100, 100, 400, 300))], None);
+        let g = Graph::new();
+        mem.sync_observation(t0, &[ident(C_WINDOW, Rect::new(100, 100, 400, 300))], &g);
         let entities = mem.snapshot().entities;
         assert_eq!(entities.len(), 1, "entities = {:?}", entities);
         let id = entities[0].id.clone();
@@ -883,7 +929,7 @@ mod tests {
         mem.sync_observation(
             t0 + chrono::Duration::milliseconds(100),
             &[ident(C_WINDOW, Rect::new(150, 120, 450, 320))],
-            None,
+            &g,
         );
         let h = mem.revisions().list(REV_SCOPE_ENTITY, &id);
         assert_eq!(h.len(), 2, "entity history after move = {:?}", h);
@@ -897,7 +943,7 @@ mod tests {
         mem.sync_observation(
             t0 + chrono::Duration::milliseconds(200),
             &[ident(C_WINDOW, Rect::new(180, 150, 480, 350))],
-            None,
+            &g,
         );
         let h = mem.revisions().list(REV_SCOPE_ENTITY, &id);
         assert_eq!(h.len(), 2, "rapid move should coalesce: {:?}", h);
@@ -908,13 +954,13 @@ mod tests {
         mem.sync_observation(
             t0 + chrono::Duration::seconds(2),
             &[ident(C_WINDOW, Rect::new(250, 180, 550, 380))],
-            None,
+            &g,
         );
         let h = mem.revisions().list(REV_SCOPE_ENTITY, &id);
         assert_eq!(h.len(), 3, "entity history after slow move = {:?}", h);
 
         // Disappearing changes the state to gone.
-        mem.sync_observation(t0 + chrono::Duration::seconds(3), &[], None);
+        mem.sync_observation(t0 + chrono::Duration::seconds(3), &[], &g);
         let h = mem.revisions().list(REV_SCOPE_ENTITY, &id);
         assert_eq!(h.len(), 4, "entity history after disappear = {:?}", h);
         let ch = &h[h.len() - 1].changes[0];

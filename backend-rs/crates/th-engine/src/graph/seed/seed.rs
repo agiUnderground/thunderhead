@@ -98,6 +98,16 @@ pub fn split_comma(s: &str) -> Vec<&str> {
     s.split(',').collect()
 }
 
+/// A JSON number for a float64 value: integral values become integers, as
+/// Go's `encoding/json` writes them.
+pub fn json_num(x: f64) -> Value {
+    if x.is_finite() && x == x.trunc() && x.abs() < 1e15 {
+        json!(x as i64)
+    } else {
+        json!(x)
+    }
+}
+
 /// Reports whether the list holds the value (Go `containsString`).
 pub fn list_contains(list: &[String], v: &str) -> bool {
     list.iter().any(|x| x == v)
@@ -113,6 +123,12 @@ pub fn sprintf1(fmt: &str, arg: impl AsRef<str>) -> String {
     fmt.replace("%s", arg.as_ref())
 }
 
+/// Formats a template with two `%s` placeholders (Go `fmt.Sprintf(f, a, b)`).
+pub fn sprintf2(fmt: &str, a: impl AsRef<str>, b: impl AsRef<str>) -> String {
+    fmt.replacen("%s", a.as_ref(), 1)
+        .replacen("%s", b.as_ref(), 1)
+}
+
 /// Reads a string metadata value of an edge (Go `e.MetaString(k)`).
 pub fn edge_meta_string(e: &Edge, k: &str) -> String {
     e.meta_string(k)
@@ -120,9 +136,7 @@ pub fn edge_meta_string(e: &Edge, k: &str) -> String {
 
 /// Sets a metadata value on an edge (Go `e.Meta[k] = v`).
 pub fn edge_meta_set(e: &mut Edge, k: &str, v: Value) {
-    let mut meta = e.meta.clone().unwrap_or_default();
-    meta.insert(k.to_string(), v);
-    e.meta = Some(meta);
+    e.meta.insert(k.to_string(), v);
 }
 
 /// Builds a concept from an id, name, description, kind and options and adds
@@ -158,44 +172,31 @@ pub fn add_edge(
     p: f64,
     meta: Option<Value>,
 ) -> Arc<Edge> {
-    let meta = meta.and_then(|v| match v {
-        Value::Object(m) => Some(m.into_iter().collect::<HashMap<String, Value>>()),
-        _ => None,
-    });
+    let meta: HashMap<String, Value> = match meta {
+        Some(Value::Object(m)) => m.into_iter().collect(),
+        _ => HashMap::new(),
+    };
     g.add_edge(from, to, relation, p, meta)
 }
 
 /// Reports whether the graph holds a concept with this id (Go
 /// `_, ok := g.Get(id)`).
 pub fn has(g: &Graph, id: &str) -> bool {
-    g.concept(id).is_some()
+    g.get(id).is_some()
 }
 
 /// Mutates an existing concept in place (Go mutates the `*Concept` returned
 /// by `g.Get`). Does nothing when the concept is absent.
 pub fn with_concept(g: &Graph, id: &str, f: impl FnOnce(&mut Concept)) {
-    let Some(c) = g.concept(id) else {
-        return;
-    };
-    let mut c = (*c).clone();
-    f(&mut c);
-    g.add_concept(&c);
+    g.update_concept(id, f);
 }
 
 /// Mutates the edges leaving `from` with `relation` (Go iterates
 /// `g.Out(from, rel)` and assigns fields of each edge).
 pub fn map_edges_out(g: &Graph, from: &str, relation: &str, mut f: impl FnMut(&mut Edge)) {
     for e in g.out(from, relation) {
-        let mut e = (*e).clone();
-        f(&mut e);
-        replace_edge(g, &e);
+        g.update_edge(&e.id, |edge| f(edge));
     }
-}
-
-/// Stores a changed edge back in the graph.
-fn replace_edge(g: &Graph, e: &Edge) {
-    g.remove_edge(&e.from, &e.to, &e.relation);
-    g.add_edge(&e.from, &e.to, &e.relation, e.p, e.meta.clone());
 }
 
 /// SeedGraph builds the initial concept space: the fundamental concepts and

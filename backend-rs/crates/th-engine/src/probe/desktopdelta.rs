@@ -2,7 +2,7 @@
 
 use crate::*;
 
-use std::sync::Arc;
+use serde_json::json;
 
 /// Finds windows from what is no longer the desktop. The space remembers the
 /// bare desktop cell by cell (`learn_background`); a cluster of cells that
@@ -29,14 +29,8 @@ impl Prober for DesktopDeltaProber {
         Vec::new()
     }
 
-    fn probe(
-        &self,
-        ctx: &Ctx,
-        obs: &Arc<Observation>,
-        _px: &mut Pixels,
-        scope: &Scope,
-    ) -> anyhow::Result<Vec<Evidence>> {
-        let Some(s) = scope.space.as_ref() else {
+    fn probe(&self, ctx: &Ctx, obs: &Observation, _px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let Some(s) = scope.space.as_deref() else {
             return Ok(Vec::new());
         };
         let Some((bg_val, bg_known, bg_w)) = s.background_grid() else {
@@ -152,7 +146,7 @@ impl Prober for DesktopDeltaProber {
 impl DesktopDeltaProber {
     /// Reports whether the box is a panel: a band at the screen's edge that
     /// the panel prober already placed.
-    fn is_panel(&self, obs: &Arc<Observation>, box_: Rect) -> bool {
+    fn is_panel(&self, obs: &Observation, box_: Rect) -> bool {
         for pn in obs.evidence("desktop.panel") {
             if pn.rect.iou(&box_) > 0.3
                 || (pn.rect.w() >= obs.w / 2 && pn.rect.h() <= 60 && box_.h() <= 60)

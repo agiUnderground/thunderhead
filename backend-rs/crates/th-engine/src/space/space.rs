@@ -566,16 +566,17 @@ impl Space {
 
     /// Puts optional LLM calls into a brief cooldown and notes the failure in
     /// working memory without stopping the engine.
-    pub fn record_llm_failure(&self, err: Option<&str>) {
+    pub fn record_llm_failure(&self, err: Option<&anyhow::Error>) {
+        let msg = err.map(|e| e.to_string());
         {
             let mut st = self.lock_state();
             st.llm_backoff_until = Utc::now() + chrono::Duration::seconds(45);
-            if let Some(e) = err {
-                st.llm_last_err = e.to_string();
+            if let Some(m) = &msg {
+                st.llm_last_err = m.clone();
             }
         }
-        if let Some(e) = err {
-            self.memory.set_fact("llm.last-error", "", serde_json::json!(e), 1.0, "probe", Duration::from_secs(120));
+        if let Some(m) = msg {
+            self.memory.set_fact("llm.last-error", "", serde_json::json!(m), 1.0, "probe", Duration::from_secs(120));
         }
     }
 
@@ -608,7 +609,7 @@ impl Space {
         st.frame_seq += 1;
         let seq = st.frame_seq;
         let prev = st.frames.last().cloned();
-        let obs = match &prev {
+        let obs_owned = match &prev {
             Some(p) if img.is_some() && p.img.is_some() && !p.pix.is_empty() => {
                 let cur_img = img.as_ref().expect("checked above");
                 let prev_img = p.img.as_ref().expect("checked above");
@@ -616,23 +617,22 @@ impl Space {
                     // The very same capture handed over again (the frame did
                     // not change): its pixels are shared, not converted once
                     // more.
-                    Arc::new(Observation::new_with_pix(seq, img.clone(), Some(p.clone()), p.pix.clone(), p.w, p.h, true))
+                    Observation::new_with_pix(seq, img.clone(), Some(p.clone()), p.pix.clone(), p.w, p.h, true)
                 } else {
                     let (pix, w, h) = to_rgb(cur_img);
                     let same = w == p.w && h == p.h && pix_equal(&pix, &p.pix);
-                    Arc::new(Observation::new_with_pix(seq, img.clone(), Some(p.clone()), pix, w, h, same))
+                    Observation::new_with_pix(seq, img.clone(), Some(p.clone()), pix, w, h, same)
                 }
             }
-            _ => Observation::new_shared(seq, img.clone(), prev.clone()),
+            _ => Observation::new(seq, img.clone(), prev.clone()),
         };
+        let obs = Arc::new(obs_owned);
         if let Some(a) = self.arc_opt() {
             obs.set_space(a);
         }
-        obs.windows = windows.to_string();
-        obs.cursor_x = cursor.x;
-        obs.cursor_y = cursor.y;
-        obs.has_cursor = has_cursor;
-        obs.capture_latency = latency;
+        obs.set_windows(windows);
+        obs.set_cursor(cursor.x, cursor.y, has_cursor);
+        obs.set_capture_latency(latency);
         st.frames.push(obs.clone());
         let ring = st.config.frame_ring.max(1) as usize;
         if st.frames.len() > ring {
@@ -651,11 +651,11 @@ impl Space {
             st.frame_seq += 1;
             st.frame_seq
         };
-        let obs = Observation::new_shared(id, img, None);
+        let obs = Arc::new(Observation::new(id, img, None));
         if let Some(a) = self.arc_opt() {
             obs.set_space(a);
         }
-        obs.windows = windows.to_string();
+        obs.set_windows(windows);
         obs
     }
 
@@ -1013,7 +1013,7 @@ impl Space {
             // size) is a soft prior: it orders candidates and nudges a
             // confidence, never makes a thing appear the prober did not find.
             if let Some(hints) = self.visual_hints() {
-                apply_hints_to_evidence(obs, &px, &mut e, &hints);
+                apply_hints_to_evidence(obs, &px, &mut e, Some(&hints));
             }
             e.latency_ms = latency.as_micros() as f64 / 1000.0;
             obs.add(e);
@@ -1534,9 +1534,15 @@ impl Space {
         self.bg_any_known.load(Ordering::SeqCst)
     }
 
-    fn any_background_known_full(&self) -> bool {
+    /// The remembered desktop grid: cell colors, which cells are known and the
+    /// grid width (Go's direct `bgVal`/`bgKnown`/`bgW` access). None until a
+    /// grid exists.
+    pub fn background_grid(&self) -> Option<(Vec<Rgb>, Vec<bool>, i32)> {
         let bg = self.bg.lock().unwrap_or_else(|e| e.into_inner());
-        bg.known.iter().any(|k| *k)
+        if bg.vals.is_empty() || bg.w == 0 {
+            return None;
+        }
+        Some((bg.vals.clone(), bg.known.clone(), bg.w))
     }
 
     /// The remembered desktop image at a screen position. Takes no space lock

@@ -273,14 +273,14 @@ mod tests {
                     break;
                 }
                 buf.extend_from_slice(&chunk[..n]);
-                if header_end.is_none() {
-                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                        header_end = Some(pos + 4);
-                        let head = String::from_utf8_lossy(&buf[..pos]).to_string();
-                        for line in head.lines() {
-                            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                                content_length = v.trim().parse().unwrap_or(0);
-                            }
+                if header_end.is_none()
+                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                    for line in head.lines() {
+                        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            content_length = v.trim().parse().unwrap_or(0);
                         }
                     }
                 }

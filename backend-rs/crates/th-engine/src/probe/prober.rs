@@ -8,7 +8,7 @@
 use crate::*;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -300,14 +300,6 @@ struct ObsState {
     thumb: Option<Vec<u8>>,
 }
 
-/// Per-observation caches that other modules fill lazily.
-#[derive(Default)]
-pub(crate) struct LayersCache {
-    pub(crate) layers: Option<Arc<LayerModel>>,
-    pub(crate) at: i64,
-    pub(crate) announced: bool,
-}
-
 struct ObsFlags {
     read_text: AtomicBool,
     host_x11: AtomicBool,
@@ -330,13 +322,14 @@ pub struct Observation {
     pub w: i32,
     pub h: i32,
     pub pix: Vec<Rgb>,
-    pub cursor_x: i32,
-    pub cursor_y: i32,
-    pub has_cursor: bool,
-    pub windows: String,
-    pub capture_latency: Duration,
     /// Identical pixels to the previous frame (nothing changed on screen).
     pub same_pixels: bool,
+
+    windows: Mutex<String>,
+    cursor_x: AtomicI32,
+    cursor_y: AtomicI32,
+    has_cursor: AtomicBool,
+    capture_latency_nanos: AtomicU64,
 
     space_lock: OnceLock<Arc<Space>>,
     state: Mutex<ObsState>,
@@ -348,8 +341,9 @@ pub struct Observation {
     prev_ref: Mutex<Option<Arc<Observation>>>,
     diff_ref: Mutex<Option<Arc<Observation>>>,
     page_areas: Mutex<Option<Vec<Rect>>>,
-    /// Layer/occlusion model cache (filled by `layers.rs`).
-    pub(crate) layers_mu: Mutex<LayersCache>,
+    /// Layer/occlusion model cache: the `LayersCache` type and the
+    /// `Observation::layers` / `refresh_layers` methods live in `layers.rs`.
+    pub(crate) layers_cache: Mutex<LayersCache>,
 }
 
 impl std::fmt::Debug for Observation {
@@ -432,12 +426,12 @@ impl Observation {
             w,
             h,
             pix,
-            cursor_x: 0,
-            cursor_y: 0,
-            has_cursor: false,
-            windows: String::new(),
-            capture_latency: Duration::ZERO,
             same_pixels: same,
+            windows: Mutex::new(String::new()),
+            cursor_x: AtomicI32::new(0),
+            cursor_y: AtomicI32::new(0),
+            has_cursor: AtomicBool::new(false),
+            capture_latency_nanos: AtomicU64::new(0),
             space_lock: OnceLock::new(),
             state: Mutex::new(ObsState {
                 evidence: HashMap::new(),
@@ -466,7 +460,7 @@ impl Observation {
             prev_ref: Mutex::new(prev),
             diff_ref: Mutex::new(None),
             page_areas: Mutex::new(None),
-            layers_mu: Mutex::new(LayersCache::default()),
+            layers_cache: Mutex::new(LayersCache::default()),
         }
     }
 
@@ -505,6 +499,64 @@ impl Observation {
     /// The space this frame belongs to, if any.
     pub fn space(&self) -> Option<&Arc<Space>> {
         self.space_lock.get()
+    }
+
+    // ---- frame metadata set once by the space ---------------------------
+
+    /// The X11 window list JSON (diagnostics only, never evidence).
+    pub fn windows(&self) -> String {
+        self.windows.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Set the X11 window list JSON.
+    pub fn set_windows(&self, windows: impl Into<String>) {
+        *self.windows.lock().unwrap_or_else(|e| e.into_inner()) = windows.into();
+    }
+
+    /// Whether a window list is attached (cheap check without cloning it).
+    pub fn has_windows(&self) -> bool {
+        !self.windows.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// The pointer position and whether it is known.
+    pub fn cursor(&self) -> (i32, i32, bool) {
+        (
+            self.cursor_x.load(Ordering::SeqCst),
+            self.cursor_y.load(Ordering::SeqCst),
+            self.has_cursor.load(Ordering::SeqCst),
+        )
+    }
+
+    /// The pointer x coordinate.
+    pub fn cursor_x(&self) -> i32 {
+        self.cursor_x.load(Ordering::SeqCst)
+    }
+
+    /// The pointer y coordinate.
+    pub fn cursor_y(&self) -> i32 {
+        self.cursor_y.load(Ordering::SeqCst)
+    }
+
+    /// Whether the pointer position is known.
+    pub fn has_cursor(&self) -> bool {
+        self.has_cursor.load(Ordering::SeqCst)
+    }
+
+    /// Set the pointer position.
+    pub fn set_cursor(&self, x: i32, y: i32, has_cursor: bool) {
+        self.cursor_x.store(x, Ordering::SeqCst);
+        self.cursor_y.store(y, Ordering::SeqCst);
+        self.has_cursor.store(has_cursor, Ordering::SeqCst);
+    }
+
+    /// The capture latency of the frame.
+    pub fn capture_latency(&self) -> Duration {
+        Duration::from_nanos(self.capture_latency_nanos.load(Ordering::SeqCst))
+    }
+
+    /// Set the capture latency of the frame.
+    pub fn set_capture_latency(&self, d: Duration) {
+        self.capture_latency_nanos.store(d.as_nanos().min(u64::MAX as u128) as u64, Ordering::SeqCst);
     }
 
     // ---- flags mutable after creation ------------------------------------
@@ -750,7 +802,7 @@ impl Observation {
     /// Whether an evidence lies mostly inside an application window the
     /// window manager lists (and so is not the desktop).
     fn under_x11_window(&self, r: Rect) -> bool {
-        if self.windows.is_empty() || r.area() == 0 {
+        if !self.has_windows() || r.area() == 0 {
             return false;
         }
         for w in x11_windows_of(self) {
@@ -1070,7 +1122,7 @@ impl Observation {
             at: self.at,
             width: self.w,
             height: self.h,
-            latency_ms: self.capture_latency.as_micros() as f64 / 1000.0,
+            latency_ms: self.capture_latency().as_micros() as f64 / 1000.0,
             evidence: self.evidence_count(),
             prober_runs: runs.len() as i32,
             pixels_probed: self.pixels_probed() as i32,
@@ -1089,6 +1141,12 @@ impl Observation {
     /// The current evidence sequence number.
     pub fn evidence_seq(&self) -> i64 {
         self.lock_state().seq
+    }
+
+    /// The timestamp given to evidence published for this observation (Go's
+    /// `evidenceTime`, defined in layers.go).
+    pub fn evidence_time(&self) -> DateTime<Utc> {
+        Utc::now()
     }
 }
 

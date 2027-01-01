@@ -66,7 +66,7 @@ impl Change {
 /// element. Versions of one entity start at 1 and increase monotonically, so
 /// the latest state is always the highest version and the history can be
 /// traversed by version or by time.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Revision {
     /// Globally increasing order.
@@ -105,6 +105,27 @@ pub struct Revision {
     /// Extra metadata (version label, expected elements, …).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<HashMap<String, serde_json::Value>>,
+}
+
+impl Default for Revision {
+    fn default() -> Self {
+        Revision {
+            seq: 0,
+            scope: String::new(),
+            entity: String::new(),
+            version: 0,
+            at: zero_time(),
+            kind: String::new(),
+            cause: String::new(),
+            source: String::new(),
+            reason: String::new(),
+            confidence: 0.0,
+            anomaly: 0.0,
+            changes: Vec::new(),
+            snapshot: None,
+            data: None,
+        }
+    }
 }
 
 impl Revision {
@@ -211,7 +232,7 @@ fn format_go_float(f: f64) -> String {
 }
 
 /// RevisionQuery filters a revision search. Zero fields match everything.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct RevisionQuery {
     pub scope: String,
     pub entity: String,
@@ -228,6 +249,25 @@ pub struct RevisionQuery {
     pub limit: i32,
     /// Newest first.
     pub desc: bool,
+}
+
+impl Default for RevisionQuery {
+    fn default() -> Self {
+        RevisionQuery {
+            scope: String::new(),
+            entity: String::new(),
+            entity_prefix: String::new(),
+            kind: String::new(),
+            cause: String::new(),
+            source: String::new(),
+            since: zero_time(),
+            until: zero_time(),
+            min_anomaly: 0.0,
+            contains: String::new(),
+            limit: 0,
+            desc: false,
+        }
+    }
 }
 
 /// RevisionStats is a compact summary of the revision log.
@@ -388,6 +428,11 @@ impl RevisionLog {
         }
     }
 
+    fn now(&self) -> DateTime<Utc> {
+        let inner = self.mu.lock().unwrap_or_else(|e| e.into_inner());
+        inner.now()
+    }
+
     /// Overrides the time source (tests).
     pub fn set_clock<F: Fn() -> DateTime<Utc> + Send + Sync + 'static>(&self, f: F) {
         let mut inner = self.mu.lock().unwrap_or_else(|e| e.into_inner());
@@ -443,6 +488,8 @@ impl RevisionLog {
         let key = history_key(&rev.scope, &rev.entity);
 
         let mut inner = self.mu.lock().unwrap_or_else(|e| e.into_inner());
+        let flushed_seq = inner.flushed_seq;
+        let mut coalesced: Option<Revision> = None;
         {
             let h = inner.histories.entry(key.clone()).or_insert_with(|| EntityHistory {
                 scope: rev.scope.clone(),
@@ -454,42 +501,45 @@ impl RevisionLog {
                     if let Some(window) = coalesce {
                         if !window.is_zero()
                             && last.kind == rev.kind
-                            && last.seq > inner.flushed_seq
+                            && last.seq > flushed_seq
                             && rev.at >= last.at
                             && (rev.at - last.at).to_std().unwrap_or_default() <= window
                         {
                             let mut merged = (*last).clone();
                             merge_revision(&mut merged, &rev);
-                            let new_hash = revision_fingerprint(&merged);
-                            let seq = merged.seq;
-                            let arc = Arc::new(merged.clone());
-                            // Replace the mutated revision everywhere it is shared.
-                            if let Some(h) = inner.histories.get_mut(&key) {
-                                if let Some(last_slot) = h.revs.last_mut() {
-                                    *last_slot = arc.clone();
-                                }
-                                h.last_hash = new_hash;
-                            }
-                            for slot in inner.recent.iter_mut() {
-                                if let Some(r) = slot {
-                                    if r.seq == seq {
-                                        *slot = Some(arc.clone());
-                                    }
-                                }
-                            }
-                            for d in inner.dirty.iter_mut() {
-                                if d.seq == seq {
-                                    *d = arc.clone();
-                                }
-                            }
-                            return Some(merged);
+                            coalesced = Some(merged);
                         }
                     }
-                    if h.last_hash == fp {
+                    if coalesced.is_none() && h.last_hash == fp {
                         return None;
                     }
                 }
             }
+        }
+        if let Some(merged) = coalesced {
+            // Replace the mutated revision everywhere it is shared.
+            let new_hash = revision_fingerprint(&merged);
+            let seq = merged.seq;
+            let arc = Arc::new(merged.clone());
+            if let Some(h) = inner.histories.get_mut(&key) {
+                if let Some(last_slot) = h.revs.last_mut() {
+                    *last_slot = arc.clone();
+                }
+                h.last_hash = new_hash;
+            }
+            for slot in inner.recent.iter_mut() {
+                if let Some(r) = slot {
+                    if r.seq == seq {
+                        *slot = Some(arc.clone());
+                    }
+                }
+            }
+            for d in inner.dirty.iter_mut() {
+                if d.seq == seq {
+                    *d = arc.clone();
+                }
+            }
+            return Some(merged);
         }
 
         inner.seq += 1;
@@ -597,8 +647,9 @@ impl RevisionLog {
         if inner.dirty.is_empty() {
             return Vec::new();
         }
-        let mut out = Vec::with_capacity(inner.dirty.len());
-        for rp in inner.dirty.drain(..) {
+        let dirty = std::mem::take(&mut inner.dirty);
+        let mut out = Vec::with_capacity(dirty.len());
+        for rp in dirty {
             out.push((*rp).clone());
             if rp.seq > inner.flushed_seq {
                 inner.flushed_seq = rp.seq;
@@ -836,7 +887,9 @@ impl RevisionLog {
             return None;
         }
         let rp = revision_at(h, &t)?;
-        let idx = h.revs.partition_point(|r| r.version > rp.version);
+        // The index of the first revision newer than `rp` (all versions up to
+        // `rp`'s come first).
+        let idx = h.revs.partition_point(|r| r.version <= rp.version);
         if idx == 0 {
             return None;
         }

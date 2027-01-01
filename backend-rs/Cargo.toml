@@ -41,7 +41,7 @@ th-task = { path = "crates/th-task" }
 # external crates (all pinned here; crates use `dep.workspace = true`)
 anyhow = "1"
 thiserror = "2"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 regex = "1"
 rand = "0.10"

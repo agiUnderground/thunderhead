@@ -151,45 +151,43 @@ impl<R: BufRead> SseDecoder<R> {
     }
 
     fn next_chunk_openai(&mut self) -> Result<ChatCompletionStreamResponse, LlmError> {
-        loop {
-            if self.done {
-                return Err(LlmError::Eof);
-            }
-            let Some(event) = self.next_event()? else {
-                self.done = true;
-                return Err(LlmError::Eof);
-            };
-            if event.data.starts_with(b"[DONE]") {
-                self.done = true;
-                return Err(LlmError::Eof);
-            }
-            let value: Value = serde_json::from_slice(&event.data)
-                .map_err(|e| LlmError::Decode(format!("failed to decode stream chunk: {e}")))?;
-            if let Some(err) = value.get("error") {
-                return Err(LlmError::StreamError(crate::http::json_value_text(err)));
-            }
-            let chunk: RawChunk = serde_json::from_value(value)
-                .map_err(|e| LlmError::Decode(format!("failed to decode stream chunk: {e}")))?;
-            if chunk.choices.is_empty() {
-                self.done = true;
-                return Err(LlmError::Eof);
-            }
-            let mut result = ChatCompletionStreamResponse::default();
-            for choice in chunk.choices {
-                if !choice.delta.content.is_empty() {
-                    result.choices.push(ChatCompletionStreamChoice {
-                        delta: ChatCompletionStreamDelta { content: choice.delta.content },
-                    });
-                }
-                if choice.finish_reason.as_deref().is_some_and(|r| !r.is_empty()) {
-                    // Go returns the partial result together with io.EOF; the
-                    // chunk is handed out now and the next call reports EOF.
-                    self.done = true;
-                    return Ok(result);
-                }
-            }
-            return Ok(result);
+        if self.done {
+            return Err(LlmError::Eof);
         }
+        let Some(event) = self.next_event()? else {
+            self.done = true;
+            return Err(LlmError::Eof);
+        };
+        if event.data.starts_with(b"[DONE]") {
+            self.done = true;
+            return Err(LlmError::Eof);
+        }
+        let value: Value = serde_json::from_slice(&event.data)
+            .map_err(|e| LlmError::Decode(format!("failed to decode stream chunk: {e}")))?;
+        if let Some(err) = value.get("error") {
+            return Err(LlmError::StreamError(crate::http::json_value_text(err)));
+        }
+        let chunk: RawChunk = serde_json::from_value(value)
+            .map_err(|e| LlmError::Decode(format!("failed to decode stream chunk: {e}")))?;
+        if chunk.choices.is_empty() {
+            self.done = true;
+            return Err(LlmError::Eof);
+        }
+        let mut result = ChatCompletionStreamResponse::default();
+        for choice in chunk.choices {
+            if !choice.delta.content.is_empty() {
+                result.choices.push(ChatCompletionStreamChoice {
+                    delta: ChatCompletionStreamDelta { content: choice.delta.content },
+                });
+            }
+            if choice.finish_reason.as_deref().is_some_and(|r| !r.is_empty()) {
+                // Go returns the partial result together with io.EOF; the
+                // chunk is handed out now and the next call reports EOF.
+                self.done = true;
+                return Ok(result);
+            }
+        }
+        Ok(result)
     }
 
     fn next_chunk_deepseek(&mut self) -> Result<ChatCompletionStreamResponse, LlmError> {

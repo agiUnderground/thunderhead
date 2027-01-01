@@ -80,7 +80,7 @@ pub struct ProberScore {
     pub tp: i32,
     pub fp: i32,
     #[serde(rename = "fn")]
-    pub fn_: i32,
+    pub fn_count: i32,
     pub runs: i32,
     #[serde(with = "duration_nanos")]
     pub total_latency: Duration,
@@ -100,7 +100,7 @@ impl ProberScore {
 
     /// `TP / (TP + FN)`.
     pub fn recall(&self) -> f64 {
-        let d = self.tp + self.fn_;
+        let d = self.tp + self.fn_count;
         if d == 0 {
             return 0.0;
         }
@@ -258,13 +258,13 @@ mod tests {
 
     #[test]
     fn prober_score_metrics() {
-        let mut s = ProberScore { tp: 3, fp: 1, fn_: 1, runs: 2, ..Default::default() };
+        let mut s = ProberScore { tp: 3, fp: 1, fn_count: 1, runs: 2, ..Default::default() };
         assert_eq!(s.precision(), 0.75);
         assert_eq!(s.recall(), 0.75);
         assert_eq!(s.f1(), 0.75);
         s.tp = 2;
         s.fp = 2;
-        s.fn_ = 0;
+        s.fn_count = 0;
         assert_eq!(s.precision(), 0.5);
         assert_eq!(s.recall(), 1.0);
         assert!((s.f1() - 2.0 / 3.0).abs() < 1e-9);
@@ -287,7 +287,7 @@ mod tests {
             source: "runtime".into(),
             tp: 1,
             fp: 2,
-            fn_: 3,
+            fn_count: 3,
             runs: 1,
             total_latency: Duration::from_nanos(1_500_000),
             samples: 4,
@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(v["fn"], 3);
         assert_eq!(v["totalLatency"], 1_500_000);
         let back: ProberScore = serde_json::from_value(v).expect("deserialize");
-        assert_eq!(back.fn_, 3);
+        assert_eq!(back.fn_count, 3);
         assert_eq!(back.total_latency, Duration::from_nanos(1_500_000));
     }
 

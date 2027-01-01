@@ -453,8 +453,7 @@ impl Config {
     /// starter `config.json` when missing, reads the config file and applies
     /// the CLI overrides.
     pub fn load(args: &CliArgs) -> Result<Config, ConfigError> {
-        let mut cfg = Config::default();
-        cfg.providers = default_provider_catalog();
+        let mut cfg = Config { providers: default_provider_catalog(), ..Config::default() };
 
         // Directories follow the XDG Base Directory specification:
         //   config : $XDG_CONFIG_HOME/thunderhead/config.json   (default ~/.config/thunderhead)
@@ -617,12 +616,11 @@ impl Config {
             }
         }
 
-        if cfg.default_model.is_empty() {
-            if let Some(p) = cfg.providers.get(&cfg.default_provider) {
-                if let Some(first) = p.models.first() {
-                    cfg.default_model = first.clone();
-                }
-            }
+        if cfg.default_model.is_empty()
+            && let Some(p) = cfg.providers.get(&cfg.default_provider)
+            && let Some(first) = p.models.first()
+        {
+            cfg.default_model = first.clone();
         }
 
         Ok(cfg)
@@ -647,10 +645,10 @@ impl Config {
     /// Find the provider name for a given model ID.
     pub fn resolve_provider_for_model(&self, model: &str) -> Option<String> {
         for name in &self.provider_order {
-            if let Some(p) = self.providers.get(name) {
-                if p.models.iter().any(|m| m == model) {
-                    return Some(name.clone());
-                }
+            if let Some(p) = self.providers.get(name)
+                && p.models.iter().any(|m| m == model)
+            {
+                return Some(name.clone());
             }
         }
         None
@@ -770,11 +768,11 @@ pub fn xdg_home(env: &str, fallback: &str) -> String {
 /// Replaces a leading `~` with the user's home directory.
 pub fn expand_home(p: &str) -> String {
     let t = p.trim();
-    if t == "~" || t.starts_with("~/") {
-        if let Some(home) = user_home_dir() {
-            let rest = t.strip_prefix('~').unwrap_or("");
-            return join_paths(&[&home, rest.trim_start_matches('/')]);
-        }
+    if (t == "~" || t.starts_with("~/"))
+        && let Some(home) = user_home_dir()
+    {
+        let rest = t.strip_prefix('~').unwrap_or("");
+        return join_paths(&[&home, rest.trim_start_matches('/')]);
     }
     p.to_string()
 }

@@ -44,7 +44,7 @@ pub const MAX_SEMANTIC_ELEMS: usize = 512;
 /// plain action word ranks low. Elements of tier long-term are durable (kept
 /// across restarts); short-term and working elements expire on their own or
 /// when the session has moved on.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SemanticElement {
     pub key: String,
@@ -71,6 +71,30 @@ pub struct SemanticElement {
     pub last_seen: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
+}
+
+impl Default for SemanticElement {
+    fn default() -> Self {
+        SemanticElement {
+            key: String::new(),
+            kind: String::new(),
+            text: String::new(),
+            concept_id: String::new(),
+            value: None,
+            importance: 0.0,
+            confidence: 0.0,
+            source: String::new(),
+            tier: String::new(),
+            count: 0,
+            goals: Vec::new(),
+            task_ids: Vec::new(),
+            evidence: Vec::new(),
+            first_seen: zero_time(),
+            last_seen: zero_time(),
+            updated_at: zero_time(),
+            expires_at: zero_time(),
+        }
+    }
 }
 
 impl SemanticElement {
@@ -179,13 +203,13 @@ impl ConceptMemory {
             prev.goals = merge_unique(&prev.goals, &el.goals);
             prev.task_ids = merge_unique(&prev.task_ids, &el.task_ids);
             prev.evidence = merge_unique(&prev.evidence, &el.evidence);
-            if prev.tier == TIER_LONG {
-                let key = prev.key.clone();
-                let element_dirty = &mut inner.element_dirty;
-                element_dirty.insert(key.clone());
+            let durable = prev.tier == TIER_LONG;
+            let key = prev.key.clone();
+            let out = prev.clone();
+            if durable {
+                inner.element_dirty.insert(key.clone());
                 inner.element_removed.remove(&key);
             }
-            let out = prev.clone();
             return Some(out);
         }
         el.first_seen = now;
@@ -853,5 +877,33 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(m.revisions().list(REV_SCOPE_ELEMENT, "pref:wallpaper").len(), 2, "same element value created a revision");
+    }
+
+    #[test]
+    fn apply_semantics_stores_everything() {
+        let g = crate::seed_graph();
+        let m = ConceptMemory::new();
+        m.apply_semantics(&parse_semantics(&g, "I prefer Firefox over Chrome"), "t1", "");
+        let prefs = m.elements_of_kind(ELEM_PREFERENCE);
+        assert_eq!(prefs.len(), 1, "preference = {:?}", prefs);
+        assert_eq!(prefs[0].tier, TIER_LONG);
+
+        m.apply_semantics(&parse_semantics(&g, "never install edge"), "t2", "");
+        let cons = m.elements_of_kind(ELEM_CONSTRAINT);
+        assert_eq!(cons.len(), 1, "constraint = {:?}", cons);
+        assert_eq!(cons[0].tier, TIER_LONG);
+        assert_eq!(cons[0].concept_id, "app.chromium");
+
+        m.apply_semantics(&parse_semantics(&g, "remember that the spare key is under the blue pot"), "t3", "");
+        let ins = m.elements_of_kind(ELEM_INSTRUCTION);
+        assert_eq!(ins.len(), 1, "remembered = {:?}", ins);
+        assert_eq!(ins[0].tier, TIER_LONG);
+        assert!(ins[0].text.contains("spare key"), "remembered = {:?}", ins);
+
+        // A name in a command is kept with its importance, not as noise.
+        m.apply_semantics(&parse_semantics(&g, "create a folder named Project_Zeta in /tmp"), "t4", "");
+        let vals = m.elements_of_kind(ELEM_VALUE);
+        let found = vals.iter().any(|v| v.text == "Project_Zeta" && v.tier == TIER_LONG && v.importance >= 0.7);
+        assert!(found, "name element not stored durably: {:?}", vals);
     }
 }

@@ -10,5 +10,6 @@ description = "Screen video streaming: tile/delta encoding (port of internal/vid
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+image.workspace = true
 th-core.workspace = true
 th-x11.workspace = true

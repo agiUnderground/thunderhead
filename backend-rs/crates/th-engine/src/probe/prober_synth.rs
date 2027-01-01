@@ -2,8 +2,6 @@
 
 use crate::*;
 
-use std::sync::Arc;
-
 use serde_json::json;
 
 /// Built on the fly from the concept graph for any concept the engine wants
@@ -133,33 +131,27 @@ impl Prober for SynthProber {
         Vec::new()
     }
 
-    fn probe(
-        &self,
-        ctx: &Ctx,
-        obs: &Arc<Observation>,
-        px: &mut Pixels,
-        scope: &Scope,
-    ) -> anyhow::Result<Vec<Evidence>> {
-        let Some(s) = scope.space.as_ref() else {
+    fn probe(&self, ctx: &Ctx, _obs: &Observation, px: &Pixels, scope: &Scope) -> anyhow::Result<Vec<Evidence>> {
+        let Some(s) = scope.space.as_deref() else {
             return Ok(Vec::new());
         };
         if scope.concept_id.is_empty() {
             return Ok(Vec::new());
         }
-        let de = s.graph().de();
-        let mut h = synthesize_hypothesis(s.graph(), &scope.concept_id, &de);
+        let g = s.graph();
+        let de = g.de();
+        let mut h = synthesize_hypothesis(g, &scope.concept_id, &de);
         // What the user said the thing looks like ("a little blue rectangle")
         // narrows the hypothesis: where it is, its plausible size and shape.
         let hints = s.visual_hints();
-        if let Some(hn) = hints.as_deref() {
-            apply_hints_to_hypothesis(&mut h, hn);
-        }
+        apply_hints_to_hypothesis(&mut h, hints.as_ref());
         if h.pattern.is_empty() && h.container_id.is_empty() {
             return Ok(Vec::new());
         }
 
         // 1. Gather container rects.
         let mut containers: Vec<Rect> = Vec::new();
+        let obs = px.obs();
         if !h.container_id.is_empty() {
             let _ = s.ensure_evidence(ctx, obs, &h.container_id, 1);
             for e in obs.evidence(&h.container_id) {
@@ -204,9 +196,7 @@ impl Prober for SynthProber {
             let mut boxes = cluster_seeds_to_boxes(px, sub, bg, &seeds, 22, &h);
             // The candidates the description fits best are examined first (the
             // rest are still examined: a hint orders, it does not exclude).
-            if let Some(hn) = hints.as_deref() {
-                boxes = hint_order_boxes(obs, px, boxes, hn);
-            }
+            boxes = hint_order_boxes(obs, px, &boxes, hints.as_ref());
             for b in boxes {
                 let mut lo = logit(h.prior);
                 let mut trace: Vec<String> = Vec::new();
@@ -259,7 +249,7 @@ impl Prober for SynthProber {
                     "shapeConf": 0.85,
                     "steps": trace,
                 });
-                if let Some(hn) = hints.as_deref()
+                if let Some(hn) = hints.as_ref()
                     && !hn.is_empty()
                 {
                     details["hints"] = json!(hn.summary());

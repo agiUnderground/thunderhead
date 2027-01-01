@@ -50,7 +50,7 @@ impl Space {
                     continue;
                 }
                 for r in rects {
-                    let obs = Observation::new_shared(0, Some(sample.image.clone()), None);
+                    let obs = Observation::new_shared(0, Some(Arc::new(sample.image.clone())), None);
                     let px = Pixels::new(obs.clone(), "pixel.prototype");
                     if let Ok(added) = self.capture_prototype(concept_id, &px, r.clamp(obs.w, obs.h)) {
                         if added {

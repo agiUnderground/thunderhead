@@ -80,6 +80,23 @@ pub struct ChatCompletionRequest {
     pub thinking_level: String,
 }
 
+/// The messages as sent on the wire: the role is normalized to
+/// system/user/assistant (unknown roles become `"user"`), mirroring the Go
+/// `convertMessagesToOpenAI` / `convertMessagesToDeepSeek` helpers.
+pub(crate) fn wire_messages(messages: &[Message]) -> Vec<serde_json::Value> {
+    messages
+        .iter()
+        .map(|m| {
+            let role = match m.role.as_str() {
+                ROLE_SYSTEM => ROLE_SYSTEM,
+                ROLE_ASSISTANT => ROLE_ASSISTANT,
+                _ => ROLE_USER,
+            };
+            serde_json::json!({"role": role, "content": m.content})
+        })
+        .collect()
+}
+
 /// A non-streaming chat-completion response.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatCompletionResponse {

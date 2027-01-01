@@ -144,7 +144,7 @@ impl ConceptMemory {
         }
         let mut asked: Vec<String> = Vec::new();
         for w in &qt {
-            if !question_words().contains(w.as_str()) {
+            if !question_words().iter().any(|q| *q == w.as_str()) {
                 asked.push(w.clone());
             }
         }
@@ -475,5 +475,156 @@ impl Runner {
             text = format!("{} ({})", text, shown);
         }
         self.finish(STATUS_COMPLETED, &text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_remembered_kv_reads_name_and_value() {
+        assert_eq!(parse_remembered_kv("my project folder is /root/projects"), Some(("my project folder".into(), "/root/projects".into())));
+        assert_eq!(parse_remembered_kv("my favorite color = blue"), Some(("my favorite color".into(), "blue".into())));
+        assert_eq!(parse_remembered_kv("my meeting is at 3pm in room 4"), Some(("my meeting".into(), "at 3pm in room 4".into())));
+        assert!(parse_remembered_kv("hello there").is_none());
+        assert!(parse_remembered_kv("the is ").is_none());
+    }
+
+    #[test]
+    fn remembered_place_is_substituted_into_request() {
+        let m = ConceptMemory::new();
+        m.remember_element(SemanticElement {
+            kind: ELEM_REMEMBERED.into(),
+            key: "remembered:project folder".into(),
+            text: "my project folder".into(),
+            value: Some(serde_json::json!("/root/projects")),
+            importance: 0.92,
+            confidence: 0.9,
+            source: "user".into(),
+            tier: TIER_LONG.into(),
+            ..Default::default()
+        });
+        let (expanded, ok) = m.expand_remembered("create a file called notes.txt in my project folder");
+        assert!(ok, "the remembered place was not substituted into the task");
+        assert_eq!(expanded, "create a file called notes.txt in /root/projects");
+        // A phrase that is only part of the remembered one is left alone.
+        assert!(!m.expand_remembered("create a folder in my project").1, "a partial phrase was substituted");
+        // Another remembered name is not touched by this one.
+        assert!(!m.expand_remembered("open the file manager").1, "an unrelated request was rewritten");
+        // A possessive is not the place itself.
+        let (got, ok) = m.expand_remembered("show me my project folder's contents");
+        assert!(!ok && !got.contains("/root/projects"), "possessive was expanded: {:?}", got);
+    }
+
+    #[test]
+    fn remembered_facts_answered() {
+        let m = ConceptMemory::new();
+        for (phrase, value) in [("my favorite color", "blue"), ("my meeting", "at 3pm in room 4"), ("my project folder", "/root/projects")] {
+            m.remember_element(SemanticElement {
+                kind: ELEM_REMEMBERED.into(),
+                key: format!("remembered:{}", content_tokens(phrase).join(" ")),
+                text: phrase.into(),
+                value: Some(serde_json::json!(value)),
+                importance: 0.92,
+                confidence: 0.9,
+                source: "user".into(),
+                tier: TIER_LONG.into(),
+                ..Default::default()
+            });
+        }
+        for (q, want) in [
+            ("what is my favorite color?", "blue"),
+            ("what's my favorite color?", "blue"),
+            ("when is my meeting?", "3pm"),
+            ("where is my project folder?", "/root/projects"),
+        ] {
+            let (phrase, value) = m.recall_remembered(q).unwrap_or_else(|| panic!("{:?}: no recalled fact", q));
+            let _ = phrase;
+            assert!(value.to_lowercase().contains(want), "{:?} → {:?}, want it to mention {:?}", q, value, want);
+        }
+        // A question about something never remembered is left to the question
+        // path (the screen).
+        assert!(m.recall_remembered("what is the background color?").is_none(), "unrelated question answered from memory");
+    }
+
+    #[test]
+    fn remembered_fact_revision_on_update() {
+        let m = ConceptMemory::new();
+        for value in ["blue", "red"] {
+            m.remember_element(SemanticElement {
+                kind: ELEM_REMEMBERED.into(),
+                key: "remembered:favorite color".into(),
+                text: "my favorite color".into(),
+                value: Some(serde_json::json!(value)),
+                importance: 0.92,
+                confidence: 0.9,
+                source: "user".into(),
+                tier: TIER_LONG.into(),
+                ..Default::default()
+            });
+        }
+        let revs = m.revisions().list(REV_SCOPE_ELEMENT, "remembered:favorite color");
+        assert!(revs.len() >= 2, "revisions = {:?}, want the creation and the update", revs);
+        let found_old = revs.iter().any(|rv| {
+            rv.changes.iter().any(|c| {
+                c.field == "value" && c.old == Some(serde_json::json!("blue")) && c.new == Some(serde_json::json!("red"))
+            })
+        });
+        assert!(found_old, "no revision records blue → red: {:?}", revs);
+    }
+
+    #[test]
+    fn what_did_you_do_from_timeline() {
+        let m = ConceptMemory::new();
+        m.record_event("task-start", "", "", "request: what time is it?", 0);
+        m.record_event("task-end", "display", "display", "completed: The clock shows 12:00.", 10);
+        m.record_event("task-start", "", "", "request: open a terminal", 0);
+        m.record_event("task-end", "desktop.terminal", "terminal", "completed: open a terminal: xfce4-terminal started, window confirmed", 1500);
+
+        let ans = m.recent_work_answer(false);
+        assert!(ans.contains("open a terminal") && ans.contains("xfce4-terminal"), "what did you do = {:?}", ans);
+        assert!(!ans.contains("what time"), "a question was reported as work: {:?}", ans);
+        let ans = m.recent_work_answer(true);
+        assert!(ans.contains("You asked me to open a terminal"), "what was I doing = {:?}", ans);
+
+        // In a fresh memory (no timeline) the last task kept in semantic
+        // memory is the answer.
+        let m2 = ConceptMemory::new();
+        m2.remember_element(SemanticElement {
+            kind: ELEM_TASK.into(),
+            key: "last.task".into(),
+            text: "open the file manager".into(),
+            value: Some(serde_json::json!({"outcome": "completed", "summary": "open the file manager: thunar window on screen"})),
+            importance: 0.5,
+            source: "engine".into(),
+            tier: TIER_SHORT.into(),
+            ..Default::default()
+        });
+        let got = m2.recent_work_answer(false);
+        assert!(got.contains("open the file manager") && got.contains("thunar"), "last task answer = {:?}", got);
+    }
+
+    #[test]
+    fn long_session_is_summarized_with_the_oldest_dropped() {
+        let m = ConceptMemory::new();
+        for i in 0..20 {
+            m.record_event("task-start", "", "", &format!("request: task number {}", i), 0);
+            m.record_event("task-end", "", "", &format!("completed: did task number {} — done", i), 1);
+        }
+        let ans = m.recent_work_answer(false);
+        assert!(ans.starts_with("6 earlier task(s) and, since you last asked, "), "head = {:?}", ans);
+        assert!(ans.contains("task number 19"));
+        assert!(!ans.contains("task number 5"));
+    }
+
+    #[test]
+    fn first_clause_and_short_outcome() {
+        assert_eq!(first_clause("open the terminal: it started. Then more."), "open the terminal: it started");
+        assert_eq!(first_clause("did the thing — success"), "did the thing");
+        assert_eq!(short_outcome("could not find the window — no such window", "broken"), "did not work (could not find the window)");
+        assert_eq!(short_outcome("opened it", "completed"), "opened it");
+        assert_eq!(short_outcome("  ", "completed"), "");
+        assert_eq!(upper_first("hello there"), "Hello there");
     }
 }

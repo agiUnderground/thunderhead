@@ -7,7 +7,7 @@
 //! which response-format modes they support, so they all use this client with
 //! a provider-specific [`OpenAiFlavor`].
 
-use std::io::{BufRead, Cursor};
+use std::io::BufRead;
 
 use reqwest::Url;
 use serde_json::{json, Map, Value};
@@ -15,11 +15,11 @@ use th_core::Ctx;
 
 use crate::http::{
     api_error_text, apply_auth, build_http_client, ctx_check, http_error_text, is_retryable_status,
-    join_base_url, parse_json_body, retry_delay, DEFAULT_TIMEOUT,
+    join_base_url, parse_json_body, retry_delay, DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT,
 };
 use crate::provider::{
     ChatCompletionRequest, ChatCompletionResponse, ChatCompletionStream, ChatCompletionStreamResponse,
-    Client, Message, ProviderConfig, TokenEstimate, ROLE_SYSTEM,
+    Client, Message, ProviderConfig, TokenEstimate, ROLE_SYSTEM, wire_messages,
 };
 use crate::response_format::{openai_response_format, ResponseFormatSupport};
 use crate::stream::{SseDecoder, StreamStyle};
@@ -79,13 +79,20 @@ pub struct OpenAiCompatClient {
     http: reqwest::blocking::Client,
     config: ProviderConfig,
     flavor: OpenAiFlavor,
+    /// The effective retry count (the OpenAI SDK defaults to 2).
+    max_retries: usize,
 }
 
 impl OpenAiCompatClient {
     /// Create a client for the given flavor and configuration.
     pub fn new(config: ProviderConfig, flavor: OpenAiFlavor) -> Result<OpenAiCompatClient, LlmError> {
         let http = build_http_client(&config, Some(DEFAULT_TIMEOUT))?;
-        Ok(OpenAiCompatClient { http, config, flavor })
+        let max_retries = if config.max_retries > 0 {
+            config.max_retries as usize
+        } else {
+            DEFAULT_MAX_RETRIES as usize
+        };
+        Ok(OpenAiCompatClient { http, config, flavor, max_retries })
     }
 
     fn endpoint(&self) -> Result<Url, LlmError> {
@@ -111,7 +118,7 @@ impl OpenAiCompatClient {
             body.insert("model".to_string(), json!(req.model));
         }
         if !req.messages.is_empty() {
-            body.insert("messages".to_string(), json!(req.messages));
+            body.insert("messages".to_string(), Value::Array(wire_messages(&req.messages)));
         }
         // The Go clients always set temperature and max_tokens through
         // `openai.Float` / `openai.Int`, so both are sent even when 0.
@@ -136,7 +143,7 @@ impl OpenAiCompatClient {
     /// failures up to the configured retry count.
     fn post_json(&self, ctx: &Ctx, url: &Url, body: &Value) -> Result<Value, LlmError> {
         let payload = serde_json::to_vec(body).map_err(|e| LlmError::Encode(e.to_string()))?;
-        let max_attempts = 1 + self.config.max_retries.max(0) as usize;
+        let max_attempts = 1 + self.max_retries;
         let mut attempt = 0usize;
         loop {
             ctx_check(ctx)?;
@@ -265,9 +272,4 @@ impl<R: BufRead + Send> ChatCompletionStream for OpenAiCompatStream<R> {
         self.decoder.close();
         Ok(())
     }
-}
-
-/// An in-memory streaming response, used by the unit tests.
-pub(crate) fn memory_stream(sse: &'static str) -> OpenAiCompatStream<Cursor<&'static [u8]>> {
-    OpenAiCompatStream::new(Cursor::new(sse.as_bytes()))
 }

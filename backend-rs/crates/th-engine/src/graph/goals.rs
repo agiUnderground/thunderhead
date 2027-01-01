@@ -35,7 +35,7 @@ pub const MAX_GOALS: usize = 256;
 /// goal is its subgoal, and the parent's progress is the share of its subgoals
 /// that are met. Goals are kept across tasks and restarts (durable in SQLite),
 /// so "continue" and "what are my goals?" have something true to answer.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Goal {
     pub id: String,
@@ -83,6 +83,39 @@ pub struct Goal {
     /// user | engine
     #[serde(skip_serializing_if = "String::is_empty")]
     pub source: String,
+}
+
+impl Default for Goal {
+    fn default() -> Self {
+        Goal {
+            id: String::new(),
+            kind: String::new(),
+            parent_id: String::new(),
+            title: String::new(),
+            description: String::new(),
+            command: String::new(),
+            concept_id: String::new(),
+            action_id: String::new(),
+            act_on: String::new(),
+            params: HashMap::new(),
+            status: String::new(),
+            priority: 0.0,
+            importance: 0.0,
+            confidence: 0.0,
+            progress: 0.0,
+            recurring: false,
+            horizon: String::new(),
+            criteria: Vec::new(),
+            evidence: Vec::new(),
+            task_ids: Vec::new(),
+            episode_ids: Vec::new(),
+            created_at: zero_time(),
+            updated_at: zero_time(),
+            completed_at: zero_time(),
+            expires_at: zero_time(),
+            source: String::new(),
+        }
+    }
 }
 
 impl Goal {
@@ -562,15 +595,39 @@ impl ConceptMemory {
                     task_ids: vec![task_id.to_string()],
                     ..Default::default()
                 });
+                // "remember that my project folder is /root/projects" also
+                // names a place: it is kept as a name → value fact, so a later
+                // request can use it ("in my project folder" → "in
+                // /root/projects") and a question about it can be answered
+                // ("what is my favorite color?" → blue). Remembering the name
+                // again with another value updates it and keeps the old value
+                // in its revisions.
+                if let Some((phrase, value)) = parse_remembered_kv(&rem.value) {
+                    let key = format!("remembered:{}", content_tokens(&phrase).join(" "));
+                    if key != "remembered:" {
+                        self.remember_element(SemanticElement {
+                            kind: ELEM_REMEMBERED.into(),
+                            key,
+                            text: phrase,
+                            value: Some(serde_json::json!(value)),
+                            importance: 0.92,
+                            confidence: 0.9,
+                            source: "user".into(),
+                            tier: tier.to_string(),
+                            task_ids: vec![task_id.to_string()],
+                            ..Default::default()
+                        });
+                    }
+                }
             }
         }
         if let Some(fb) = &f.feedback {
             self.remember_element(SemanticElement {
                 kind: ELEM_FEEDBACK.into(),
                 text: fb.text.clone(),
-                value: Some(serde_json::json!({"verdict": fb.verdict, "correction": fb.correction, "strong": fb.strong})),
-                importance: if fb.strong { 0.8 } else { 0.55 },
-                confidence: 0.8,
+                value: Some(serde_json::json!({"verdict": fb.verdict, "correction": fb.correction})),
+                importance: 0.6,
+                confidence: 0.85,
                 source: "user".into(),
                 tier: TIER_SHORT.into(),
                 task_ids: vec![task_id.to_string()],
@@ -845,6 +902,33 @@ mod tests {
         for s in ["open the terminal", "continue typing ls"] {
             assert!(!is_resume_request(s), "{:?} is not a resume request", s);
         }
+    }
+
+    #[test]
+    fn goal_mention_dedupe() {
+        let g = crate::seed_graph();
+        let m = ConceptMemory::new();
+        m.apply_semantics(&parse_semantics(&g, "my goal is to organize my files"), "t1", "");
+        let created = m.apply_semantics(&parse_semantics(&g, "my goal is to organize my files"), "t2", "");
+        assert_eq!(created.len(), 1, "created = {:?}", created);
+        let long = m.long_term_goals();
+        assert_eq!(long.len(), 1, "the same goal stored twice: {:?}", long);
+        assert_eq!(long[0].task_ids.len(), 2, "task ids = {:?}", long[0].task_ids);
+    }
+
+    #[test]
+    fn resumable_goal_picks_the_next_waiting_one() {
+        let g = crate::seed_graph();
+        let m = ConceptMemory::new();
+        let waiting = m
+            .create_goal(Goal { kind: GOAL_SHORT_TERM.into(), title: "open firefox later".into(), command: "open firefox".into(), status: GOAL_WAITING.into(), source: "user".into(), ..Default::default() })
+            .expect("goal");
+        let got = m.resumable_goal(Some(&g)).expect("resumable goal");
+        assert_eq!(got.id, waiting.id);
+        // A goal whose command the resolver cannot map is not resumable.
+        let m2 = ConceptMemory::new();
+        m2.create_goal(Goal { kind: GOAL_SHORT_TERM.into(), title: "organize my life".into(), command: "organize my life".into(), status: GOAL_WAITING.into(), source: "user".into(), ..Default::default() });
+        assert!(m2.resumable_goal(Some(&g)).is_none(), "unresolvable command resumed");
     }
 
     #[test]

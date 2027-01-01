@@ -115,6 +115,58 @@ impl GlyphFace {
         self.px
     }
 
+    /// The horizontal advance of a rune in pixels (Go's `face.GlyphAdvance`).
+    pub fn advance(&self, r: char) -> f32 {
+        let scaled = self.font.as_scaled(self.scale);
+        scaled.h_advance(self.font.glyph_id(r))
+    }
+
+    /// The kerning between two runes in pixels (Go's `face.Kern`).
+    pub fn kern(&self, prev: char, next: char) -> f32 {
+        let scaled = self.font.as_scaled(self.scale);
+        scaled.kern(self.font.glyph_id(prev), self.font.glyph_id(next))
+    }
+
+    /// Draws a string black on the frame with its baseline origin at (`dot_x`,
+    /// `dot_y`), advancing and kerning like Go's `font.Drawer.DrawString`.
+    /// Returns the pen position after the last rune.
+    pub fn draw_string(&self, frame: &mut Frame, text: &str, dot_x: f32, dot_y: f32) -> f32 {
+        let mut x = dot_x;
+        let mut prev: Option<char> = None;
+        for c in text.chars() {
+            if let Some(p) = prev {
+                x += self.kern(p, c);
+            }
+            let id = self.font.glyph_id(c);
+            if id.0 == 0 {
+                continue;
+            }
+            self.draw_char(frame, c, x, dot_y);
+            x += self.advance(c);
+            prev = Some(c);
+        }
+        x
+    }
+
+    /// The drawn width of a string in pixels (the advanced pen distance, Go's
+    /// `font.Drawer.MeasureString(text).Ceil()` without the ceiling).
+    pub fn measure_string(&self, text: &str) -> f32 {
+        let mut x = 0.0f32;
+        let mut prev: Option<char> = None;
+        for c in text.chars() {
+            if let Some(p) = prev {
+                x += self.kern(p, c);
+            }
+            let id = self.font.glyph_id(c);
+            if id.0 == 0 {
+                continue;
+            }
+            x += self.advance(c);
+            prev = Some(c);
+        }
+        x
+    }
+
     /// Draws one rune in black (alpha coverage over the existing pixels) with
     /// its baseline origin at pixel position (`dot_x`, `dot_y`); the position
     /// may be fractional (sub-pixel phase). A rune the font has no glyph for
@@ -128,9 +180,13 @@ impl GlyphFace {
         let Some(outlined) = self.font.outline_glyph(glyph) else {
             return;
         };
+        // `draw` reports pixel offsets inside the glyph's pixel bounds.
+        let bounds = outlined.px_bounds();
+        let bx = bounds.min.x as i32;
+        let by = bounds.min.y as i32;
         outlined.draw(|gx, gy, coverage| {
-            let x = gx as i32;
-            let y = gy as i32;
+            let x = bx + gx as i32;
+            let y = by + gy as i32;
             if !frame.contains(x, y) {
                 return;
             }
@@ -516,7 +572,7 @@ pub(crate) fn soft_glyph_features(g: &Glyph, ctx: &GlyphCtx) -> Option<(GlyphFea
 
 /// Extracts a glyph's ink probabilities from a rendered frame (white paper,
 /// black ink).
-fn image_coverage(img: &Frame, bg: Rgb) -> Option<GlyphFeatures> {
+pub(crate) fn image_coverage(img: &Frame, bg: Rgb) -> Option<GlyphFeatures> {
     let t = coverage_from_frame(img, bg)?;
     if t.w == 0 || t.h == 0 {
         return None;
@@ -532,7 +588,7 @@ fn image_coverage(img: &Frame, bg: Rgb) -> Option<GlyphFeatures> {
 /// The fast path for an RGBA frame: reads the pixel buffer directly, finds the
 /// ink bounding box in one pass over the paper, and only then builds the tone
 /// map for the area that actually carries ink.
-fn coverage_from_frame(im: &Frame, bg: Rgb) -> Option<TightCoverage> {
+pub(crate) fn coverage_from_frame(im: &Frame, bg: Rgb) -> Option<TightCoverage> {
     let w = im.w as i32;
     let h = im.h as i32;
     if w <= 0 || h <= 0 {
@@ -643,7 +699,7 @@ fn coverage_from_frame(im: &Frame, bg: Rgb) -> Option<TightCoverage> {
 /// The drawing canvas for a reference glyph at `px`: the same dot position as
 /// a full square canvas, cropped to the area a glyph can ink (blank paper
 /// costs a scan for every glyph rendered).
-fn mask_canvas_size(asc: i32, px: i32) -> (i32, i32) {
+pub(crate) fn mask_canvas_size(asc: i32, px: i32) -> (i32, i32) {
     // The dot sits at (px/2+4, asc+px); the widest rune of the reference
     // alphabet reaches a little over 1.1× its size to the right and its
     // descender about px/8 below the baseline, so the canvas only needs a
@@ -655,7 +711,7 @@ fn mask_canvas_size(asc: i32, px: i32) -> (i32, i32) {
 /// Draws one rune black on white into a reusable canvas and measures its ink
 /// probability map. `phase` is the sub-pixel x offset in 1/64 px units (0 for
 /// the reference render).
-fn render_mask_glyph_canvas(
+pub(crate) fn render_mask_glyph_canvas(
     canvas: &mut Frame,
     face: &GlyphFace,
     r: char,
@@ -675,7 +731,7 @@ fn render_mask_glyph_canvas(
 }
 
 /// Renders one rune black on white and measures its ink probability map.
-fn render_mask_glyph(face: &GlyphFace, r: char, px: i32) -> Option<GlyphFeatures> {
+pub(crate) fn render_mask_glyph(face: &GlyphFace, r: char, px: i32) -> Option<GlyphFeatures> {
     let (w, h) = mask_canvas_size(face.ascent_ceil(), px);
     let mut img = Frame::filled(w as u32, h as u32, [0xff, 0xff, 0xff, 0xff]);
     render_mask_glyph_canvas(&mut img, face, r, px, 0)
@@ -685,7 +741,7 @@ fn render_mask_glyph(face: &GlyphFace, r: char, px: i32) -> Option<GlyphFeatures
 /// renderers position glyphs at fractional advances, so the same letter can
 /// have a slightly different anti-aliased bitmap from one word to the next;
 /// phase references cover that variation.
-fn render_mask_glyph_phase(face: &GlyphFace, r: char, px: i32, phase: i32) -> Option<GlyphFeatures> {
+pub(crate) fn render_mask_glyph_phase(face: &GlyphFace, r: char, px: i32, phase: i32) -> Option<GlyphFeatures> {
     let (w, h) = mask_canvas_size(face.ascent_ceil(), px);
     let mut img = Frame::filled(w as u32, h as u32, [0xff, 0xff, 0xff, 0xff]);
     render_mask_glyph_canvas(&mut img, face, r, px, phase)

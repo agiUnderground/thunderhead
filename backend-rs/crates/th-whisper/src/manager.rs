@@ -523,10 +523,7 @@ impl Manager {
 
         let (child, log_file) =
             spawn_whisper_server(&bin, &self.model_path(model), &sock, &log_path)?;
-        let sp = match ServerProc::spawn(&model.id, sock, child) {
-            Ok(sp) => Arc::new(sp),
-            Err(e) => return Err(e),
-        };
+        let sp = Arc::new(ServerProc::spawn(&model.id, sock, child)?);
         // The child holds its own copies of the log descriptor.
         drop(log_file);
 

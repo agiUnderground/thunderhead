@@ -37,10 +37,6 @@ pub enum ResponseFormat {
     JsonObject,
 }
 
-fn is_false(v: &bool) -> bool {
-    !*v
-}
-
 /// The JSON-schema response format wrapper (Go's
 /// `shared.ResponseFormatJSONSchemaParam`).
 #[derive(Debug, Serialize, Deserialize)]

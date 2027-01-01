@@ -214,7 +214,7 @@ impl Space {
     /// it has no history yet. Skip the snapshot work when a baseline already
     /// exists: the concept graph has hubs with many edges and the common path
     /// (changing one attribute) must stay cheap.
-    fn ensure_concept_baseline_locked(&self, st: &SpaceState, c: &Concept) {
+    pub(crate) fn ensure_concept_baseline_locked(&self, st: &SpaceState, c: &Concept) {
         if self.revisions.count(REV_SCOPE_CONCEPT, &c.id) > 0 {
             return;
         }

@@ -1609,9 +1609,9 @@ pub(crate) struct LineReader<'a> {
     /// Glyph ownership masks by box.
     masks: HashMap<Rect, Vec<bool>>,
     /// Width of a typical glyph of the line (0 when the line has no lone glyphs).
-    pitch: i32,
+    pub(crate) pitch: i32,
     /// The line's lone glyphs are digits and signs only (a version, a date, a key label).
-    numeric: bool,
+    pub(crate) numeric: bool,
 }
 
 impl<'a> LineReader<'a> {
@@ -1634,19 +1634,19 @@ impl<'a> LineReader<'a> {
     }
 
     /// Stores the pixel-ownership mask for a segmented glyph.
-    fn set_mask(&mut self, r: Rect, mask: Vec<bool>) {
+    pub(crate) fn set_mask(&mut self, r: Rect, mask: Vec<bool>) {
         self.masks.insert(r, mask);
         self.cache.remove(&r);
     }
 
-    fn mask_for(&self, r: Rect) -> Option<&Vec<bool>> {
+    pub(crate) fn mask_for(&self, r: Rect) -> Option<&Vec<bool>> {
         self.masks.get(&r)
     }
 
     /// Re-segments a sub-box into its own glyph components. It is used after a
     /// cut inside a touching pair: pixels of the other letter that sit in the
     /// same rectangle are rejected instead of polluting this glyph's shape.
-    fn refine_box(&mut self, box_: Rect) -> Vec<Rect> {
+    pub(crate) fn refine_box(&mut self, box_: Rect) -> Vec<Rect> {
         let segs = segment_ink(self.li, box_, self.m);
         let mut out = Vec::new();
         let n = segs.len();
@@ -1719,7 +1719,7 @@ impl<'a> LineReader<'a> {
     /// are refined into their own ink components and recursively split if
     /// they still hold more than one letter. The unsplit line is kept as a
     /// fallback for the line-level likelihood to choose.
-    fn alternatives(&mut self, boxes: &[Rect]) -> Vec<Vec<Rect>> {
+    pub(crate) fn alternatives(&mut self, boxes: &[Rect]) -> Vec<Vec<Rect>> {
         if boxes.is_empty() {
             return vec![Vec::new()];
         }
@@ -1738,7 +1738,7 @@ impl<'a> LineReader<'a> {
     /// several stems/joins or is unreadable is partitioned by dynamic
     /// programming over candidate column valleys: the best sequence of
     /// single-glyph segments wins, not the best one-cut-at-a-time guess.
-    fn refine_glyph_box(&mut self, b: Rect, depth: i32) -> Vec<Rect> {
+    pub(crate) fn refine_glyph_box(&mut self, b: Rect, depth: i32) -> Vec<Rect> {
         if depth <= 0 || !self.may_split(b) {
             return vec![b];
         }
@@ -1767,7 +1767,7 @@ impl<'a> LineReader<'a> {
     /// Hashes everything the split of box `b` reads: the tone values inside
     /// the box (as lineInk holds them, 0 outside the line box), the line
     /// metrics, the box's ownership mask and the reader's digit setting.
-    fn refine_key_for(&self, b: Rect, depth: i32) -> Option<RefineKey> {
+    pub(crate) fn refine_key_for(&self, b: Rect, depth: i32) -> Option<RefineKey> {
         if self.li.w <= 0
             || self.li.h <= 0
             || b.w() <= 0
@@ -1820,7 +1820,7 @@ impl<'a> LineReader<'a> {
         })
     }
 
-    fn remember_refine(&self, key: RefineKey, b: Rect, out: &[Rect]) {
+    pub(crate) fn remember_refine(&self, key: RefineKey, b: Rect, out: &[Rect]) {
         let mut val = RefineVal { boxes: Vec::with_capacity(out.len()), masks: Vec::with_capacity(out.len()) };
         for r in out {
             val.boxes.push(Rect::new(r.x0 - b.x0, r.y0 - b.y0, r.x1 - b.x0, r.y1 - b.y0));
@@ -1834,7 +1834,7 @@ impl<'a> LineReader<'a> {
         }
     }
 
-    fn refine_glyph_box_uncached(&mut self, b: Rect, depth: i32) -> Vec<Rect> {
+    pub(crate) fn refine_glyph_box_uncached(&mut self, b: Rect, depth: i32) -> Vec<Rect> {
         let out = match self.partition(b, false) {
             Some(o) => o,
             None => {
@@ -1873,7 +1873,7 @@ impl<'a> LineReader<'a> {
     /// Tiles a box with glyph segments by dynamic programming over candidate
     /// cut columns: the best sequence of single-glyph segments wins, not the
     /// best one-cut-at-a-time guess.
-    fn partition(&mut self, b: Rect, bridged: bool) -> Option<Vec<Rect>> {
+    pub(crate) fn partition(&mut self, b: Rect, bridged: bool) -> Option<Vec<Rect>> {
         let bounds = self.boundaries(b, bridged);
         let n = bounds.len();
         if n < 3 {
@@ -1964,7 +1964,7 @@ impl<'a> LineReader<'a> {
     /// Reports whether the box's lone glyphs are digits and signs only, read
     /// with confidence: a version or date column ("6.1.197") holds no wide
     /// letter, so two touching digits are never one glyph.
-    fn numeric_line(&mut self, boxes: &[Rect], m: LineMetrics) -> bool {
+    pub(crate) fn numeric_line(&mut self, boxes: &[Rect], m: LineMetrics) -> bool {
         let mut digits = 0;
         let mut letters = 0;
         let items = self.items(boxes);
@@ -1985,7 +1985,7 @@ impl<'a> LineReader<'a> {
     }
 
     /// Reports whether a box is a candidate for partitioning.
-    fn may_split(&mut self, b: Rect) -> bool {
+    pub(crate) fn may_split(&mut self, b: Rect) -> bool {
         let items = self.items(&[b]);
         if items.is_empty() || items[0].g.rect.w() <= 0 {
             return false;
@@ -2042,7 +2042,7 @@ impl<'a> LineReader<'a> {
     /// both ends. With `even`, every even split of the box into 2..6 parts (and
     /// the columns next to it) is offered too: a bridged run of glyphs has no
     /// ink valley where its letters touch.
-    fn boundaries(&mut self, b: Rect, even: bool) -> Vec<i32> {
+    pub(crate) fn boundaries(&mut self, b: Rect, even: bool) -> Vec<i32> {
         let items = self.items(&[b]);
         if items.is_empty() {
             return Vec::new();
@@ -2089,7 +2089,7 @@ impl<'a> LineReader<'a> {
     /// Finds the plausible cuts of a possibly-merged letter box: the valleys
     /// of its full-height ink column profile, its join columns and thin
     /// columns. Candidates are ranked by the ink at the cut boundary.
-    fn cut_candidates(&self, b: Rect, g: &Glyph) -> Vec<i32> {
+    pub(crate) fn cut_candidates(&self, b: Rect, g: &Glyph) -> Vec<i32> {
         let w = b.w();
         if w < 4 {
             return Vec::new();
@@ -2163,7 +2163,7 @@ impl<'a> LineReader<'a> {
     /// cost per glyph, so a needless split does not win by inventing an extra
     /// low-probability glyph). It is the local objective used while choosing
     /// cuts.
-    fn boxes_log_score(&mut self, boxes: &[Rect]) -> f64 {
+    pub(crate) fn boxes_log_score(&mut self, boxes: &[Rect]) -> f64 {
         let items = self.items(boxes);
         if items.is_empty() {
             return -1e9;

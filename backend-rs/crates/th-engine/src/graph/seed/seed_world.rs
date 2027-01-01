@@ -819,6 +819,7 @@ pub fn seed_the_world(g: &Graph) {
             e(id, "probability", REL_IS_A, 0.7, None);
         }
     }
+    e("action", "goal", REL_REQUIRES, 0.95, None);
     e("action", "consequence", REL_CAUSES, 0.95, None);
     e("plan", "step", REL_HAS_PART, 1.0, Some(json!({"count": -1})));
     e("step", "sequence", REL_LOCATED, 0.9, None);
@@ -1154,11 +1155,15 @@ pub fn seed_the_world(g: &Graph) {
     // The wallpaper is the background's picture: the same commands set it.
     for be in g.edges() {
         if be.relation == REL_DONE_BY && be.from == "background" {
-            let meta = be
-                .meta
-                .as_ref()
-                .map(|m| Value::Object(m.clone().into_iter().collect()));
-            add_edge(g, "desktop.wallpaper", "command", REL_DONE_BY, be.p * 0.9, meta);
+            let meta = Value::Object(be.meta.clone().into_iter().collect());
+            add_edge(
+                g,
+                "desktop.wallpaper",
+                "command",
+                REL_DONE_BY,
+                be.p * 0.9,
+                Some(meta),
+            );
         }
     }
     e("act.set", "act.run", REL_MEANS, 0.7, Some(json!({"scope": "desktop.wallpaper", "host": true, "command": true, "note": "set it with the desktop's own settings command"})));

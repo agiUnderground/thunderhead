@@ -2005,6 +2005,7 @@ dependencies = [
  "th-llm",
  "th-x11",
  "thiserror",
+ "x11rb",
 ]
 
 [[package]]
@@ -2138,6 +2139,7 @@ dependencies = [
 name = "th-video"
 version = "0.5.0"
 dependencies = [
+ "image",
  "serde",
  "serde_json",
  "th-core",

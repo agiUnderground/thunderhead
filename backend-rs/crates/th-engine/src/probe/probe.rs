@@ -874,6 +874,7 @@ mod tests {
         let black = Rgb::default();
         assert_eq!(px.row_share(5, 16, white, 10), 1.0);
         assert_eq!(px.row_share(30, 16, white, 10), 0.0);
+        assert_eq!(px.row_share(30, 16, black, 10), 1.0);
         let est = px.row_estimate(5, 16, 10);
         assert_eq!(est.color, white);
         assert_eq!(est.share, 1.0);
@@ -928,8 +929,8 @@ mod tests {
     #[test]
     fn region_estimate_finds_a_solid_block() {
         let mut f = Frame::filled(200, 200, [0, 0, 0, 255]);
-        for y in 80..120 {
-            for x in 80..120 {
+        for y in 50..150 {
+            for x in 50..150 {
                 f.set(x, y, [255, 255, 255, 255]);
             }
         }
@@ -937,7 +938,8 @@ mod tests {
         let px = Pixels::new(obs, "test");
         let re = px.region_estimate(Rect::new(0, 0, 200, 200), 400, Rgb::default(), 30);
         assert_eq!(re.n, 400);
-        assert!(re.hits > 10, "hits = {}", re.hits);
+        // A quarter of the area is foreground: ~100 hits out of 400 samples.
+        assert!(re.hits > 50, "hits = {}", re.hits);
         let want = re.hits as f64 / 400.0;
         assert!((re.fraction - want).abs() < 1e-9);
         assert!(re.bounds.area() > 0);
