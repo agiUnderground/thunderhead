@@ -3311,7 +3311,7 @@ impl Runner {
     /// action's own and the site's name (the site is the page shown, not what
     /// on it is picked).
     pub(crate) fn selector_words(&self) -> Vec<String> {
-        if let Some(t) = &self.ep.target {
+        if let Some(t) = self.ep_ref().target.as_deref() {
             if let Some(Value::String(sel)) = t.params.get("select") {
                 if !sel.is_empty() {
                     return sel.split_whitespace().map(|s| s.to_string()).collect();

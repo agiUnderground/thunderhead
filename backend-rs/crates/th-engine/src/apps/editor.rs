@@ -72,6 +72,15 @@ fn known_file_ext(ext: &str) -> bool {
     )
 }
 
+/// The extension of a file name without its dot (Go's local `filepathExt`
+/// in `resolve.go`: "notes.txt" → "txt"), unlike Go's `filepath.Ext`.
+fn ext_no_dot(name: &str) -> &str {
+    match name.rfind('.') {
+        Some(i) => &name[i + 1..],
+        None => "",
+    }
+}
+
 /// A request that gives literal text after a colon, split into the command
 /// part and the text itself.
 #[derive(Clone, Debug, Default)]
@@ -235,7 +244,7 @@ pub fn mask_file_names(g: &Graph, text: &str) -> String {
             if tok.is_empty() || path_is_known_folder(g, tok) {
                 return m.to_string();
             }
-            if !known_file_ext(&filepath_ext(tok).to_lowercase()) {
+            if !known_file_ext(&ext_no_dot(tok).to_lowercase()) {
                 return m.to_string();
             }
             " ".to_string()

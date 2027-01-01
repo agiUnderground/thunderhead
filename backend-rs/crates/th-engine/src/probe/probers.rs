@@ -461,7 +461,7 @@ pub fn match_names(words: &[Vec<GlyphItem>], g: &Graph) -> Vec<NameMatch> {
                 }
                 // A short word is easily read into garbage; a word read with
                 // another length must fit all the better.
-                let mut need = 0.64;
+                let mut need: f64 = 0.64;
                 if runes.len() > 5 {
                     need = 0.6;
                 }
@@ -1437,7 +1437,7 @@ impl Prober for PanelItemsProber {
             return Ok(Vec::new());
         }
         let mut out: Vec<Evidence> = Vec::new();
-        for seg in merge_text_runs(&px.segments(&sp, 5), pr.h()) {
+        for seg in merge_text_runs(px.segments(&sp, 5), pr.h()) {
             if seg.x1 - seg.x0 + 1 < 6 || seg.pixels < 4 {
                 continue;
             }
@@ -2317,7 +2317,7 @@ impl MenuProber {
         let mut out: Vec<Evidence> = Vec::new();
         let mut n = 0;
         for w in obs.evidence(C_WINDOW) {
-            if !obs.hint().is_empty() && w.rect.intersection(obs.hint()).area() * 4 < w.rect.area() {
+            if !obs.hint().is_empty() && w.rect.intersection(&obs.hint()).area() * 4 < w.rect.area() {
                 continue;
             }
             if w.rect.area() < 3000 || w.rect.area() > obs.w * obs.h * 9 / 10 {
@@ -4124,10 +4124,11 @@ impl Prober for CoverProber {
             }
             // Tighten to the thing itself: the coarse grid overshoots by up to a
             // cell; rows and columns that are desktop are trimmed.
+            let (rx0, ry0, rw, rh) = (r.x0, r.y0, r.w(), r.h());
             let row_bg = |y: i32| -> bool {
                 let mut hits = 0;
                 for i in 0..12 {
-                    if is_background(px, scope, desktop, r.x0 + (2 * i + 1) * r.w() / 24, y) {
+                    if is_background(px, scope, desktop, rx0 + (2 * i + 1) * rw / 24, y) {
                         hits += 1;
                     }
                 }
@@ -4136,7 +4137,7 @@ impl Prober for CoverProber {
             let col_bg = |x: i32| -> bool {
                 let mut hits = 0;
                 for i in 0..12 {
-                    if is_background(px, scope, desktop, x, r.y0 + (2 * i + 1) * r.h() / 24) {
+                    if is_background(px, scope, desktop, x, ry0 + (2 * i + 1) * rh / 24) {
                         hits += 1;
                     }
                 }

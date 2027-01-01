@@ -30,7 +30,7 @@ fn calc_expr_re() -> &'static Regex {
 
 fn calc_bare_num() -> &'static Regex {
     static RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(r"(?i)^-\s*{CALC_NUM}\s*(?:=|\?)?$")).expect("static regex")
+        Regex::new(&format!(r"(?i)^-?\s*{CALC_NUM}\s*(?:=|\?)?$")).expect("static regex")
     });
     &RE
 }
@@ -40,7 +40,7 @@ fn calc_bare_num() -> &'static Regex {
 fn calc_signed_expr_re() -> &'static Regex {
     static RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
-            r"(?i)^-\s*{CALC_NUM}(?:\s*{CALC_OP_WORD}\s*-\s*{CALC_NUM})+\s*(?:=|\?)?$"
+            r"(?i)^-?\s*{CALC_NUM}(?:\s*{CALC_OP_WORD}\s*-?\s*{CALC_NUM})+\s*(?:=|\?)?$"
         ))
         .expect("static regex")
     });
@@ -1873,9 +1873,16 @@ mod tests {
         assert!(calculator_concept(&g, "app.calculator"));
         assert!(calculator_concept(&g, "desktop.calculator"));
         assert!(calculator_concept(&g, "calc.display"));
-        assert!(calculator_concept(&g, "desktop.button-digit-7"));
+        // A key of the pad is the calculator only when the graph says it is a
+        // button; a bare "desktop.button-…" id is not one.
+        assert!(!calculator_concept(&g, "desktop.button-digit-7"));
         assert!(!calculator_concept(&g, "desktop.terminal"));
         assert!(!calculator_concept(&g, ""));
+        g.add_edge("desktop.button-digit-7", "desktop.press-button", REL_IS_A, 0.95, Default::default());
+        assert!(calculator_concept(&g, "desktop.button-digit-7"));
+        // A kind of the calculator is the calculator too.
+        g.add_edge("app.galcalculator", "app.calculator", REL_IS_A, 0.95, Default::default());
+        assert!(calculator_concept(&g, "app.galcalculator"));
     }
 
     #[test]

@@ -287,29 +287,8 @@ pub(crate) struct interruption {
     pub(crate) note: String,
 }
 
-/// Window geometry the window manager reached for the current action.
-pub(crate) struct windowGeom {
-    pub(crate) min_w: i32,
-    pub(crate) min_h: i32,
-}
-
-/// A close-confirmation dialog found on screen.
-#[derive(Clone, Debug, Default)]
-pub struct CloseDialog {
-    pub win: X11Window,
-    pub title: String,
-    pub text: String,
-    pub caption: String,
-}
-
-/// Something in the way of a target on screen.
-#[derive(Clone, Debug, Default)]
-pub struct ScreenObstruction {
-    pub kind: String,
-    pub concept: String,
-    pub rect: Rect,
-    pub note: String,
-}
+// windowGeom (ui/windowgeom.rs), CloseDialog (ui/closedialog.rs) and
+// ScreenObstruction (ui/obstruction.rs) are defined with their Go types.
 
 impl std::fmt::Debug for Runner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

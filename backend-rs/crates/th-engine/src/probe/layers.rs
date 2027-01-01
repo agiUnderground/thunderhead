@@ -2223,7 +2223,7 @@ impl Observation {
                 let conf = l.confidence * 0.8;
                 let mut d = copy_details(&base, &[("inferred", json!(true)), ("occluded", json!(true)), ("visible", json!(l.visible_area > 0))]);
                 for (i, fr) in l.visible_fragments.iter().enumerate() {
-                    d.insert(format!("fragment{i}"), rect_details(*fr));
+                    d.insert(format!("fragment{i}"), crate::probe::probers::rect_details(*fr));
                 }
                 if let Some(f) = add(cid, conf, l.rect, d) {
                     out.push(f);

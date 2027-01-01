@@ -238,7 +238,7 @@ impl Runner {
             ),
         );
         self.s.memory().record_action("browser.tab", "browser tab", "ctrl+w to close the current tab");
-        self.ep.attempts.push(Attempt {
+        self.ep_mut().attempts.push(Attempt {
             index: 1,
             rect: w.rect(),
             action_id: "act.key".to_string(),
@@ -258,7 +258,7 @@ impl Runner {
             status: "waiting".to_string(),
             ..Default::default()
         };
-        self.ep.expectations = vec![Arc::new(exp.clone())];
+        self.ep_mut().expectations = vec![Arc::new(exp.clone())];
         self.event_nums(
             "expect",
             "browser.tab",
@@ -288,7 +288,7 @@ impl Runner {
                 // The last tab closed the window with it: the tab is gone.
                 exp.status = "met".to_string();
                 exp.actual_ms = (Utc::now() - act_start).num_milliseconds();
-                self.ep.expectations = vec![Arc::new(exp.clone())];
+                self.ep_mut().expectations = vec![Arc::new(exp.clone())];
                 self.event_nums(
                     "met",
                     "browser.tab",
@@ -322,7 +322,7 @@ impl Runner {
                 exp.status = "met".to_string();
                 exp.actual_ms = (Utc::now() - act_start).num_milliseconds();
                 exp.posterior = 0.95;
-                self.ep.expectations = vec![Arc::new(exp.clone())];
+                self.ep_mut().expectations = vec![Arc::new(exp.clone())];
                 self.event_nums(
                     "met",
                     "browser.tab",
@@ -369,7 +369,7 @@ impl Runner {
                 exp.status = "met".to_string();
                 exp.actual_ms = (Utc::now() - act_start).num_milliseconds();
                 exp.posterior = 0.85;
-                self.ep.expectations = vec![Arc::new(exp.clone())];
+                self.ep_mut().expectations = vec![Arc::new(exp.clone())];
                 self.event_nums(
                     "met",
                     "browser.tab",
@@ -399,7 +399,7 @@ impl Runner {
         }
         exp.status = "missed".to_string();
         exp.actual_ms = (Utc::now() - act_start).num_milliseconds();
-        self.ep.expectations = vec![Arc::new(exp.clone())];
+        self.ep_mut().expectations = vec![Arc::new(exp.clone())];
         let mut why = format!(
             "the browser still shows {} tab(s) after ctrl+w (was {}): the tab did not close",
             last_count,
@@ -618,4 +618,49 @@ impl Runner {
 /// strip still shows the tabs.
 pub fn what_did_not_happen(why: &str) -> String {
     format!("the tab is still there: {why}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame of `w`×`h` with the given solid rectangles painted on black.
+    fn solid_frame(w: u32, h: u32, fills: &[(Rect, [u8; 4])]) -> Frame {
+        let mut f = Frame::new(w, h);
+        for (r, c) in fills {
+            for y in r.y0..r.y1 {
+                for x in r.x0..r.x1 {
+                    f.set(x, y, *c);
+                }
+            }
+        }
+        f
+    }
+
+    #[test]
+    fn browser_tab_rects_merges_split_titles() {
+        let s = match Space::new_space(None, "", Config::default()) {
+            Ok(s) => s,
+            Err(_) => return, // the seeded space is unavailable (stub build)
+        };
+        let img = solid_frame(1920, 1080, &[]);
+        let wr = Rect::new(0, 27, 1920, 1080);
+        let obs = Observation::new_shared(0, Some(Arc::new(img)), None);
+        obs.add(Evidence::new("browser.tab-bar", "pixel.browser", 0.75, Rect::new(2, 35, 1918, 60)));
+        for r in [
+            Rect::new(72, 41, 128, 53),  // a tab
+            Rect::new(300, 39, 420, 55), // a second tab
+            Rect::new(500, 41, 560, 53), // "Search"
+            Rect::new(575, 41, 660, 53), // "Wikipedia" — same tab, a few pixels apart
+        ] {
+            obs.add(Evidence::new("browser.tab", "pixel.browser", 0.75, r));
+        }
+        // A text label naming "tab" from another prober: not used while the
+        // strip itself was read.
+        obs.add(Evidence::new("browser.tab", "pixel.letters", 0.9, Rect::new(0, 27, 1920, 61)));
+        let r = Runner::new(RunnerDeps { space: Some(s), ..Default::default() });
+        let ctx = Ctx::background();
+        let tabs = r.browser_tab_rects(&ctx, &obs, wr);
+        assert_eq!(tabs.len(), 3, "tabs = {tabs:?}, want 3 (two tabs and the split title as one)");
+    }
 }

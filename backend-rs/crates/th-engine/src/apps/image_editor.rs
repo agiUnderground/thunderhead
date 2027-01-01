@@ -809,3 +809,167 @@ pub fn welcome_dialog(obs: Option<&Observation>, _editor: &str) -> Option<X11Win
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn fill_rect(img: &mut Frame, r: Rect, c: [u8; 4]) {
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                img.set(x, y, c);
+            }
+        }
+    }
+
+    fn seeded_runner() -> Runner {
+        let s = Space::new_space(None, "", Config::default()).expect("the seeded space opens");
+        Runner::new(RunnerDeps { space: Some(s), ..Default::default() })
+    }
+
+    const GIMP_WINDOWS: &str = concat!(
+        r#"{"windows":[{"id":1,"title":"GNU Image Manipulation Program","class":"Gimp","instance":"gimp","type":"normal","x":0,"y":27,"width":810,"height":634},"#,
+        r#"{"id":2,"title":"Welcome to GIMP 3.2.2","class":"Gimp","instance":"gimp","type":"dialog","x":81,"y":27,"width":657,"height":790}]}"#
+    );
+
+    fn gimp_ws() -> Vec<X11Window> {
+        vec![
+            X11Window {
+                id: 1,
+                title: "GNU Image Manipulation Program".to_string(),
+                class: "Gimp".to_string(),
+                instance: "gimp".to_string(),
+                type_: "normal".to_string(),
+                x: 0,
+                y: 27,
+                width: 810,
+                height: 634,
+                ..X11Window::default()
+            },
+            X11Window {
+                id: 2,
+                title: "Welcome to GIMP 3.2.2".to_string(),
+                class: "Gimp".to_string(),
+                instance: "gimp".to_string(),
+                type_: "dialog".to_string(),
+                x: 81,
+                y: 27,
+                width: 657,
+                height: 790,
+                ..X11Window::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn image_editor_keys_from_graph() {
+        let r = seeded_runner();
+        assert_eq!(r.new_image_key("app.gimp"), "ctrl+n");
+        assert_eq!(r.new_image_key("app.firefox"), "");
+        let (key, tool) = r.tool_key_for_shape("geo.rectangle", "app.gimp");
+        assert_eq!(key, "r");
+        assert!(tool.contains("rectangle"), "tool = {tool:?}");
+        assert_eq!(r.tool_key_for_shape("geo.triangle", "app.gimp").0, "");
+        let progs = r.image_editor_programs();
+        assert!(progs.iter().any(|p| p == "app.gimp"), "image editors = {progs:?}");
+        assert!(!progs.iter().any(|p| p == "app.vlc"), "VLC is not an image editor");
+    }
+
+    #[test]
+    fn image_editor_window_skips_the_welcome_dialog() {
+        let r = seeded_runner();
+        let img = Frame::filled(1920, 1080, [255, 255, 255, 255]);
+        let obs = Observation::new_shared(0, Some(Arc::new(img)), None);
+        obs.set_windows(GIMP_WINDOWS);
+        let (win, editor) = r.image_editor_window(Some(&obs)).expect("the editor's window");
+        assert_eq!(editor, "app.gimp");
+        assert_eq!(win.id, 1);
+        assert_eq!(win.title, "GNU Image Manipulation Program");
+        let wd = welcome_dialog(Some(&obs), "app.gimp").expect("the welcome dialog");
+        assert_eq!(wd.id, 2);
+        assert!(r.image_editor_window(None).is_none());
+        assert_eq!(win_title(Some(&obs), 1), "GNU Image Manipulation Program");
+        assert_eq!(win_title(Some(&obs), 9), "");
+        assert_eq!(win_title(None, 1), "");
+    }
+
+    #[test]
+    fn shape_in_request_finds_the_shape_word() {
+        let r = seeded_runner();
+        for (text, want) in [
+            ("draw a rectangle on the canvas", "geo.rectangle"),
+            ("draw a Rect in gimp", "geo.rectangle"),
+            ("draw a square on the canvas", "geo.rectangle"), // a square is a rectangle
+            ("draw a circle on the canvas", ""),
+            ("draw something", ""),
+            ("draw the rectangular thing", ""), // not an alias: only whole words
+        ] {
+            assert_eq!(r.shape_in_request(text), want, "shape_in_request({text:?})");
+        }
+    }
+
+    #[test]
+    fn window_by_id_and_untitled_titles() {
+        let ws = gimp_ws();
+        assert_eq!(window_by_id(&ws, 1).map(|w| w.id), Some(1));
+        assert_eq!(window_by_id(&ws, 2).map(|w| w.id), Some(2));
+        assert!(window_by_id(&ws, 0).is_none());
+        assert!(window_by_id(&ws, 9).is_none());
+        assert!(!titled_untitled(&ws, 1));
+        let titled = vec![X11Window {
+            id: 7,
+            title: "[Untitled]-1.0 (imported) – GIMP".to_string(),
+            ..X11Window::default()
+        }];
+        assert!(titled_untitled(&titled, 7));
+        assert!(!titled_untitled(&titled, 8));
+        let mut minimized = titled.clone();
+        minimized[0].minimized = true;
+        assert!(!titled_untitled(&minimized, 7), "a minimized window is not on screen");
+    }
+
+    #[test]
+    fn canvas_rect_finds_the_light_canvas() {
+        let win = X11Window { x: 0, y: 27, width: 1920, height: 1053, ..X11Window::default() };
+        let mut img = Frame::filled(1920, 1080, [60, 60, 60, 255]);
+        fill_rect(&mut img, Rect::new(300, 200, 1500, 900), [255, 255, 255, 255]);
+        let obs = Observation::new(0, Some(Arc::new(img)), None);
+        let (c, light) = canvas_rect(Some(&obs), &win);
+        assert!(light, "a white canvas must be found (got {c:?})");
+        assert_eq!(c, Rect::new(300, 200, 1500, 900));
+        assert!(canvas_open(Some(&obs), &win));
+        // A dark window gives its central region and says so.
+        let dark = Frame::filled(1920, 1080, [60, 60, 60, 255]);
+        let obs = Observation::new(0, Some(Arc::new(dark)), None);
+        let (c, light) = canvas_rect(Some(&obs), &win);
+        assert!(!light);
+        assert_eq!(c, Rect::new(480, 237, 1440, 869));
+        assert!(!canvas_open(Some(&obs), &win));
+        assert!(!canvas_open(None, &win));
+    }
+
+    #[test]
+    fn edge_marks_finds_a_selection_outline() {
+        let r = Rect::new(400, 300, 800, 600);
+        let plain = Frame::filled(1920, 1080, [255, 255, 255, 255]);
+        let obs = Observation::new(0, Some(Arc::new(plain)), None);
+        assert!(edge_marks(Some(&obs), r).is_none(), "a plain canvas shows marks");
+        assert!(edge_marks(None, r).is_none());
+        let mut img = Frame::filled(1920, 1080, [255, 255, 255, 255]);
+        let black = [0, 0, 0, 255];
+        for x in r.x0..r.x1 {
+            if x % 8 < 4 {
+                img.set(x, r.y0, black); // dashes along the top edge
+            }
+        }
+        for y in r.y0..r.y1 {
+            if y % 8 < 4 {
+                img.set(r.x0, y, black); // dashes along the left edge
+            }
+        }
+        let obs = Observation::new(0, Some(Arc::new(img)), None);
+        let share = edge_marks(Some(&obs), r).expect("the dashed outline shows marks");
+        assert!((0.05..=0.5).contains(&share), "dashed outline share = {share}");
+    }
+}

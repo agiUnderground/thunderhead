@@ -233,7 +233,7 @@ impl Prober for CalculatorPartsProber {
                 }
             }
             if !found {
-                let sample = Rect::new(box_.x0 + 8, box_.y0 + 2, box_.x1 - 8, box_.y0 + 40.min(box_.y1));
+                let sample = Rect::new(box_.x0 + 8, box_.y0 + 2, box_.x1 - 8, box_.y1.min(box_.y0 + 40));
                 let bg = px.rect_estimate(sample, 32, 32).color;
                 let row_light = |y: i32| -> bool {
                     let mut n = 0;
@@ -273,7 +273,7 @@ impl Prober for CalculatorPartsProber {
                 }
                 let inner = light_box_within(
                     px,
-                    Rect::new(box_.x0, box_.y0, box_.x1, box_.y0 + 16.min(box_.y1)),
+                    Rect::new(box_.x0, box_.y0, box_.x1, box_.y1.min(box_.y0 + 16)),
                 );
                 if inner.w() >= 60 {
                     box_.x0 = inner.x0;
@@ -428,4 +428,45 @@ fn light_box_within(px: &Pixels, r: Rect) -> Rect {
         x1 -= 1;
     }
     Rect::new(x0, y0, x1, y1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prober_meta_names_the_calculator_parts() {
+        let p = CalculatorPartsProber;
+        assert_eq!(p.id(), "pixel.calculator-parts");
+        assert_eq!(p.kind(), "pixel");
+        assert_eq!(p.needs(), vec!["desktop.calculator".to_string()]);
+        assert!(p.desc().contains("calculator's display"));
+    }
+
+    #[test]
+    fn count_menu_words_counts_the_menu_names() {
+        assert_eq!(count_menu_words("File Edit View Calculator Help"), 5);
+        assert_eq!(count_menu_words("File"), 1);
+        assert_eq!(count_menu_words("0"), 0);
+        assert_eq!(count_menu_words(""), 0);
+        // "bookmarks" is in the list twice (as in the Go code) — each
+        // occurrence counts once.
+        assert_eq!(count_menu_words("Bookmarks"), 2);
+        assert_eq!(count_menu_words("Edit View Tools Format"), 4);
+    }
+
+    #[test]
+    fn detail_helpers_build_the_expected_json() {
+        let m = detail_map(vec![
+            ("shape", Value::String("rectangle".into())),
+            ("static", Value::Bool(true)),
+        ]);
+        assert_eq!(m.get("shape").and_then(|v| v.as_str()), Some("rectangle"));
+        assert_eq!(m.get("static").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(m.len(), 2);
+        assert_eq!(
+            rect_details(&Rect::new(10, 20, 30, 40)),
+            serde_json::json!({"x0": 10, "y0": 20, "x1": 30, "y1": 40})
+        );
+    }
 }
