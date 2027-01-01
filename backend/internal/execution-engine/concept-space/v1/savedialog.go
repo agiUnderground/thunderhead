@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"time"
 )
@@ -168,11 +169,27 @@ func (r *Runner) answerSaveDialog(ctx context.Context, d *closeDialog, targetID 
 		rect, caption, ok = dialogAnswerRect(d, choice)
 	}
 	if !ok {
+		// The wanted caption was not read (an icon beside the words can merge
+		// into them: Mousepad's "⬇ Save"): GTK lays the dialog's answers out in
+		// one row at its bottom — the one button of that row that holds none
+		// of the read captions is the unread answer; it is clicked only when
+		// its place in the row is the wanted one (Save right-most, Cancel
+		// left-most), never otherwise.
+		if fresh := r.observe(ctx, true); fresh != nil {
+			if nw := x11WindowInObs(fresh, d.win.ID); nw != nil {
+				rect, caption, ok = unreadAnswerButton(fresh, *nw, d.answers, choice)
+			}
+		}
+	}
+	if !ok {
 		r.saveDialogNote = fmt.Sprintf("the %q dialog asks about unsaved changes and its %q button could not be read: nothing was clicked — the window stays open with its changes", d.title, choice)
 		r.event("broken", CWindow, "pixel.letters", r.saveDialogNote)
 		return false
 	}
 	btn := rect
+	if caption == "" {
+		caption = "(" + choice + " button, caption unread)"
+	}
 	cx, cy := btn.Center()
 	verb := map[string]string{"save": "save its changes, then it closes", "discard": "discard the changes, then it closes", "cancel": "cancel: the window stays open with its changes"}[choice]
 	r.event("act", CWindow, "pixel.letters", fmt.Sprintf("the %q dialog asks about unsaved changes (%q): %s — click %q at (%d,%d)",
@@ -371,4 +388,74 @@ func fileDigest(path string) string {
 		return ""
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// unreadAnswerButton finds the dialog's answer button whose caption was not
+// read: a detected button in the answers' row (the bottom row of the dialog)
+// that contains none of the read captions. It is the wanted answer only by
+// its place: Save is the right-most answer, Cancel the left-most.
+func unreadAnswerButton(obs *Observation, w x11Window, answers []dialogAnswer, choice string) (Rect, string, bool) {
+	if len(answers) == 0 {
+		return Rect{}, "", false
+	}
+	dr := w.rect()
+	// the answers' row: the bottom-most read caption's vertical band
+	rowY0 := answers[0].rect.Y0
+	for _, a := range answers[1:] {
+		if a.rect.Y0 > rowY0 {
+			rowY0 = a.rect.Y0
+		}
+	}
+	var row []Rect
+	seen := map[Rect]bool{}
+	for _, cid := range []string{"desktop.press-button", "desktop.button"} {
+		for _, b := range obs.Evidence(cid) {
+			if b.Rect.Empty() || seen[b.Rect] || !dr.ContainsRect(b.Rect.Pad(-2)) {
+				continue
+			}
+			// a button of the answers' row: it holds a read caption of that row
+			inRow := false
+			for _, a := range answers {
+				if abs64(a.rect.Y0-rowY0) <= 6 && (b.Rect.ContainsRect(a.rect) || b.Rect.IoU(a.rect) > 0) {
+					inRow = true
+				}
+			}
+			if !inRow {
+				continue
+			}
+			seen[b.Rect] = true
+			row = append(row, b.Rect)
+		}
+	}
+	if len(row) < 2 {
+		return Rect{}, "", false
+	}
+	sort.Slice(row, func(i, j int) bool { return row[i].X0 < row[j].X0 })
+	var unread []Rect
+	for _, b := range row {
+		free := true
+		for _, a := range answers {
+			if abs64(a.rect.Y0-rowY0) <= 6 && b.ContainsRect(a.rect) {
+				free = false
+			}
+		}
+		if free {
+			unread = append(unread, b)
+		}
+	}
+	if len(unread) != 1 {
+		return Rect{}, "", false
+	}
+	target := unread[0]
+	switch choice {
+	case "save":
+		if target.X1 >= row[len(row)-1].X1-2 {
+			return target, "", true
+		}
+	case "cancel":
+		if target.X0 <= row[0].X0+2 {
+			return target, "", true
+		}
+	}
+	return Rect{}, "", false
 }
