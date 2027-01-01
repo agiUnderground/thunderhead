@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import ChatFieldset from './ChatFieldset';
 import TasksSection from './TasksSection';
 import { InventoryServer, ExecutionEngineOption } from '../api';
+import type { StreamTransport } from '../streamTransport';
 import './Toolbar.css';
 
 interface ModelOption {
@@ -48,6 +49,13 @@ interface ToolbarProps {
   /** Stream only the screen tiles that changed (delta mode) instead of full screenshots. */
   deltaMode?: boolean;
   onDeltaModeChange?: (on: boolean) => void;
+  /** Transport of the video stream: http (/screenshot + /ws/video) or webrtc (/ws/webrtc). */
+  streamTransport?: StreamTransport;
+  onStreamTransportChange?: (transport: StreamTransport) => void;
+  /** Measured delay of the last received HTTP data (EMA, ms) — null until measured. */
+  httpDelayMs?: number | null;
+  /** Measured WebRTC data-channel round trip (EMA, ms) — null until measured. */
+  webrtcDelayMs?: number | null;
   sessions?: Array<{ id: string; ip: string }>;
   selectedSessionId?: string | null;
   availableModels?: ModelOption[];
@@ -88,6 +96,10 @@ const Toolbar: React.FC<ToolbarProps> = ({
   onFpsChange,
   deltaMode = false,
   onDeltaModeChange,
+  streamTransport = 'http',
+  onStreamTransportChange,
+  httpDelayMs = null,
+  webrtcDelayMs = null,
   sessions = [],
   selectedSessionId,
   availableModels = [],
@@ -308,25 +320,49 @@ const Toolbar: React.FC<ToolbarProps> = ({
         <div className="fps-selector" style={{marginBottom: '10px'}}>
           <div className="fps-title-row">
             <label style={{fontSize: '12px', color: '#6f6f6f'}}>FPS</label>
-            <div className="stream-mode-toggle" role="group" aria-label="Video stream mode">
-              <button
-                type="button"
-                className={`stream-mode-button ${!deltaMode ? 'active' : ''}`}
-                aria-pressed={!deltaMode}
-                title="Full: every frame is a complete screenshot polled from the session"
-                onClick={() => onDeltaModeChange?.(false)}
-              >
-                Full
-              </button>
-              <button
-                type="button"
-                className={`stream-mode-button ${deltaMode ? 'active' : ''}`}
-                aria-pressed={deltaMode}
-                title="Delta: only the screen tiles that changed are sent over a WebSocket"
-                onClick={() => onDeltaModeChange?.(true)}
-              >
-                Delta
-              </button>
+            <div className="fps-title-toggles">
+              <div className="stream-mode-toggle transport-toggle" role="group" aria-label="Video stream transport">
+                <button
+                  type="button"
+                  className={`stream-mode-button ${streamTransport === 'http' ? 'active' : ''}`}
+                  aria-pressed={streamTransport === 'http'}
+                  data-transport="http"
+                  title="HTTP: full screenshots polled from the session, or the changed tiles over a WebSocket"
+                  onClick={() => onStreamTransportChange?.('http')}
+                >
+                  http[{httpDelayMs != null ? httpDelayMs : '-'}]
+                </button>
+                <button
+                  type="button"
+                  className={`stream-mode-button ${streamTransport === 'webrtc' ? 'active' : ''}`}
+                  aria-pressed={streamTransport === 'webrtc'}
+                  data-transport="webrtc"
+                  title="WebRTC: the same frames over a WebRTC data channel (number = measured delay in ms)"
+                  onClick={() => onStreamTransportChange?.('webrtc')}
+                >
+                  webrtc[{webrtcDelayMs != null ? webrtcDelayMs : '-'}]
+                </button>
+              </div>
+              <div className="stream-mode-toggle" role="group" aria-label="Video stream mode">
+                <button
+                  type="button"
+                  className={`stream-mode-button ${!deltaMode ? 'active' : ''}`}
+                  aria-pressed={!deltaMode}
+                  title="Full: every frame is a complete screenshot polled from the session"
+                  onClick={() => onDeltaModeChange?.(false)}
+                >
+                  Full
+                </button>
+                <button
+                  type="button"
+                  className={`stream-mode-button ${deltaMode ? 'active' : ''}`}
+                  aria-pressed={deltaMode}
+                  title="Delta: only the screen tiles that changed are sent over a WebSocket"
+                  onClick={() => onDeltaModeChange?.(true)}
+                >
+                  Delta
+                </button>
+              </div>
             </div>
           </div>
           <div className="fps-buttons" style={{display: 'flex', gap: '4px', height: '20px'}}>

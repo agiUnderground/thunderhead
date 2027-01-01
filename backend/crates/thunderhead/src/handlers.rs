@@ -53,33 +53,36 @@ fn with_cors(mut resp: Response) -> Response {
     resp
 }
 
-#[derive(Deserialize, Default)]
-struct LlmInputRequest {
+#[derive(Deserialize, Default, Clone)]
+pub struct LlmInputRequest {
     #[serde(default)]
-    text: String,
+    pub text: String,
     #[serde(rename = "sessionId", default)]
-    session_id: String,
+    pub session_id: String,
     #[serde(default)]
-    model: String,
+    pub model: String,
     #[serde(default)]
-    provider: String,
+    pub provider: String,
     #[serde(rename = "thinkingLevel", default)]
-    thinking_level: String,
+    pub thinking_level: String,
     #[serde(rename = "executionEngine", default)]
-    execution_engine: String,
+    pub execution_engine: String,
     #[serde(rename = "executionEngineVersion", default)]
-    execution_engine_version: String,
+    pub execution_engine_version: String,
 }
 
-/// `POST /llm-input`: a new task for the user's prompt.
-pub async fn llm_input_handler(
-    State(_app): State<Arc<AppState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    _headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let received = parse_json::<LlmInputRequest>(&body).unwrap_or_default();
-
+/// The core of `POST /llm-input`: validate the model/engine selection, create
+/// the task in the queue and broadcast it to the WebSocket clients.
+///
+/// `client_ip` is recorded in the session log (the HTTP handler passes the
+/// request's remote address; the Telegram bot passes `"telegram"`). Returns
+/// the response body, or the HTTP status and plain-text error message. Shared
+/// by the HTTP handler and the Telegram bot so a task sent from Telegram is
+/// created exactly like one sent from the UI.
+pub fn submit_llm_input(
+    received: &LlmInputRequest,
+    client_ip: &str,
+) -> Result<Value, (StatusCode, String)> {
     // Resolve provider and model.
     let mut provider_name = received.provider.clone();
     let mut model_name = received.model.clone();
@@ -108,20 +111,20 @@ pub async fn llm_input_handler(
         engine_version = info.version;
     } else if engine_version.is_empty() {
         let Some(engine) = th_task::lookup(&engine_name, "") else {
-            return text_error(
+            return Err((
                 StatusCode::BAD_REQUEST,
-                &format!("Unknown execution engine {engine_name:?}"),
-            );
+                format!("Unknown execution engine {engine_name:?}"),
+            ));
         };
         let info = engine.info();
         engine_name = info.name;
         engine_version = info.version;
     }
     let Some(engine) = th_task::lookup(&engine_name, &engine_version) else {
-        return text_error(
+        return Err((
             StatusCode::BAD_REQUEST,
-            &format!("Unknown execution engine {engine_name:?}/{engine_version:?}"),
-        );
+            format!("Unknown execution engine {engine_name:?}/{engine_version:?}"),
+        ));
     };
     let llm_optional = engine.llm_optional();
 
@@ -130,12 +133,12 @@ pub async fn llm_input_handler(
             .map(|p| !p.api_key.is_empty())
             .unwrap_or(false);
         if !has_creds {
-            return text_error(
+            return Err((
                 StatusCode::BAD_REQUEST,
-                &format!(
+                format!(
                     "No API credentials configured for provider {provider_name:?} (model {model_name:?})"
                 ),
-            );
+            ));
         }
     }
 
@@ -155,8 +158,7 @@ pub async fn llm_input_handler(
         received.session_id.clone()
     };
     // Go uses the request's remote address (`r.RemoteAddr`), without the port.
-    let client_ip = addr.ip().to_string();
-    th_storage::start_session_log(&client_ip, &session_id);
+    th_storage::start_session_log(client_ip, &session_id);
 
     // Resolve the thinking level: only a level the model actually supports is
     // sent.
@@ -189,7 +191,7 @@ pub async fn llm_input_handler(
     );
     th_task::enqueue_task(&new_task);
 
-    let response = json!([{
+    Ok(json!([{
         "result": "Task queued successfully",
         "taskId": new_task.id,
         "sessionId": session_id,
@@ -198,8 +200,23 @@ pub async fn llm_input_handler(
         "thinkingLevel": new_task.thinking_level,
         "executionEngine": new_task.execution_engine,
         "executionEngineVersion": new_task.execution_engine_version,
-    }]);
-    json_raw(StatusCode::OK, &response)
+    }]))
+}
+
+/// `POST /llm-input`: a new task for the user's prompt.
+pub async fn llm_input_handler(
+    State(_app): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    _headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let received = parse_json::<LlmInputRequest>(&body).unwrap_or_default();
+    // Go uses the request's remote address (`r.RemoteAddr`), without the port.
+    let client_ip = addr.ip().to_string();
+    match submit_llm_input(&received, &client_ip) {
+        Ok(response) => json_raw(StatusCode::OK, &response),
+        Err((status, message)) => text_error(status, &message),
+    }
 }
 
 /// `GET /execution-engines`: all registered execution engines and the default.
@@ -430,17 +447,14 @@ fn content_type_for(path: &str) -> Option<&'static str> {
     })
 }
 
-/// `GET /task-cancel?taskId=...`: cancel a running or queued task.
-pub async fn task_cancel_handler(OriginalUri(uri): OriginalUri) -> Response {
-    let query = parse_query(uri.query().unwrap_or(""));
-    let task_id = query.get("taskId").cloned().unwrap_or_default();
-    if task_id.is_empty() {
-        return text_error(StatusCode::BAD_REQUEST, "taskId parameter is required");
-    }
-    let success = th_task::cancel_task(&task_id);
+/// Cancels a running or queued task and broadcasts the `canceled` update
+/// (the core of `GET /task-cancel`, shared with the Telegram bot). Returns
+/// whether the task was canceled.
+pub fn cancel_task_by_id(task_id: &str) -> bool {
+    let success = th_task::cancel_task(task_id);
     if success {
         let (message, detail, model, thinking_level, engine_name, engine_version) =
-            match th_task::get_task(&task_id) {
+            match th_task::get_task(task_id) {
                 Some(t) => {
                     let detail = if t.detail.is_empty() {
                         "Task canceled by user".to_string()
@@ -459,7 +473,7 @@ pub async fn task_cancel_handler(OriginalUri(uri): OriginalUri) -> Response {
                 ),
             };
         th_task::broadcast(th_task::task_update_json(
-            &task_id,
+            task_id,
             "canceled",
             &message,
             &detail,
@@ -469,6 +483,17 @@ pub async fn task_cancel_handler(OriginalUri(uri): OriginalUri) -> Response {
             &engine_version,
         ));
     }
+    success
+}
+
+/// `GET /task-cancel?taskId=...`: cancel a running or queued task.
+pub async fn task_cancel_handler(OriginalUri(uri): OriginalUri) -> Response {
+    let query = parse_query(uri.query().unwrap_or(""));
+    let task_id = query.get("taskId").cloned().unwrap_or_default();
+    if task_id.is_empty() {
+        return text_error(StatusCode::BAD_REQUEST, "taskId parameter is required");
+    }
+    let success = cancel_task_by_id(&task_id);
     let result = if success {
         "Task canceled successfully"
     } else {

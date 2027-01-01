@@ -430,24 +430,43 @@ pub async fn inventory_by_id_handler(
                 Err(e) => write_json_error(StatusCode::BAD_REQUEST, &e.to_string()),
             }
         }
-        Method::DELETE => {
-            if existing.is_disposable && !existing.container_id.is_empty() {
-                // Destroy the container first. If that fails the row is kept so
-                // the user can retry instead of leaking a running container.
-                if let Err(e) = destroy_disposable(&app, &existing.container_id).await {
-                    return write_json_error(
-                        StatusCode::BAD_GATEWAY,
-                        &format!("Could not destroy container: {}", e),
-                    );
-                }
-            }
-            match th_db::delete_inventory_server(&user.id, &id) {
-                Ok(()) => json_ok(&json!({ "result": "deleted" })),
-                Err(DbError::NotFound) => write_json_error(StatusCode::NOT_FOUND, "Server not found"),
-                Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-            }
-        }
+        Method::DELETE => match delete_inventory_server_for_user(&app, &user.id, &id).await {
+            Ok(()) => json_ok(&json!({ "result": "deleted" })),
+            Err((status, msg)) => write_json_error(status, &msg),
+        },
         _ => write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"),
+    }
+}
+
+/// Destroys the container behind a disposable inventory row (when it has
+/// one) and deletes the row: the core of `DELETE /api/inventory/{id}`,
+/// shared with the Telegram bot.
+pub async fn delete_inventory_server_for_user(
+    app: &Arc<AppState>,
+    user_id: &str,
+    id: &str,
+) -> Result<(), (StatusCode, String)> {
+    let existing = match th_db::get_inventory_server(user_id, id) {
+        Ok(s) => s,
+        Err(DbError::NotFound) => {
+            return Err((StatusCode::NOT_FOUND, "Server not found".to_string()));
+        }
+        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+    };
+    if existing.is_disposable && !existing.container_id.is_empty() {
+        // Destroy the container first. If that fails the row is kept so the
+        // user can retry instead of leaking a running container.
+        if let Err(e) = destroy_disposable(app, &existing.container_id).await {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                format!("Could not destroy container: {e}"),
+            ));
+        }
+    }
+    match th_db::delete_inventory_server(user_id, id) {
+        Ok(()) => Ok(()),
+        Err(DbError::NotFound) => Err((StatusCode::NOT_FOUND, "Server not found".to_string())),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     }
 }
 
@@ -499,6 +518,76 @@ fn read_seed_config() -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// Creates a disposable container and its inventory row for `user_id`: the
+/// core of `POST /api/inventory/disposable`, shared with the Telegram bot.
+/// Returns the new inventory row, or the HTTP status and message of the
+/// error.
+pub async fn create_disposable_for_user(
+    app: &Arc<AppState>,
+    user_id: &str,
+    desktop: &str,
+    network: bool,
+) -> Result<th_db::InventoryServer, (StatusCode, String)> {
+    let client = app.disposable();
+    if !client.configured() {
+        return Err((
+            StatusCode::NOT_IMPLEMENTED,
+            "Disposable containers are not available in this deployment".to_string(),
+        ));
+    }
+    let seed = match read_seed_config() {
+        Ok(seed) => seed.unwrap_or_default(),
+        Err(msg) => return Err((StatusCode::INTERNAL_SERVER_ERROR, msg)),
+    };
+    let mut image = String::new();
+    if desktop_key(desktop) == "kde" {
+        image = std::env::var("KDE_IMAGE_TAG").unwrap_or_default();
+        if image.is_empty() {
+            image = "thunderhead-backend-kde:latest".to_string();
+        }
+    }
+    let container = match client.create(user_id, &seed, &image, network).await {
+        Ok(c) => c,
+        Err(e) if e.status_code() == Some(503) => {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, e.message()));
+        }
+        Err(e) => {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                format!("Could not create container: {}", e.message()),
+            ));
+        }
+    };
+    let name = container.name.strip_prefix("thunderhead-disp-").unwrap_or(&container.name);
+    let mut desc = format!(
+        "Temporary container {} ({}). Destroyed together with this entry.",
+        container.name,
+        desktop_name(desktop)
+    );
+    if !network {
+        desc = format!(
+            "Temporary container {} ({}, no internet). Destroyed together with this entry.",
+            container.name,
+            desktop_name(desktop)
+        );
+    }
+    match th_db::create_disposable_inventory_server(
+        user_id,
+        &format!("disposable-{name}"),
+        &container.ip,
+        &desc,
+        &container.id,
+        desktop_key(desktop),
+    ) {
+        Ok(srv) => Ok(srv),
+        Err(e) => {
+            // Do not leak a running container when the row cannot be stored.
+            let _ = client.delete(&container.id).await;
+            Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        }
+    }
+}
+
 /// `POST /api/inventory/disposable`.
 pub async fn disposable_create_handler(
     State(app): State<Arc<AppState>>,
@@ -513,17 +602,6 @@ pub async fn disposable_create_handler(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let client = app.disposable();
-    if !client.configured() {
-        return write_json_error(
-            StatusCode::NOT_IMPLEMENTED,
-            "Disposable containers are not available in this deployment",
-        );
-    }
-    let seed = match read_seed_config() {
-        Ok(seed) => seed.unwrap_or_default(),
-        Err(msg) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &msg),
-    };
     #[derive(Deserialize, Default)]
     struct Body {
         #[serde(default)]
@@ -533,54 +611,10 @@ pub async fn disposable_create_handler(
     }
     let req = if body.len() > 4096 { Body::default() } else { parse_json::<Body>(&body).unwrap_or_default() };
     let network = req.network.unwrap_or(true);
-    let mut image = String::new();
-    if desktop_key(&req.desktop) == "kde" {
-        image = std::env::var("KDE_IMAGE_TAG").unwrap_or_default();
-        if image.is_empty() {
-            image = "thunderhead-backend-kde:latest".to_string();
-        }
+    match create_disposable_for_user(&app, &user.id, &req.desktop, network).await {
+        Ok(srv) => write_json(StatusCode::CREATED, &srv),
+        Err((status, msg)) => write_json_error(status, &msg),
     }
-    let container = match client.create(&user.id, &seed, &image, network).await {
-        Ok(c) => c,
-        Err(e) if e.status_code() == Some(503) => {
-            return write_json_error(StatusCode::SERVICE_UNAVAILABLE, &e.message());
-        }
-        Err(e) => {
-            return write_json_error(
-                StatusCode::BAD_GATEWAY,
-                &format!("Could not create container: {}", e.message()),
-            );
-        }
-    };
-    let name = container.name.strip_prefix("thunderhead-disp-").unwrap_or(&container.name);
-    let mut desc = format!(
-        "Temporary container {} ({}). Destroyed together with this entry.",
-        container.name,
-        desktop_name(&req.desktop)
-    );
-    if !network {
-        desc = format!(
-            "Temporary container {} ({}, no internet). Destroyed together with this entry.",
-            container.name,
-            desktop_name(&req.desktop)
-        );
-    }
-    let srv = match th_db::create_disposable_inventory_server(
-        &user.id,
-        &format!("disposable-{name}"),
-        &container.ip,
-        &desc,
-        &container.id,
-        desktop_key(&req.desktop),
-    ) {
-        Ok(srv) => srv,
-        Err(e) => {
-            // Do not leak a running container when the row cannot be stored.
-            let _ = client.delete(&container.id).await;
-            return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-        }
-    };
-    write_json(StatusCode::CREATED, &srv)
 }
 
 /// `GET /api/capabilities`.

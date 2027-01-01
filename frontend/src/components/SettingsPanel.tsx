@@ -4,6 +4,7 @@ import ConceptSpacePanel from './ConceptSpacePanel';
 import { CSSnapshot, CSEpisodeRecord, isConceptSpaceEngine, normalizeSnapshot, normalizeState } from '../conceptSpace';
 import EngineDebugPanel from './EngineDebugPanel';
 import VoiceSettings from './VoiceSettings';
+import TelegramIntegration from './TelegramIntegration';
 import './SettingsPanel.css';
 
 interface SettingsPanelProps {
@@ -1101,7 +1102,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
 
           <div className={`settings-tab-content ${activeTab === 'integrations' ? 'active' : ''}`} id="integrations-tab">
-            <p>Receive task updates and daily reports in Slack and Telegram.</p>
+            <TelegramIntegration active={activeTab === 'integrations'} />
           </div>
         </div>
       </div>

@@ -80,6 +80,14 @@ export interface InventoryServer {
   containerId?: string;
 }
 
+/** Status of the private Telegram bot integration (Settings → Integrations). */
+export interface TelegramIntegration {
+  configured: boolean;
+  running: boolean;
+  username: string;
+  ownerId: number | null;
+}
+
 export interface Capabilities {
   disposableContainers: boolean;
   disposableContainersReason?: string;
@@ -273,6 +281,10 @@ export const api = {
   /** Which optional features this deployment supports. */
   getCapabilities(token: string) {
     return apiFetch<Capabilities>('/api/capabilities', token, { method: 'GET' });
+  },
+  /** Status of the private Telegram bot integration. */
+  telegramIntegration(token: string) {
+    return apiFetch<TelegramIntegration>('/api/integrations/telegram', token, { method: 'GET' });
   },
   /**
    * Starts a disposable copy of the backend container and returns the new

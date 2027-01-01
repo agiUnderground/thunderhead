@@ -18,8 +18,10 @@ pub mod mouse;
 pub mod recordings;
 pub mod respond;
 pub mod state;
+pub mod telegram;
 pub mod websocket;
 pub mod whisper;
+pub mod webrtc_link;
 
 #[cfg(test)]
 mod tests;
@@ -96,6 +98,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // WebSocket streams.
         .route("/ws", any(websocket::ws_handler))
         .route("/ws/video", any(websocket::ws_video_handler))
+        .route("/ws/webrtc", any(webrtc_link::ws_webrtc_handler))
         // Screen and input.
         .route("/screenshot", any(handlers::screenshot_handler))
         .route("/mouse-input", any(mouse::mouse_input_handler))
@@ -201,6 +204,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/inventory/", any(api::inventory_by_id_handler))
         .route("/api/inventory/{*rest}", any(api::inventory_by_id_handler))
         .route("/api/capabilities", any(api::capabilities_handler))
+        // Integration status for the Settings → Integrations tab.
+        .route(
+            "/api/integrations/telegram",
+            any(telegram::telegram_integration_handler),
+        )
         .route("/api/recordings", any(recordings::recordings_handler))
         .route("/api/whisper/status", any(whisper::whisper_status_handler))
         // `/api/whisper/models/` with no id: Go's handler answers 404

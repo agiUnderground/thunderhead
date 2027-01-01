@@ -33,3 +33,5 @@ th-whisper.workspace = true
 th-engine.workspace = true
 th-action.workspace = true
 th-task.workspace = true
+webrtc.workspace = true
+bytes.workspace = true

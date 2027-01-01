@@ -36,6 +36,10 @@ services:
       - CONTROLLER_TOKEN_FILE=${CONTROLLER_TOKEN_FILE:-/run/thunderhead-controller/token}
       # Disposable copies share the live-reloaded binary with this container.
       - SHARED_MOUNTS=/app/bin
+      # Telegram bot integration: the token can come from the shell / a root
+      # .env file (compose reads it) or from the `telegram` block of
+      # config.json; TELEGRAM_BOT_TOKEN wins when set.
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix
       # The live binary published by ./backend/live-build.sh (start.sh prefers

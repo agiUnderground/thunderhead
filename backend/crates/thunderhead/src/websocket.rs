@@ -164,7 +164,7 @@ pub async fn ws_video_handler(
 /// engine view — the concept space's live overlay image over a fresh capture
 /// (Go's `engineViewFrame`: request a background observation when the latest
 /// one is stale, then draw the overlay over what it holds).
-async fn video_frame(display: &str, engine_view: bool, pixels: bool, max_age: std::time::Duration) -> anyhow::Result<th_core::Frame> {
+pub(crate) async fn video_frame(display: &str, engine_view: bool, pixels: bool, max_age: std::time::Duration) -> anyhow::Result<th_core::Frame> {
     if engine_view {
         let s = th_engine::default()?;
         s.refresh_observation_async(max_age);
@@ -201,7 +201,20 @@ async fn handle_video_socket(
             msg = stream.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        if video.apply_control_text(text.as_str()) {
+                        // Latency probe for the transport toggle's http badge:
+                        // `{"type":"ping","t":<n>}` → `{"type":"pong","t":<n>}`.
+                        // (`apply_control_text` ignores unknown types, so this
+                        // never changes the stream state.)
+                        if let Some(reply) = crate::webrtc_link::pong_reply(text.as_str()) {
+                            let sent = tokio::time::timeout(
+                                th_video::WRITE_TIMEOUT,
+                                sink.send(Message::Text(reply.into())),
+                            )
+                            .await;
+                            if sent.map(|r| r.is_err()).unwrap_or(true) {
+                                break;
+                            }
+                        } else if video.apply_control_text(text.as_str()) {
                             ticker = tokio::time::interval(video.frame_interval());
                             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                             // skip the immediate tick of the fresh interval (Go's Reset waits one period)

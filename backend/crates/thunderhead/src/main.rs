@@ -68,6 +68,13 @@ async fn main() {
 
     let state = AppState::new();
 
+    // Start the private Telegram bot when a token is configured
+    // (`telegram` in config.json or TELEGRAM_BOT_TOKEN). It long-polls
+    // Telegram in the background; no network is not an error.
+    if thunderhead::telegram::spawn_if_enabled(Arc::clone(&state)) {
+        eprintln!("Telegram bot polling started");
+    }
+
     // Load the selected Whisper model in the background so the first voice
     // transcription does not wait for the model to load.
     let whisper = state.whisper_manager();

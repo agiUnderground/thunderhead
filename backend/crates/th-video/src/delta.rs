@@ -46,6 +46,9 @@ pub struct Differ {
     tile_size: i32,
     /// Size of the last whole-frame message.
     full_bytes: usize,
+    /// Full-frame mode: every [`encode`](Differ::encode) emits a kind-2
+    /// whole-frame message (unchanged frames included) instead of tile deltas.
+    full_only: bool,
 }
 
 impl Differ {
@@ -60,6 +63,19 @@ impl Differ {
     /// (used for keyframes and after a client side error).
     pub fn reset(&mut self) {
         self.prev = None;
+    }
+
+    /// Switches full-frame mode on or off. In full-frame mode every
+    /// [`encode`](Differ::encode) returns a whole-frame (kind 2) message with
+    /// the delta message layout, even when the frame did not change — the
+    /// mode behind `mode=full` on the WebRTC transport.
+    pub fn set_full_only(&mut self, on: bool) {
+        self.full_only = on;
+    }
+
+    /// Whether the differ is in full-frame mode.
+    pub fn full_only(&self) -> bool {
+        self.full_only
     }
 
     /// The sequence number the next message will carry (Go's `d.seq`).
@@ -83,6 +99,9 @@ impl Differ {
         let h = img.h as i32;
         if w == 0 || h == 0 {
             return None;
+        }
+        if self.full_only {
+            return self.encode_full(img);
         }
         if self.prev.is_none() || self.width != w || self.height != h {
             return self.encode_full(img);
@@ -426,5 +445,33 @@ mod tests {
         assert!(d.encode(&Frame::default()).is_none());
         assert!(d.encode(&Frame::new(0, 10)).is_none());
         assert!(d.encode(&Frame::new(10, 0)).is_none());
+    }
+
+    // Full-frame mode (WebRTC `mode=full`): every encode emits a kind-2
+    // whole-frame message with the delta full-frame layout, even when the
+    // frame is unchanged.
+    #[test]
+    fn full_only_mode_sends_a_full_frame_every_time() {
+        let mut d = Differ::new();
+        d.set_full_only(true);
+        assert!(d.full_only());
+        let img = new_frame(200, 150, [10, 20, 30, 255]);
+        let m1 = d.encode(&img).expect("first frame");
+        let m2 = d.encode(&img).expect("unchanged frame still sent in full mode");
+        for (i, m) in [&m1, &m2].iter().enumerate() {
+            let (kind, w, h, _) = parse_header(m);
+            assert_eq!(kind, MESSAGE_FULL, "message {i} must be a full frame");
+            assert_eq!((w, h), (200, 150));
+            let seq = u32::from_be_bytes([m[1], m[2], m[3], m[4]]);
+            assert_eq!(seq, i as u32, "sequence numbers stay contiguous");
+            let jlen = u32::from_be_bytes([m[9], m[10], m[11], m[12]]) as usize;
+            assert_eq!(13 + jlen, m.len());
+            assert_eq!(&m[13..15], &[0xFF, 0xD8], "payload must be a JPEG");
+        }
+        // Empty frames are still not sent.
+        assert!(d.encode(&Frame::default()).is_none());
+        // Turning the mode off restores delta behaviour (unchanged -> None).
+        d.set_full_only(false);
+        assert!(d.encode(&img).is_none());
     }
 }

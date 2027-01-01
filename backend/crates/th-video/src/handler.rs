@@ -85,18 +85,45 @@ pub struct VideoStream {
     fps: i32,
     engine_view: bool,
     pixels: bool,
+    full_mode: bool,
 }
 
 impl VideoStream {
     /// Creates a stream for a connection. `fps` is the parsed `?fps=` query
     /// parameter (`None` when absent or invalid → [`DEFAULT_FPS`]).
     pub fn new(fps: Option<i32>, engine_view: bool, pixels: bool) -> VideoStream {
+        VideoStream::new_mode(fps, engine_view, pixels, false)
+    }
+
+    /// Creates a stream that sends whole frames (`full_mode`, the `mode=full`
+    /// of the WebRTC transport: every encoded frame is a kind-2 message) or
+    /// tile deltas (`full_mode == false`, `/ws/video`).
+    pub fn new_mode(
+        fps: Option<i32>,
+        engine_view: bool,
+        pixels: bool,
+        full_mode: bool,
+    ) -> VideoStream {
+        let mut differ = Differ::new();
+        differ.set_full_only(full_mode);
         VideoStream {
-            differ: Differ::new(),
+            differ,
             fps: clamp_fps(fps.unwrap_or(DEFAULT_FPS)),
             engine_view,
             pixels,
+            full_mode,
         }
+    }
+
+    /// Whether the stream sends whole frames instead of tile deltas.
+    pub fn full_mode(&self) -> bool {
+        self.full_mode
+    }
+
+    /// Switches between tile deltas and whole-frame messages.
+    pub fn set_full_mode(&mut self, on: bool) {
+        self.full_mode = on;
+        self.differ.set_full_only(on);
     }
 
     /// The current frame rate.
@@ -247,5 +274,27 @@ mod tests {
         assert!(!s.apply_control_text(r#"{"type":"nope"}"#));
         assert!(!s.apply_control_text("garbage"));
         assert_eq!(s.seq(), 2);
+    }
+
+    #[test]
+    fn full_mode_emits_a_whole_frame_on_every_encode() {
+        let frame = Frame::filled(64, 64, [1, 2, 3, 255]);
+        let mut s = VideoStream::new_mode(Some(15), false, false, true);
+        assert!(s.full_mode());
+        let first = s.encode_frame(&frame).expect("first frame");
+        assert_eq!(first[0], crate::delta::MESSAGE_FULL);
+        // Unlike delta mode, an unchanged frame is still sent whole.
+        let second = s.encode_frame(&frame).expect("unchanged frame in full mode");
+        assert_eq!(second[0], crate::delta::MESSAGE_FULL);
+        assert_eq!(s.seq(), 2);
+        // A keyframe resets the differ (harmless in full mode).
+        assert!(!s.apply_control_text(r#"{"type":"keyframe"}"#));
+        assert_eq!(s.encode_frame(&frame).unwrap()[0], crate::delta::MESSAGE_FULL);
+        // Switching back to delta mode skips unchanged frames again.
+        s.set_full_mode(false);
+        assert!(!s.full_mode());
+        assert!(s.encode_frame(&frame).is_none());
+        // `/ws/video` still constructs a delta stream.
+        assert!(!VideoStream::new(None, false, false).full_mode());
     }
 }

@@ -4735,6 +4735,16 @@ pub fn page_element_resolution(
     if contains_any_token(tokens, &["tab", "tabs"]) {
         return None;
     }
+    // "show me where you see freeBSD text on the screen" is a question about
+    // where something is, not a request to click the page's text block: the
+    // show question is answered (a box marks the word, or the engine says it
+    // cannot see it on the screen) — the page's text block only supplied the
+    // words "text"/"screen" of the question.
+    if let Some(q) = parse_question(text, "", "") {
+        if q.kind == "show" {
+            return None;
+        }
+    }
     let has_click = contains_any_token(
         tokens,
         &[
@@ -8355,6 +8365,38 @@ mod context_fix_tests {
                 res.act_on, "web.page.link",
                 "click on About outside a browser resolved to page content: {res:?}"
             );
+        }
+    }
+
+    /// "show me where you see freeBSD text on the screen" with a browser page
+    /// on screen is a show question, not a request to click the page's text
+    /// block: the words "text"/"screen" belong to the question, and the show
+    /// question is answered (a box on the word, or "I cannot see it").
+    #[test]
+    fn show_question_on_a_page_is_not_a_page_click() {
+        let g = seed_graph();
+        let rc = browser_on_screen();
+        for text in [
+            "show me where you see freeBSD text on the screen",
+            "show me where you see zzqqxx text on the screen",
+        ] {
+            let res = resolve_local_ctx(&g, text, &rc);
+            if let Some(res) = &res {
+                assert_ne!(
+                    (res.action_id.as_str(), res.concept_id.as_str()),
+                    ("act.click", "web.page.text-block"),
+                    "{text:?} resolved to a click on the page's text block: {res:?}"
+                );
+                // What is resolved is a question, not an action: the engine
+                // answers it (showAnswer) instead of acting.
+                let q = res
+                    .question
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{text:?} resolved to an action, not a question: {res:?}"));
+                assert_eq!(q.kind, "show", "{text:?}: question kind");
+            }
+            let q = parse_question(text, "", "").expect("a show question");
+            assert_eq!(q.kind, "show", "{text:?}: question kind");
         }
     }
 

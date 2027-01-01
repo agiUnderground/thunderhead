@@ -63,6 +63,42 @@ pub struct ArtifactsConfig {
     pub dir: String,
 }
 
+/// The `telegram` object as written in `config.json`: `enabled` may be left
+/// out, in which case the bot runs when a token is configured.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileTelegramConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub token: String,
+    #[serde(rename = "allowedUserIds", default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_user_ids: Vec<i64>,
+}
+
+impl FileTelegramConfig {
+    /// Whether every field is at its default (used to skip an empty
+    /// `telegram` object in the generated starter config).
+    pub fn is_empty(&self) -> bool {
+        self.enabled.is_none() && self.token.is_empty() && self.allowed_user_ids.is_empty()
+    }
+}
+
+/// The resolved private Telegram bot configuration.
+///
+/// `token` comes from `telegram.token` in `config.json` or, when set, from
+/// the `TELEGRAM_BOT_TOKEN` environment variable (which wins). `enabled`
+/// honours an explicit `telegram.enabled`; when the key is omitted the bot is
+/// enabled whenever a token is configured.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelegramConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub token: String,
+    #[serde(rename = "allowedUserIds", default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_user_ids: Vec<i64>,
+}
+
 /// The optional JSON configuration file (`config.json`).
 ///
 /// Go tags `logging`/`artifacts` with `omitempty`, which has no effect on
@@ -77,6 +113,8 @@ pub struct FileConfig {
     pub logging: LoggingConfig,
     #[serde(default)]
     pub artifacts: ArtifactsConfig,
+    #[serde(default, skip_serializing_if = "FileTelegramConfig::is_empty")]
+    pub telegram: FileTelegramConfig,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub providers: BTreeMap<String, ProviderCredentials>,
 }
@@ -423,6 +461,7 @@ pub struct Config {
     pub config_path: String,
     pub providers: BTreeMap<String, ProviderCredentials>,
     pub provider_order: Vec<String>,
+    pub telegram: TelegramConfig,
 }
 
 impl Default for Config {
@@ -440,6 +479,7 @@ impl Default for Config {
             config_path: String::new(),
             providers: BTreeMap::new(),
             provider_order: default_provider_order(),
+            telegram: TelegramConfig::default(),
         }
     }
 }
@@ -520,6 +560,14 @@ impl Config {
         );
         cfg.config_path = cfg_path.clone();
 
+        // The Telegram bot config: file values first, then the environment
+        // override (`TELEGRAM_BOT_TOKEN` wins over telegram.token). The bot
+        // is enabled when `telegram.enabled` says so; when the key is absent
+        // it runs once a token is configured.
+        let mut telegram_enabled: Option<bool> = None;
+        let mut telegram_token = String::new();
+        let mut telegram_allowed_user_ids: Vec<i64> = Vec::new();
+
         // Load optional config file if present
         if !cfg_path.is_empty() {
             match std::fs::read(&cfg_path) {
@@ -557,6 +605,9 @@ impl Config {
                     if !fc.artifacts.dir.is_empty() {
                         cfg.artifacts_dir = expand_home(&fc.artifacts.dir);
                     }
+                    telegram_enabled = fc.telegram.enabled;
+                    telegram_token = fc.telegram.token.trim().to_string();
+                    telegram_allowed_user_ids = fc.telegram.allowed_user_ids.clone();
 
                     for (name, pcfg) in &fc.providers {
                         let existing = cfg.providers.get(name).cloned().unwrap_or_default();
@@ -569,6 +620,17 @@ impl Config {
                 }
             }
         }
+
+        // Environment override for the bot token, then resolve `enabled`.
+        if let Some(env_token) = env_trimmed("TELEGRAM_BOT_TOKEN") {
+            telegram_token = env_token;
+        }
+        let telegram_enabled = telegram_enabled.unwrap_or(!telegram_token.is_empty());
+        cfg.telegram = TelegramConfig {
+            enabled: telegram_enabled,
+            token: telegram_token,
+            allowed_user_ids: telegram_allowed_user_ids,
+        };
 
         // Merge CLI flags (CLI args take precedence for the specified provider)
         let mut cli_provider = args.provider.clone();
@@ -918,6 +980,7 @@ pub fn bootstrap_data_dir(
         default_model: "deepseek-flash".to_string(),
         logging: LoggingConfig { enabled: Some(true), dir: logs_dir.to_string() },
         artifacts: ArtifactsConfig { dir: artifacts_dir.to_string() },
+        telegram: FileTelegramConfig::default(),
         // Only an API key slot per provider. Model lists and base URLs are
         // deliberately not written: they come from the built-in catalog, which
         // stays the single source of truth (a copy here would keep pinning old
@@ -1061,6 +1124,12 @@ pub fn get_default_provider_and_model() -> (String, String) {
 /// credentials listed first.
 pub fn get_available_models() -> Vec<ModelInfo> {
     read_state(|c| c.available_models())
+}
+
+/// The resolved private Telegram bot configuration (`telegram` in
+/// `config.json`, token optionally overridden by `TELEGRAM_BOT_TOKEN`).
+pub fn get_telegram_config() -> TelegramConfig {
+    read_state(|c| c.telegram.clone())
 }
 
 // --- CLI flag values (Go: dereferencing *config.Display, *config.DPI, ...) ---
@@ -1642,6 +1711,54 @@ mod tests {
         assert!(is_free_model(&free, "Z-AI/GLM-5.3:FREE"));
         assert!(!is_free_model(&free, "z-ai/glm-5.3"));
         assert!(!is_free_model(&[], "anything"));
+    }
+
+    #[test]
+    fn telegram_config_parses_and_env_overrides_the_token() {
+        let _g = lock();
+        let root = temp_dir("telegram");
+        let root_s = root.to_string_lossy().to_string();
+        let cfg_path = join_paths(&[&root_s, "config.json"]);
+        std::fs::write(
+            &cfg_path,
+            r#"{"telegram":{"token":"file-token","allowedUserIds":[42,43]}}"#,
+        )
+        .unwrap();
+        let mut env = EnvGuard::new();
+        env.set("TELEGRAM_BOT_TOKEN", "");
+        let args = CliArgs {
+            data_dir: root_s.clone(),
+            config_path: cfg_path.clone(),
+            ..CliArgs::default()
+        };
+
+        // A token configured without `enabled` turns the bot on.
+        let cfg = Config::load(&args).expect("load");
+        assert!(cfg.telegram.enabled);
+        assert_eq!(cfg.telegram.token, "file-token");
+        assert_eq!(cfg.telegram.allowed_user_ids, vec![42, 43]);
+
+        // TELEGRAM_BOT_TOKEN overrides the file token.
+        env.set("TELEGRAM_BOT_TOKEN", "  env-token  ");
+        let cfg = Config::load(&args).expect("load");
+        assert_eq!(cfg.telegram.token, "env-token");
+        assert!(cfg.telegram.enabled);
+
+        // An explicit `enabled: false` keeps the bot off even with a token.
+        std::fs::write(&cfg_path, r#"{"telegram":{"enabled":false,"token":"t"}}"#).unwrap();
+        let cfg = Config::load(&args).expect("load");
+        assert!(!cfg.telegram.enabled);
+        assert_eq!(cfg.telegram.token, "env-token");
+
+        // With no config and no token the integration is off/empty.
+        std::fs::write(&cfg_path, r#"{}"#).unwrap();
+        env.set("TELEGRAM_BOT_TOKEN", "");
+        let cfg = Config::load(&args).expect("load");
+        assert_eq!(cfg.telegram, TelegramConfig::default());
+        load_config_with(&args).expect("load_config_with");
+        assert_eq!(get_telegram_config(), TelegramConfig::default());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

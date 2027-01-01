@@ -4,6 +4,7 @@ import { isEngineView, isShowProbedPixels, sessionFrameEndpoint, sessionFrameInt
 import { createSessionRecorder, formatRecordingTime } from '../recording';
 import type { RecordingInfo, RecordingUpload } from '../api';
 import type { SessionRecorder } from '../recording';
+import { nextEma, type StreamTransport } from '../streamTransport';
 import './SessionContainer.css';
 
 interface Session {
@@ -75,6 +76,10 @@ interface SessionContainerProps {
   selectedFps?: number;
   /** Stream only changed screen tiles over a WebSocket instead of full /screenshot polls. */
   deltaMode?: boolean;
+  /** Transport of the video stream: http (default) or webrtc (/ws/webrtc data channel). */
+  streamTransport?: StreamTransport;
+  /** Reports the measured delay (EMA, ms) of a transport for this session, or null. */
+  onTransportDelay?: (sessionId: string, transport: StreamTransport, ms: number | null) => void;
   userAssistTaskId?: string;
   /** Width of this session in grid columns (>1 only for a widened last row). */
   gridSpan?: number;
@@ -95,6 +100,8 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   inProgressTask,
   selectedFps = 15, // Default to 15 FPS if not provided
   deltaMode = false,
+  streamTransport = 'http',
+  onTransportDelay,
   userAssistTaskId,
   gridSpan,
   onSaveRecording
@@ -318,6 +325,8 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   const placeholderRef = useRef<HTMLDivElement>(null);
   const recorderRef = useRef<SessionRecorder | null>(null);
   const deltaWsRef = useRef<WebSocket | null>(null);
+  // The open WebRTC data channel, if the webrtc transport carries the stream.
+  const webrtcDcRef = useRef<RTCDataChannel | null>(null);
   const deltaReadyRef = useRef(false);
   // Bumped whenever the delta stream is (re)started; frames from a
   // superseded connection are dropped so they never draw over the new one.
@@ -326,13 +335,63 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   selectedFpsRef.current = selectedFps;
   const onNetworkUpdateRef = useRef(onNetworkUpdate);
   onNetworkUpdateRef.current = onNetworkUpdate;
+  const onTransportDelayRef = useRef(onTransportDelay);
+  onTransportDelayRef.current = onTransportDelay;
 
-  // The delta stream replaces polling while the session is connected and
-  // delta mode is on (in engine view it streams the engine's overlay frames).
-  const deltaActive = deltaMode && session.isConnected;
-  const showCanvas = deltaActive && deltaReady;
+  // The WebRTC link failed for this session: fall back to the HTTP stream of
+  // the current frame mode until the transport, mode, source or connection
+  // changes (which retries WebRTC).
+  const [webrtcFailed, setWebrtcFailed] = useState(false);
+  useEffect(() => {
+    setWebrtcFailed(false);
+  }, [streamTransport, deltaMode, session.ip, session.isConnected, engineViewOn, showPixelsOn]);
+
+  // Transport + connection: WebRTC carries both frame modes over its data
+  // channel; otherwise HTTP carries them (the /screenshot poll for Full, the
+  // /ws/video delta WebSocket for Delta). In engine view the streams send the
+  // concept space's overlay frames instead of the raw screenshot.
+  const webrtcActive = streamTransport === 'webrtc' && session.isConnected && !webrtcFailed;
+  const deltaActive = deltaMode && session.isConnected && !webrtcActive;
+  const showCanvas = (deltaActive || webrtcActive) && deltaReady;
   // Element currently showing the session (canvas in delta mode, image else).
   const frameSurface = (): FrameSurface | null => (showCanvas ? canvasRef.current : imgRef.current);
+
+  // Live delay badges: EMA of the HTTP frame-fetch duration and of the WebRTC
+  // data-channel ping RTT, reported to the toolbar when the rounded value
+  // changes (null = no live measurement).
+  const httpDelayEmaRef = useRef<number | null>(null);
+  const webrtcDelayEmaRef = useRef<number | null>(null);
+  const reportedDelayRef = useRef<{ http: number | null; webrtc: number | null }>({
+    http: null,
+    webrtc: null,
+  });
+  const reportDelay = useCallback(
+    (transport: StreamTransport, sample: number | null) => {
+      if (sample === null) {
+        if (transport === 'http') httpDelayEmaRef.current = null;
+        else webrtcDelayEmaRef.current = null;
+        if (reportedDelayRef.current[transport] !== null) {
+          reportedDelayRef.current[transport] = null;
+          onTransportDelayRef.current?.(session.id, transport, null);
+        }
+        return;
+      }
+      const ema = nextEma(
+        transport === 'http' ? httpDelayEmaRef.current : webrtcDelayEmaRef.current,
+        sample,
+      );
+      if (transport === 'http') httpDelayEmaRef.current = ema;
+      else webrtcDelayEmaRef.current = ema;
+      const rounded = Math.round(ema);
+      if (reportedDelayRef.current[transport] !== rounded) {
+        reportedDelayRef.current[transport] = rounded;
+        onTransportDelayRef.current?.(session.id, transport, rounded);
+      }
+    },
+    [session.id],
+  );
+  const reportDelayRef = useRef(reportDelay);
+  reportDelayRef.current = reportDelay;
 
   // Wheel with cursor control: the wheel scrolls the session's screen under
   // the pointer, not this page. Wheel notches are accumulated from pixel
@@ -623,12 +682,15 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   const fetchSessionImage = async (endpoint: string) => {
     if (imageFetchInFlightRef.current) return;
     imageFetchInFlightRef.current = true;
+    const startedAt = performance.now();
     try {
       const response = await fetch(CONFIG.getHttpUrl(session.ip, sessionFrameEndpoint(endpoint, selectedFps)));
       if (!response.ok) throw new Error(`Failed to fetch ${endpoint} from ${session.ip}`);
 
       // Get blob first and track network usage
       const blob = await response.blob();
+      // Delay of the received frame for the http badge: request → data in hand.
+      reportDelayRef.current('http', performance.now() - startedAt);
       const imageUrl = URL.createObjectURL(blob);
       
       // Track network usage
@@ -682,9 +744,10 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   };
 
   // Auto-start video when session becomes connected. While delta mode is on
-  // the delta WebSocket below takes over and the screenshot poll stays off.
+  // (or the WebRTC transport carries the stream) the streams below take over
+  // and the screenshot poll stays off.
   useEffect(() => {
-    if (session.isConnected && !deltaActive) {
+    if (session.isConnected && !deltaActive && !webrtcActive) {
       // Start video streaming immediately when connected
       console.log(`Starting video stream for ${session.ip}`);
       startSessionVideo('screenshot');
@@ -708,7 +771,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
         session.videoInterval = undefined;
       }
     };
-  }, [session.isConnected, session.ip, userAssistTaskId, deltaActive]);
+  }, [session.isConnected, session.ip, userAssistTaskId, deltaActive, webrtcActive]);
 
   // Switching between the host screenshot and the engine view (or toggling the
   // pixel overlay) restarts the stream with the other source and rate. In
@@ -723,17 +786,17 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
         clearInterval(session.videoInterval);
         session.videoInterval = undefined;
       }
-      if (session.isConnected && !deltaMode) {
+      if (session.isConnected && !deltaMode && !webrtcActive) {
         // One full frame right away from the new source (no stale tiles).
         startSessionVideo('screenshot');
         fetchSessionImage('screenshot');
       }
     });
-  }, [session.isConnected, deltaMode]);
+  }, [session.isConnected, deltaMode, webrtcActive]);
 
   // Also start video when component mounts if session is already connected
   useEffect(() => {
-    if (session.isConnected && !session.videoInterval && !deltaActive) {
+    if (session.isConnected && !session.videoInterval && !deltaActive && !webrtcActive) {
       console.log(`Session already connected, starting video stream for ${session.ip}`);
       startSessionVideo('screenshot');
       fetchSessionImage('screenshot');
@@ -804,73 +867,65 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     if (recorder) recorder.drawFrame(canvas);
   }, []);
 
-  // Open the delta WebSocket while delta mode is on for this connected
-  // session. Nothing here runs in the default (full screenshot) mode. In
-  // engine view the stream sends the concept space's overlay frames instead
-  // of the raw screenshot (?engine=1, plus ?pixels=1 for the probed pixels).
-  useEffect(() => {
-    const gen = ++deltaGenRef.current;
-    deltaReadyRef.current = false;
-    setDeltaReady(false);
-    if (!deltaActive) return;
+  // Frames from the /ws/video stream and the WebRTC data channel are
+  // coalesced here into the state the next draw needs: the newest full frame
+  // (it supersedes everything before it) plus the newest JPEG for each
+  // changed tile. Applying the merged state is the same as applying every
+  // frame in order, but a client that fell behind catches up at once instead
+  // of replaying a backlog of stale frames (which looked like a slideshow
+  // while a window was dragged).
+  const pendingFrameRef = useRef({
+    full: null as ArrayBuffer | null,
+    tiles: new Map<string, { x: number; y: number; buf: ArrayBuffer }>(),
+    width: 0,
+    height: 0,
+    drawing: false,
+  });
 
-    // The WebSocket replaces the full-screenshot poll for this session.
-    if (session.videoInterval) {
-      clearInterval(session.videoInterval);
-      session.videoInterval = undefined;
-    }
-
-    let cancelled = false;
-    let retryTimer: number | undefined;
-
-    // Frames that arrive while a draw is running are coalesced into the
-    // state the next draw needs: the newest full frame (it supersedes
-    // everything before it) plus the newest JPEG for each changed tile.
-    // Applying the merged state is the same as applying every frame in
-    // order, but a client that fell behind catches up at once instead of
-    // replaying a backlog of stale frames (which looked like a slideshow
-    // while a window was dragged).
-    let pendingFull: ArrayBuffer | null = null;
-    let pendingTiles = new Map<string, { x: number; y: number; buf: ArrayBuffer }>();
-    let pendingWidth = 0;
-    let pendingHeight = 0;
-    let drawing = false;
-
-    const drawPending = async () => {
-      if (drawing) return;
-      drawing = true;
+  const drawPending = useCallback(
+    async (gen: number) => {
+      const pending = pendingFrameRef.current;
+      if (pending.drawing) return;
+      pending.drawing = true;
       try {
-        while (gen === deltaGenRef.current && (pendingFull !== null || pendingTiles.size > 0)) {
-          const full = pendingFull;
-          const tiles = Array.from(pendingTiles.values());
-          const width = pendingWidth;
-          const height = pendingHeight;
-          pendingFull = null;
-          pendingTiles = new Map();
+        while (gen === deltaGenRef.current && (pending.full !== null || pending.tiles.size > 0)) {
+          const full = pending.full;
+          const tiles = Array.from(pending.tiles.values());
+          const width = pending.width;
+          const height = pending.height;
+          pending.full = null;
+          pending.tiles = new Map();
           await drawDeltaState(full, tiles, width, height, gen);
         }
       } catch (error) {
         console.error(`Error drawing delta frame from ${session.ip}:`, error);
       } finally {
-        drawing = false;
+        pending.drawing = false;
       }
-    };
+    },
+    [drawDeltaState, session.ip],
+  );
 
-    const enqueueFrame = (data: ArrayBuffer) => {
+  // One binary frame message (kind 1 tiles or kind 2 full JPEG) onto the
+  // canvas. Fed by the /ws/video delta stream and by the WebRTC data channel.
+  const enqueueFrame = useCallback(
+    (data: ArrayBuffer, gen: number) => {
+      if (gen !== deltaGenRef.current) return;
       if (data.byteLength < 9) return;
+      const pending = pendingFrameRef.current;
       const view = new DataView(data);
       const kind = view.getUint8(0);
       const width = view.getUint16(5);
       const height = view.getUint16(7);
       if (!width || !height) return;
-      pendingWidth = width;
-      pendingHeight = height;
+      pending.width = width;
+      pending.height = height;
       if (kind === 2) {
         if (data.byteLength < 13) return;
         const length = view.getUint32(9);
         if (13 + length > data.byteLength) return;
-        pendingFull = data.slice(13, 13 + length);
-        pendingTiles.clear();
+        pending.full = data.slice(13, 13 + length);
+        pending.tiles.clear();
       } else if (kind === 1) {
         if (data.byteLength < 11) return;
         const count = view.getUint16(9);
@@ -882,14 +937,39 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
           const length = view.getUint32(offset + 8);
           offset += 12;
           if (offset + length > data.byteLength) break;
-          pendingTiles.set(`${x},${y}`, { x, y, buf: data.slice(offset, offset + length) });
+          pending.tiles.set(`${x},${y}`, { x, y, buf: data.slice(offset, offset + length) });
           offset += length;
         }
       } else {
         return;
       }
-      void drawPending();
-    };
+      void drawPending(gen);
+    },
+    [drawPending],
+  );
+
+  // Open the delta WebSocket while delta mode is on for this connected
+  // session and the HTTP transport is in use. Nothing here runs in the
+  // default (full screenshot) mode or when WebRTC carries the stream. In
+  // engine view the stream sends the concept space's overlay frames instead
+  // of the raw screenshot (?engine=1, plus ?pixels=1 for the probed pixels).
+  useEffect(() => {
+    // Inactive: do not touch the shared generation — the WebRTC effect (in
+    // either order) still owns the canvas and must not be superseded.
+    if (!deltaActive) return;
+    const gen = ++deltaGenRef.current;
+    deltaReadyRef.current = false;
+    setDeltaReady(false);
+
+    // The WebSocket replaces the full-screenshot poll for this session.
+    if (session.videoInterval) {
+      clearInterval(session.videoInterval);
+      session.videoInterval = undefined;
+    }
+
+    let cancelled = false;
+    let retryTimer: number | undefined;
+    let pingTimer: number | undefined;
 
     const connect = () => {
       if (cancelled) return;
@@ -902,15 +982,46 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       ws.binaryType = 'arraybuffer';
       deltaWsRef.current = ws;
 
+      // Latency probe for the http badge in delta mode: the stream answers
+      // {"type":"ping","t":<n>} with {"type":"pong","t":<n>} (in full mode
+      // the badge uses the /screenshot fetch duration instead).
+      ws.onopen = () => {
+        if (pingTimer !== undefined) window.clearInterval(pingTimer);
+        const ping = () => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          try {
+            ws.send(JSON.stringify({ type: 'ping', t: performance.now() }));
+          } catch {
+            /* closed between the check and the send */
+          }
+        };
+        ping();
+        pingTimer = window.setInterval(ping, 500);
+      };
+
       ws.onmessage = (event: MessageEvent) => {
         if (gen !== deltaGenRef.current) return; // superseded connection
-        if (typeof event.data === 'string') return;
+        if (typeof event.data === 'string') {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg && msg.type === 'pong' && typeof msg.t === 'number') {
+              reportDelayRef.current('http', Math.max(0, performance.now() - msg.t));
+            }
+          } catch {
+            /* not JSON: ignore */
+          }
+          return;
+        }
         const data = event.data as ArrayBuffer;
         onNetworkUpdateRef.current?.(data.byteLength);
-        enqueueFrame(data);
+        enqueueFrame(data, gen);
       };
 
       ws.onclose = () => {
+        if (pingTimer !== undefined) {
+          window.clearInterval(pingTimer);
+          pingTimer = undefined;
+        }
         if (gen !== deltaGenRef.current) return; // a newer stream owns the canvas
         if (deltaWsRef.current === ws) deltaWsRef.current = null;
         deltaReadyRef.current = false;
@@ -935,17 +1046,282 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       cancelled = true;
       deltaGenRef.current++;
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      if (pingTimer !== undefined) window.clearInterval(pingTimer);
       const ws = deltaWsRef.current;
       deltaWsRef.current = null;
       if (ws) ws.close();
     };
-  }, [deltaActive, session.ip, engineViewOn, showPixelsOn, drawDeltaState]);
+  }, [deltaActive, session.ip, engineViewOn, showPixelsOn, enqueueFrame]);
 
-  // The FPS selector doubles as the delta stream's capture rate.
+  // Open the WebRTC link while the webrtc transport is selected for this
+  // connected session: JSON signalling over /ws/webrtc, frames over the
+  // unreliable "video" data channel (Full = kind-2 whole frames, Delta = the
+  // /ws/video tile wire format) drawn by the same canvas as the delta stream.
+  // A failed or closed link falls back to the HTTP stream of the same frame
+  // mode and stops showing a live webrtc delay.
+  useEffect(() => {
+    if (!webrtcActive) {
+      // Inactive: leave the generation alone (the delta WebSocket owns the
+      // canvas) and clear the live webrtc delay.
+      reportDelayRef.current('webrtc', null);
+      return;
+    }
+    const gen = ++deltaGenRef.current;
+    deltaReadyRef.current = false;
+    setDeltaReady(false);
+
+    // The data channel replaces the full-screenshot poll for this session.
+    if (session.videoInterval) {
+      clearInterval(session.videoInterval);
+      session.videoInterval = undefined;
+    }
+
+    let cancelled = false;
+    let cleaned = false;
+    let ws: WebSocket | null = null;
+    let pc: RTCPeerConnection | null = null;
+    let channel: RTCDataChannel | null = null;
+    let pingTimer: number | undefined;
+    let failTimer: number | undefined;
+
+    const stopLink = () => {
+      if (pingTimer !== undefined) {
+        window.clearInterval(pingTimer);
+        pingTimer = undefined;
+      }
+      if (failTimer !== undefined) {
+        window.clearTimeout(failTimer);
+        failTimer = undefined;
+      }
+      if (channel) {
+        const dc = channel;
+        channel = null;
+        try {
+          dc.close();
+        } catch {
+          /* already closed */
+        }
+      }
+      if (pc) {
+        const peer = pc;
+        pc = null;
+        try {
+          peer.close();
+        } catch {
+          /* already closed */
+        }
+      }
+      if (ws) {
+        const socket = ws;
+        ws = null;
+        try {
+          socket.close();
+        } catch {
+          /* already closed */
+        }
+      }
+      webrtcDcRef.current = null;
+    };
+
+    // Data-channel / connection failure: fall back to the HTTP stream (the
+    // poll for Full, /ws/video for Delta) and clear the webrtc badge.
+    const fallback = () => {
+      if (cancelled || cleaned) return;
+      cleaned = true;
+      stopLink();
+      reportDelayRef.current('webrtc', null);
+      setWebrtcFailed(true);
+    };
+
+    const connect = () => {
+      if (cancelled || cleaned) return;
+      let path = `/ws/webrtc?fps=${selectedFpsRef.current}&mode=${deltaMode ? 'delta' : 'full'}`;
+      if (engineViewOn) {
+        path += '&engine=1';
+        if (showPixelsOn) path += '&pixels=1';
+      }
+      let socket: WebSocket;
+      let peer: RTCPeerConnection;
+      let dc: RTCDataChannel;
+      try {
+        socket = new WebSocket(CONFIG.getWsUrl(session.ip, path));
+        peer = new RTCPeerConnection({ iceServers: [] });
+        // The offerer creates the channel (an SDP answer cannot add an
+        // m-line): unordered and without retransmits, like a frame stream.
+        dc = peer.createDataChannel('video', { ordered: false, maxRetransmits: 0 });
+      } catch (error) {
+        console.error(`WebRTC is not available for ${session.ip}:`, error);
+        fallback();
+        return;
+      }
+      ws = socket;
+      pc = peer;
+      channel = dc;
+      webrtcDcRef.current = dc;
+      dc.binaryType = 'arraybuffer';
+
+      const pendingCandidates: RTCIceCandidateInit[] = [];
+      let remoteSet = false;
+
+      dc.onopen = () => {
+        if (cancelled || cleaned) return;
+        if (failTimer !== undefined) {
+          window.clearTimeout(failTimer);
+          failTimer = undefined;
+        }
+        // Latency probe for the webrtc badge: the RTT of a ping/pong pair.
+        const ping = () => {
+          if (dc.readyState !== 'open') return;
+          try {
+            dc.send(JSON.stringify({ type: 'ping', t: performance.now() }));
+          } catch {
+            /* closed between the check and the send */
+          }
+        };
+        ping();
+        pingTimer = window.setInterval(ping, 500);
+      };
+
+      dc.onmessage = (event: MessageEvent) => {
+        if (cancelled || cleaned || gen !== deltaGenRef.current) return;
+        if (typeof event.data === 'string') {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg && msg.type === 'pong' && typeof msg.t === 'number') {
+              reportDelayRef.current('webrtc', Math.max(0, performance.now() - msg.t));
+            }
+          } catch {
+            /* not JSON: ignore */
+          }
+          return;
+        }
+        const data = event.data as ArrayBuffer;
+        onNetworkUpdateRef.current?.(data.byteLength);
+        enqueueFrame(data, gen);
+      };
+
+      dc.onclose = () => {
+        if (cancelled || cleaned) return;
+        fallback();
+      };
+
+      peer.onicecandidate = (event) => {
+        if (cancelled || cleaned) return;
+        if (event.candidate && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: 'candidate', candidate: event.candidate.toJSON() }));
+        }
+      };
+
+      peer.oniceconnectionstatechange = () => {
+        if (cancelled || cleaned) return;
+        if (peer.iceConnectionState === 'failed') fallback();
+      };
+
+      socket.onopen = () => {
+        void (async () => {
+          try {
+            const offer = await peer.createOffer();
+            await peer.setLocalDescription(offer);
+            if (cancelled || cleaned || socket.readyState !== WebSocket.OPEN) return;
+            const local = peer.localDescription;
+            socket.send(
+              JSON.stringify({
+                type: 'offer',
+                sdp: local
+                  ? { type: local.type, sdp: local.sdp }
+                  : { type: offer.type, sdp: offer.sdp },
+              }),
+            );
+          } catch (error) {
+            console.error(`WebRTC offer failed for ${session.ip}:`, error);
+            fallback();
+          }
+        })();
+      };
+
+      socket.onmessage = (event: MessageEvent) => {
+        if (cancelled || cleaned || typeof event.data !== 'string') return;
+        let msg: any;
+        try {
+          msg = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'answer' && msg.sdp) {
+          void (async () => {
+            try {
+              await peer.setRemoteDescription(msg.sdp);
+              remoteSet = true;
+              for (const cand of pendingCandidates.splice(0)) {
+                try {
+                  await peer.addIceCandidate(cand);
+                } catch {
+                  /* stale candidate */
+                }
+              }
+            } catch (error) {
+              console.error(`WebRTC answer failed for ${session.ip}:`, error);
+              fallback();
+            }
+          })();
+        } else if (msg.type === 'candidate' && msg.candidate) {
+          if (!remoteSet) {
+            pendingCandidates.push(msg.candidate as RTCIceCandidateInit);
+          } else {
+            void peer.addIceCandidate(msg.candidate as RTCIceCandidateInit).catch(() => undefined);
+          }
+        } else if (msg.type === 'error') {
+          console.error(`WebRTC signalling error from ${session.ip}: ${msg.message}`);
+          fallback();
+        }
+      };
+
+      socket.onclose = () => {
+        if (cancelled || cleaned) return;
+        fallback();
+      };
+
+      socket.onerror = () => {
+        try {
+          socket.close();
+        } catch {
+          /* already closed */
+        }
+      };
+
+      // A link that never opens falls back to the HTTP stream.
+      failTimer = window.setTimeout(() => {
+        failTimer = undefined;
+        if (cancelled || cleaned) return;
+        if (!channel || channel.readyState !== 'open') fallback();
+      }, 8000);
+    };
+
+    connect();
+
+    return () => {
+      cancelled = true;
+      deltaGenRef.current++;
+      stopLink();
+      reportDelayRef.current('webrtc', null);
+    };
+  }, [webrtcActive, session.ip, engineViewOn, showPixelsOn, deltaMode, enqueueFrame]);
+
+  // The FPS selector doubles as the stream's capture rate (the delta
+  // WebSocket and the WebRTC data channel).
   useEffect(() => {
     const ws = deltaWsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'fps', fps: selectedFps }));
+    }
+    const dc = webrtcDcRef.current;
+    if (dc && dc.readyState === 'open') {
+      try {
+        dc.send(JSON.stringify({ type: 'fps', fps: selectedFps }));
+      } catch {
+        /* closed between the check and the send */
+      }
     }
   }, [selectedFps]);
 

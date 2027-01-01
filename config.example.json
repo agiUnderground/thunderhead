@@ -4,6 +4,11 @@
   "logging": {
     "enabled": true
   },
+  "telegram": {
+    "enabled": false,
+    "token": "123456789:AAExampleFakeBotTokenReplaceMe",
+    "allowedUserIds": []
+  },
   "providers": {
     "deepseek": {
       "apiKey": "",

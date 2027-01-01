@@ -1,0 +1,88 @@
+/* Settings → Integrations tab (Telegram bot).
+ *
+ * SettingsPanel.css styles every <span> under .settings-content with
+ * `font-size: 12px !important`, `font-weight: normal !important` and
+ * `text-transform: uppercase`; reset that inside the tab so the status rows
+ * read normally. */
+
+.settings-content .telegram-integration span {
+  color: inherit;
+  font-size: inherit !important;
+  font-weight: normal !important;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.telegram-integration {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 20px;
+}
+
+.settings-content .telegram-integration .telegram-section-title {
+  color: #fff;
+  font-size: 12px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+.telegram-hint {
+  margin: 0;
+  color: #8b93a1;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.telegram-hint code {
+  color: #c9cfd7;
+}
+
+.telegram-error {
+  border: 1px solid #6b2a2a;
+  background: rgba(180, 60, 60, 0.12);
+  color: #f0a0a0;
+  font-size: 11px;
+  padding: 8px 10px;
+  border-radius: 4px;
+}
+
+.telegram-status {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #232830;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.telegram-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border-bottom: 1px solid #1c2026;
+  font-size: 12px;
+}
+
+.telegram-status-row:last-child {
+  border-bottom: none;
+}
+
+.settings-content .telegram-integration .telegram-label {
+  color: #7d8591;
+  font-size: 11px !important;
+}
+
+.settings-content .telegram-integration .telegram-value {
+  color: #e7e9ec;
+  font-size: 12px !important;
+}
+
+.settings-content .telegram-integration .telegram-value.ok {
+  color: #8bd49c;
+}
+
+.settings-content .telegram-integration .telegram-value.off {
+  color: #7d8591;
+}

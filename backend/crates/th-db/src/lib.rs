@@ -600,6 +600,37 @@ pub fn validate_auth_session(token: &str) -> Result<(User, AuthSession), DbError
     })
 }
 
+/// Returns the account created first (the Thunderhead owner), if any.
+///
+/// The private Telegram bot has no login of its own: it acts as the owner's
+/// account, which in a single-user deployment is the first registered user.
+pub fn first_user() -> Result<Option<User>, DbError> {
+    with_db(|conn| {
+        let row = conn
+            .query_row(
+                "SELECT id, username, active_workspace_id, starred_models, created_at FROM users ORDER BY created_at ASC, rowid ASC LIMIT 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.map(|(id, username, active_workspace_id, starred, created_at)| User {
+            id,
+            username,
+            active_workspace_id,
+            starred_models: decode_starred_models(&starred),
+            created_at,
+        }))
+    })
+}
+
 /// Revokes a session token.
 pub fn delete_auth_session(token: &str) -> Result<(), DbError> {
     with_db(|conn| {

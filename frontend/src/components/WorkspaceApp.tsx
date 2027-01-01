@@ -7,6 +7,7 @@ import Toolbar from './Toolbar';
 import SettingsPanel from './SettingsPanel';
 import ConnectionOverlay from './ConnectionOverlay';
 import { computeSessionGrid, gridStyle } from '../sessionLayout';
+import { loadStreamTransport, saveStreamTransport, type StreamTransport } from '../streamTransport';
 import TasksSection from './TasksSection';
 
 const DELTA_MODE_STORAGE_KEY = 'thunderhead.deltaVideo';
@@ -229,6 +230,15 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
       return true;
     }
   });
+  // Transport of the video stream: http (default, today's behaviour) or
+  // webrtc (the same frames over a WebRTC data channel). Full/Delta keep
+  // choosing the frame mode for either transport.
+  const [streamTransport, setStreamTransport] = useState<StreamTransport>(loadStreamTransport);
+  // Live delay badges for the transport toggle, measured per session (EMA):
+  // the HTTP frame-fetch duration and the WebRTC data-channel ping RTT.
+  const [transportDelays, setTransportDelays] = useState<
+    Record<string, { http?: number | null; webrtc?: number | null }>
+  >({});
   const [taskSequenceNumber, setTaskSequenceNumber] = useState(() => {
     const maxSeq = initialTasks.reduce((max, t) => Math.max(max, t.sequenceNumber || 0), 0);
     return maxSeq + 1;
@@ -782,6 +792,27 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
       /* storage unavailable: keep the in-memory toggle */
     }
   };
+
+  // Handle transport toggle (http <-> webrtc): persisted like the frame mode.
+  const handleStreamTransportChange = (transport: StreamTransport) => {
+    setStreamTransport(transport);
+    saveStreamTransport(transport);
+  };
+
+  // A session reports its measured delay for a transport (ms, already an EMA,
+  // or null when it has no live measurement). Only a changed rounded number
+  // re-renders the workspace.
+  const handleTransportDelay = useCallback(
+    (sessionId: string, transport: StreamTransport, ms: number | null) => {
+      setTransportDelays(prev => {
+        const cur = prev[sessionId];
+        const old = cur?.[transport] ?? null;
+        if (old === ms) return prev;
+        return { ...prev, [sessionId]: { ...cur, [transport]: ms } };
+      });
+    },
+    [],
+  );
 
   // Handle FPS change
   const handleFpsChange = (fps: number) => {
@@ -2166,6 +2197,15 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
     };
   }, [sessions, selectedSessionId, userAssistActive, tasks, settingsOpen, sessionSettingsTabs, isExpanded, onZoomOut]);
 
+  // The transport toggle's delay badges follow the selected session (or the
+  // first session that has reported a measurement).
+  const badgeDelays: { http?: number | null; webrtc?: number | null } =
+    (selectedSessionId ? transportDelays[selectedSessionId] : undefined) ??
+    Object.values(transportDelays).find(
+      (d) => (d.http ?? null) !== null || (d.webrtc ?? null) !== null,
+    ) ??
+    {};
+
   return (
     <div className={`main-wrapper ${settingsOpen ? 'settings-open' : ''}`}>
       {isExpanded && (
@@ -2200,6 +2240,10 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
           onFpsChange={handleFpsChange}
           deltaMode={deltaMode}
           onDeltaModeChange={handleDeltaModeChange}
+          streamTransport={streamTransport}
+          onStreamTransportChange={handleStreamTransportChange}
+          httpDelayMs={badgeDelays.http ?? null}
+          webrtcDelayMs={badgeDelays.webrtc ?? null}
           sessions={sessions}
           selectedSessionId={selectedSessionId}
           availableModels={availableModels}
@@ -2254,6 +2298,8 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
               inProgressTask={getInProgressTaskForSelectedSession()}
               selectedFps={selectedFps}
               deltaMode={deltaMode}
+              streamTransport={streamTransport}
+              onTransportDelay={handleTransportDelay}
               gridSpan={sessionGrid.spans[sessionIndex]}
               onSaveRecording={onSaveRecording}
             />

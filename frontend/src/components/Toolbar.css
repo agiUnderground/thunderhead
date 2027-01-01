@@ -213,6 +213,13 @@ fieldset legend {
   margin-bottom: 4px;
 }
 
+/* Transport toggle (http[x] | webrtc[y]) left of the Full | Delta toggle. */
+.fps-title-toggles {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 /* Full | Delta: one segmented toggle — a single border around the pair,
    a 1px divider between the two halves. */
 .stream-mode-toggle {
