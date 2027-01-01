@@ -9,7 +9,7 @@ export interface BuildVersion {
 
 export const FRONTEND_VERSION: BuildVersion = buildInfo;
 
-/** "v0.4.1.20261224T113000" */
+/** "v0.5.0.20270101T010000" */
 export function versionLabel(v: BuildVersion | null | undefined): string {
   if (!v || !v.version) return 'unknown';
   return `v${v.version}.${v.buildTime || 'unknown'}`;
