@@ -14,6 +14,7 @@ pub mod execution_engine;
 pub mod concept_space;
 pub mod disposable;
 pub mod handlers;
+pub mod input;
 pub mod log_stream;
 pub mod mouse;
 pub mod recordings;
@@ -101,6 +102,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/ws", any(websocket::ws_handler))
         .route("/ws/video", any(websocket::ws_video_handler))
         .route("/ws/webrtc", any(webrtc_link::ws_webrtc_handler))
+        .route("/ws/input", any(input::ws_input_handler))
         // Screen and input.
         .route("/screenshot", any(handlers::screenshot_handler))
         .route("/mouse-input", any(mouse::mouse_input_handler))

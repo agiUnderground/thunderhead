@@ -5,6 +5,7 @@ import { createSessionRecorder, formatRecordingTime } from '../recording';
 import type { RecordingInfo, RecordingUpload } from '../api';
 import type { SessionRecorder } from '../recording';
 import { nextEma, type StreamTransport } from '../streamTransport';
+import { createInputSender, type InputEvent, type InputSender } from '../inputChannel';
 import './SessionContainer.css';
 
 interface Session {
@@ -158,6 +159,32 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     [session.ip],
   );
 
+  // Pointer input channel: /ws/input WebSocket now, the WebRTC "input" data
+  // channel as soon as the peer connection is up (send() prefers it).
+  useEffect(() => {
+    const sender = createInputSender({
+      wsUrl: CONFIG.getWsUrl(session.ip, '/ws/input'),
+      getDataChannel: () => inputDcRef.current,
+    });
+    inputSenderRef.current = sender;
+    return () => {
+      sender.close();
+      if (inputSenderRef.current === sender) inputSenderRef.current = null;
+    };
+  }, [session.ip]);
+
+  /** Sends a pointer event on the push channel; falls back to the HTTP
+   *  endpoint (the old way) when neither the data channel nor the WebSocket
+   *  is open. */
+  const sendCursor = useCallback(
+    (e: InputEvent, fallbackPath: string): Promise<unknown> => {
+      const sender = inputSenderRef.current;
+      if (sender && sender.send(e)) return Promise.resolve();
+      return sendMouse(fallbackPath).catch(() => undefined);
+    },
+    [sendMouse],
+  );
+
   const pumpCursor = useCallback(() => {
     if (cursorBusy.current) return;
 
@@ -169,16 +196,17 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       if (command.kind === 'press' || command.x !== undefined) {
         cursorLastSend.current = performance.now();
       }
+      const b = command.button === 'right' ? 1 : 0;
       const run =
         command.kind === 'press'
-          ? sendMouse(`mouse-move?x=${command.x}&y=${command.y}`).then(() =>
-              sendMouse(`mouse-press?button=${command.button}`),
+          ? sendCursor({ t: 'move', x: command.x, y: command.y }, `mouse-move?x=${command.x}&y=${command.y}`).then(() =>
+              sendCursor({ t: 'down', b }, `mouse-press?button=${command.button}`),
             )
           : command.x !== undefined && command.y !== undefined
-            ? sendMouse(`mouse-move?x=${command.x}&y=${command.y}`).then(() =>
-                sendMouse(`mouse-release?button=${command.button}`, { keepalive: true }),
+            ? sendCursor({ t: 'move', x: command.x, y: command.y }, `mouse-move?x=${command.x}&y=${command.y}`).then(() =>
+                sendCursor({ t: 'up', b }, `mouse-release?button=${command.button}`),
               )
-            : sendMouse(`mouse-release?button=${command.button}`, { keepalive: true });
+            : sendCursor({ t: 'up', b }, `mouse-release?button=${command.button}`);
       run
         .catch(() => undefined)
         .finally(() => {
@@ -190,7 +218,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
 
     const position = cursorPending.current;
     if (!position) return;
-    const wait = 40 - (performance.now() - cursorLastSend.current);
+    const wait = 16 - (performance.now() - cursorLastSend.current);
     if (wait > 0) {
       if (cursorMoveTimer.current === null) {
         cursorMoveTimer.current = window.setTimeout(() => {
@@ -204,13 +232,13 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     cursorPending.current = null;
     cursorLastSend.current = performance.now();
     cursorBusy.current = true;
-    sendMouse(`mouse-move?x=${position.x}&y=${position.y}`)
+    sendCursor({ t: 'move', x: position.x, y: position.y }, `mouse-move?x=${position.x}&y=${position.y}`)
       .catch(() => undefined)
       .finally(() => {
         cursorBusy.current = false;
         pumpCursorRef.current();
       });
-  }, [sendMouse]);
+  }, [sendCursor]);
 
   useEffect(() => {
     pumpCursorRef.current = pumpCursor;
@@ -327,6 +355,11 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
   const deltaWsRef = useRef<WebSocket | null>(null);
   // The open WebRTC data channel, if the webrtc transport carries the stream.
   const webrtcDcRef = useRef<RTCDataChannel | null>(null);
+  // The WebRTC "input" data channel (pointer events, reliable/ordered) and the
+  // input sender that pushes over it, else over /ws/input, else the HTTP
+  // endpoints (fallback).
+  const inputDcRef = useRef<RTCDataChannel | null>(null);
+  const inputSenderRef = useRef<InputSender | null>(null);
   const deltaReadyRef = useRef(false);
   // Bumped whenever the delta stream is (re)started; frames from a
   // superseded connection are dropped so they never draw over the new one.
@@ -424,6 +457,11 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
       if (dy === 0 && dx === 0) return;
       wheelAccum.current.y -= dy * 100;
       wheelAccum.current.x -= dx * 100;
+      const sender = inputSenderRef.current;
+      if (sender && sender.send({ t: 'move', x, y })) {
+        sender.send({ t: 'wheel', dx, dy });
+        return;
+      }
       fetch(CONFIG.getHttpUrl(session.ip, `mouse-scroll?x=${x}&y=${y}&dy=${dy}&dx=${dx}`)).catch(
         () => undefined,
       );
@@ -1081,6 +1119,7 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
     let ws: WebSocket | null = null;
     let pc: RTCPeerConnection | null = null;
     let channel: RTCDataChannel | null = null;
+    let inputDc: RTCDataChannel | null = null;
     let pingTimer: number | undefined;
     let failTimer: number | undefined;
 
@@ -1121,6 +1160,14 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
         }
       }
       webrtcDcRef.current = null;
+      if (inputDcRef.current === inputDc) inputDcRef.current = null;
+      if (inputDc) {
+        try {
+          inputDc.close();
+        } catch {
+          /* already closed */
+        }
+      }
     };
 
     // Data-channel / connection failure: fall back to the HTTP stream (the
@@ -1149,6 +1196,11 @@ const SessionContainer: React.FC<SessionContainerProps> = ({
         // The offerer creates the channel (an SDP answer cannot add an
         // m-line): unordered and without retransmits, like a frame stream.
         dc = peer.createDataChannel('video', { ordered: false, maxRetransmits: 0 });
+        // Pointer input rides a second, reliable and ordered channel on the
+        // same peer connection (binary frames, see inputChannel.ts): the
+        // lowest-latency path for the session view.
+        inputDc = peer.createDataChannel('input', { ordered: true });
+        inputDcRef.current = inputDc;
       } catch (error) {
         console.error(`WebRTC is not available for ${session.ip}:`, error);
         fallback();

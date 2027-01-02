@@ -16,8 +16,10 @@ use crate::websocket::parse_query;
 static MOUSE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Run one mouse-control X11 operation while holding the process-wide mouse
-/// lock (Go's `withMouseLock`).
-fn with_mouse_lock<T>(f: impl FnOnce() -> T) -> T {
+/// lock (Go's `withMouseLock`). Also taken by the push input worker
+/// (`input.rs`), so a click from a WebSocket / data channel never races an X11
+/// call from an HTTP request.
+pub(crate) fn with_mouse_lock<T>(f: impl FnOnce() -> T) -> T {
     let _guard = MOUSE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     f()
 }

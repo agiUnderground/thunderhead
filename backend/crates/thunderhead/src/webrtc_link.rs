@@ -298,6 +298,24 @@ async fn handle_webrtc_socket(
     {
         let dc_tx = dc_tx.clone();
         pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
+            // The browser opens two channels on this connection: "video" (the
+            // frames, unreliable/unordered) and "input" (pointer events,
+            // reliable/ordered — binary frames decoded by input::decode_frame
+            // into the same coalescing queue as /ws/input). Anything that is
+            // not "input" is the video channel, as before.
+            if dc.label() == "input" {
+                dc.on_message(Box::new(move |msg: DataChannelMessage| {
+                    Box::pin(async move {
+                        if msg.is_string {
+                            return;
+                        }
+                        if let Some(ev) = crate::input::decode_frame(&msg.data) {
+                            crate::input::submit(ev);
+                        }
+                    })
+                }));
+                return Box::pin(async {});
+            }
             let dc_tx = dc_tx.clone();
             Box::pin(async move {
                 let _ = dc_tx.send(dc);
