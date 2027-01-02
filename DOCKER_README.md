@@ -359,27 +359,28 @@ docker build --no-cache -t thunderhead-backend ./backend
 
 ## Live reload (development)
 
-`docker-compose.dev.yml` runs the frontend on Vite's dev server (hot reload)
-and the backend container runs the live binary that `backend/live-build.sh`
-publishes:
+One command starts everything with live reload:
 
 ```sh
-./build.sh                                       # images + stack up
-./backend/live-build.sh                          # one rebuild, published
-./backend/live-build.sh --watch                  # rebuild on every .rs change
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 ```
 
-- **Frontend**: Vite's dev server with hot reload (`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`).
-- **Backend**: `backend/live-build.sh` builds the release binary on the host
-  (`cargo build --profile reload -p thunderhead`) and publishes it to
-  `backend/target/live-bin/main`, which compose bind-mounts at `/app/bin`.
-  `start.sh` prefers `/app/bin/main` over the baked `/app/main` and restarts
-  only the app when its mtime changes — Xvfb and the desktop keep running.
-  Build errors are printed by the script and the previous binary keeps serving.
-- **Disposable containers**: the backend container sets `SHARED_MOUNTS=/app/bin`,
-  so docker-controller gives every disposable copy the same `/app/bin` bind
-  (KDE copies included). Their own supervisor restarts their app when the
-  binary changes.
+- **Frontend**: Vite's dev server on the mounted `./frontend` (hot reload), port 3001.
+- **Backend**: the container runs the binary from `./backend/target/live-bin`
+  (`start.sh` restarts only the app when the file changes, ~1 s) instead of the
+  baked `/app/main`.
+- **live-build**: a `live-build` service (the `rustdev` stage of
+  `backend/Dockerfile`: apt build deps + rustup, with `./backend` mounted and
+  the cargo registry + target dir in named volumes) runs
+  `./live-build.sh --watch` and publishes the rebuilt binary into
+  `./backend/target/live-bin` on every `.rs` change. Watch it with
+  `docker compose logs -f live-build`.
+- Disposable containers share the same binary (`SHARED_MOUNTS=/app/bin`), so
+  they pick the new build up too.
+
+On the host you can still run `./backend/live-build.sh [--watch]` yourself
+instead (same script; it publishes into the checkout it is run from).
+`./build.sh` builds the images and starts this same dev stack.
 
 ### Resolvers
 
