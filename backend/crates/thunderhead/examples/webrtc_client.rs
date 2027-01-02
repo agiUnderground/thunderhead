@@ -167,6 +167,38 @@ async fn main() {
         .await
         .expect("data channel");
 
+    // Optional: exercise the pointer-input data channel (the same channel a
+    // browser opens next to "video"): INPUT_MOVE=640,480 moves the cursor.
+    if let Ok(spec) = std::env::var("INPUT_MOVE") {
+        let mut it = spec.split(',');
+        let x: i16 = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let y: i16 = it.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let input = pc
+            .create_data_channel(
+                "input",
+                Some(RTCDataChannelInit {
+                    ordered: Some(true),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .expect("input channel");
+        let input_open = std::sync::Arc::clone(&input);
+        input.on_open(Box::new(move || {
+            let channel = std::sync::Arc::clone(&input_open);
+            Box::pin(async move {
+                let mut f = Vec::with_capacity(5);
+                f.push(0u8); // move
+                f.extend_from_slice(&x.to_le_bytes());
+                f.extend_from_slice(&y.to_le_bytes());
+                match channel.send(&bytes::Bytes::from(f)).await {
+                    Ok(n) => println!("input: sent move ({x},{y}) ({n} bytes) on the data channel"),
+                    Err(e) => println!("input: send failed: {e}"),
+                }
+            })
+        }));
+    }
+
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     let ice_tx = out_tx.clone();
     pc.on_ice_candidate(Box::new(move |cand: Option<RTCIceCandidate>| {
