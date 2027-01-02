@@ -738,13 +738,19 @@ const App: React.FC = () => {
               setIsExpanded(false);
             }}
           >
-            <svg className="shell-nav-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <circle cx="8" cy="8" r="2.2" stroke="currentColor" strokeWidth="1.4" />
+            <svg className="shell-nav-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              {/* a gear (cog): the toothed outline + the hub */}
               <path
-                d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"
+                d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z"
                 stroke="currentColor"
-                strokeWidth="1.4"
+                strokeWidth="1.9"
+              />
+              <path
+                d="M19.1 12.8a1.4 1.4 0 0 0 .28.83l.05.05a1.7 1.7 0 0 1-2.4 2.4l-.05-.05a1.4 1.4 0 0 0-.83-.28 1.4 1.4 0 0 0-.85 1.3v.15a1.7 1.7 0 0 1-3.4 0v-.08a1.4 1.4 0 0 0-.9-1.29 1.4 1.4 0 0 0-.85.28l-.05.05a1.7 1.7 0 0 1-2.4-2.4l.05-.05a1.4 1.4 0 0 0 .28-.83 1.4 1.4 0 0 0-1.3-.85h-.15a1.7 1.7 0 0 1 0-3.4h.08a1.4 1.4 0 0 0 1.29-.9 1.4 1.4 0 0 0-.28-.85l-.05-.05a1.7 1.7 0 0 1 2.4-2.4l.05.05a1.4 1.4 0 0 0 .83.28h.02a1.4 1.4 0 0 0 .85-1.3v-.15a1.7 1.7 0 0 1 3.4 0v.08a1.4 1.4 0 0 0 1.3 1.3 1.4 1.4 0 0 0 .83-.28l.05-.05a1.7 1.7 0 0 1 2.4 2.4l-.05.05a1.4 1.4 0 0 0-.28.83v.02a1.4 1.4 0 0 0 1.3.85h.15a1.7 1.7 0 0 1 0 3.4h-.08a1.4 1.4 0 0 0-1.29 1.3Z"
+                stroke="currentColor"
+                strokeWidth="1.8"
                 strokeLinecap="round"
+                strokeLinejoin="round"
               />
             </svg>
             <span className="shell-nav-label">Settings</span>
