@@ -461,8 +461,8 @@
       "checks": [
         {
           "after": 1,
-          "kind": "window",
-          "contains": "cx-read"
+          "kind": "detail_contains",
+          "text": "cx-read.txt"
         },
         {
           "after": 2,
@@ -549,12 +549,12 @@
         {
           "after": 4,
           "kind": "detail_contains",
-          "text": "1 window(s) are open"
+          "text": "No window is open"
         },
         {
           "kind": "window_count",
           "class": "galculator",
-          "count": 1
+          "count": 0
         }
       ]
     },

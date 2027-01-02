@@ -2665,20 +2665,20 @@ impl Runner {
         if did {
             return err;
         }
-        // Working with a downloaded file.
-        let (did, err) = self.artifact_step(ctx, &res);
-        if did {
-            return err;
-        }
         // "open /root/x.txt in a text editor" opens the file in the editor
-        // (BUG 14), before the file-system step's shell match can claim it:
-        // a word inside the path ("read" in /root/cx-read.txt) made the
-        // terminal `cat` op fire instead of the editor opening the file.
+        // (BUG 14), before the artifact and file-system steps' shell match can
+        // claim it: a word inside the path ("read" in /root/cx-read.txt) made
+        // the terminal `cat` op fire instead of the editor opening the file.
         if opens_file_in_text_editor(self.s.graph(), &res) {
             let (did, err) = self.editor_step(ctx, &res);
             if did {
                 return err;
             }
+        }
+        // Working with a downloaded file.
+        let (did, err) = self.artifact_step(ctx, &res);
+        if did {
+            return err;
         }
         // Working with the file system ("go to downloads", "list all dirs").
         let (did, err) = self.filesystem_step(ctx, Some(&res));
