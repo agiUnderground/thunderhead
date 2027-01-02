@@ -582,10 +582,10 @@ impl Config {
                 join_paths(&[base, &sub])
             }
         };
-        let config_dir = with_account(&xdg_config);
+        let mut config_dir = with_account(&xdg_config);
         let data_home_dir = with_account(&xdg_data);
-        let state_dir = with_account(&xdg_state);
-        let cache_dir = with_account(&xdg_cache);
+        let mut state_dir = with_account(&xdg_state);
+        let mut cache_dir = with_account(&xdg_cache);
 
         let mut data_dir = data_home_dir.clone();
         let mut logs_dir = join_paths(&[&state_dir, "logs"]);
@@ -609,6 +609,7 @@ impl Config {
                 env_trimmed("DATA_DIR").map(|d| expand_home(&d))
             }
         };
+        let has_explicit_data_dir = explicit_data_dir.is_some();
         if let Some(dir) = explicit_data_dir {
             base_config_dir = dir.clone();
             base_data_dir = dir.clone();
@@ -618,6 +619,12 @@ impl Config {
             logs_dir = join_paths(&[&data_dir, "logs"]);
             artifacts_dir = join_paths(&[&data_dir, "artifacts"]);
             default_cfg_path = join_paths(&[&data_dir, "config.json"]);
+            // Every XDG directory follows the single root too: nothing may
+            // point at (or create files in) the user's real ~/.config,
+            // ~/.local/state or ~/.cache when an explicit root is given.
+            config_dir = with_account(&dir);
+            state_dir = with_account(&dir);
+            cache_dir = with_account(&dir);
         }
         cfg.data_dir = data_dir.clone();
         cfg.logs_dir = logs_dir.clone();
@@ -631,12 +638,20 @@ impl Config {
         cfg.base_cache_dir = base_cache_dir;
         cfg.logging_enabled = args.session_logs;
 
-        // Determine config file path
+        // Determine config file path. The config is per account
+        // (`users/<hash>/config.json`, created when an account is activated
+        // at login): with no active account there is no config file — the
+        // defaults, the environment and the CLI flags apply until a login
+        // activates one. A legacy pre-account `config.json` in the base
+        // config dir is still adopted by the first account whose password
+        // opens it. An explicit path (`-config-path` / `CONFIG_PATH`) or an
+        // explicit single root (`-data-dir` / `DATA_DIR`) is used as given.
         let cfg_path = if !args.config_path.is_empty() {
             args.config_path.clone()
         } else {
             match std::env::var("CONFIG_PATH") {
                 Ok(v) if !v.is_empty() => v,
+                _ if account.is_empty() && !has_explicit_data_dir => String::new(),
                 _ => default_cfg_path.clone(),
             }
         };
@@ -2164,15 +2179,39 @@ mod tests {
         dir
     }
 
-    /// Sets environment variables for the duration of a test and restores the
-    /// previous values on drop.
+    /// Isolated environment for one test: HOME and every XDG base directory
+    /// point at a throwaway directory under the system temp dir (/tmp), DATA_DIR
+    /// / CONFIG_PATH / TELEGRAM_BOT_TOKEN are cleared, and the process-global
+    /// config state (active account, key, lock flag, snapshot) is reset. A test
+    /// can therefore never read or write the real ~/.config/thunderhead (or
+    /// anything near the user's real files). Drop restores the environment and
+    /// removes the directory.
     struct EnvGuard {
         saved: Vec<(String, Option<String>)>,
+        root: Option<std::path::PathBuf>,
     }
 
     impl EnvGuard {
         fn new() -> EnvGuard {
-            EnvGuard { saved: Vec::new() }
+            let mut g = EnvGuard { saved: Vec::new(), root: None };
+            let root = temp_dir("env");
+            let r = root.to_string_lossy().to_string();
+            g.root = Some(root);
+            g.set("HOME", &r);
+            g.set("XDG_CONFIG_HOME", &join_paths(&[&r, "xdg-config"]));
+            g.set("XDG_DATA_HOME", &join_paths(&[&r, "xdg-data"]));
+            g.set("XDG_STATE_HOME", &join_paths(&[&r, "xdg-state"]));
+            g.set("XDG_CACHE_HOME", &join_paths(&[&r, "xdg-cache"]));
+            g.set("DATA_DIR", "");
+            g.set("CONFIG_PATH", "");
+            g.set("TELEGRAM_BOT_TOKEN", "");
+            // No global state may leak in from another test.
+            *account_slot().write().unwrap_or_else(|e| e.into_inner()) = String::new();
+            *crypto_slot().write().unwrap_or_else(|e| e.into_inner()) = None;
+            CONFIG_LOCKED.store(false, Ordering::SeqCst);
+            write_state(|s| *s = Config::default());
+            set_cli_args(CliArgs::default());
+            g
         }
 
         fn set(&mut self, key: &str, value: &str) {
@@ -2181,6 +2220,10 @@ mod tests {
             }
             // SAFETY: all tests that touch the environment hold `TEST_LOCK`.
             unsafe { std::env::set_var(key, value) };
+        }
+
+        fn root(&self) -> std::path::PathBuf {
+            self.root.clone().expect("isolated root")
         }
     }
 
@@ -2193,6 +2236,9 @@ mod tests {
                         None => std::env::remove_var(&k),
                     }
                 }
+            }
+            if let Some(root) = self.root.take() {
+                let _ = std::fs::remove_dir_all(&root);
             }
         }
     }
@@ -2546,8 +2592,12 @@ mod tests {
         set_cli_args(CliArgs::default());
         let _ = activate_user("");
         load_config_with(&CliArgs::default()).unwrap();
-        // A plaintext pre-account config with a key.
-        let legacy = get_config_path();
+        // A plaintext pre-account config with a key (the legacy location: the
+        // base config dir; no account is active, so the backend itself has no
+        // config file there).
+        let legacy = join_paths(&[&get_config_dir(), "config.json"]);
+        assert_eq!(get_config_path(), "", "no pre-account config file is used");
+        std::fs::create_dir_all(get_config_dir()).unwrap();
         std::fs::write(&legacy, r#"{"providers":{"deepseek":{"apiKey":"sk-legacy"}}}"#).unwrap();
         // Another account's login: plaintext is adoptable and gets encrypted.
         assert!(activate_user_with_password("zz-th-test-one", Some("pw-one")).unwrap());
@@ -2573,6 +2623,7 @@ mod tests {
     #[test]
     fn get_available_models_marks_free_models() {
         let _g = lock();
+        let _env = EnvGuard::new();
         let mut cfg = Config::default();
         cfg.providers = default_provider_catalog();
         cfg.provider_order = [
@@ -2763,9 +2814,9 @@ mod tests {
                 join_paths(&[&base.to_string_lossy(), "share", "thunderhead", "artifacts"]),
             ),
             (
-                "config",
+                "config dir",
                 get_config_path(),
-                join_paths(&[&base.to_string_lossy(), "config", "thunderhead", "config.json"]),
+                String::new(), // no config file before an account is active
             ),
             ("cache", get_cache_dir(), join_paths(&[&base.to_string_lossy(), "cache", "thunderhead"])),
         ];
@@ -2778,20 +2829,40 @@ mod tests {
         );
         assert_eq!(get_state_dir(), join_paths(&[&base.to_string_lossy(), "state", "thunderhead"]));
 
-        // The starter config is written to the XDG config dir, the data/state
+        // Before any login there is no config file: the base config dir is
+        // not created (the config is per account, see below); the data/state
         // directories are created.
+        assert_eq!(get_config_path(), "", "no pre-account config file");
         assert!(
-            std::path::Path::new(&get_config_path()).exists(),
-            "starter config not created at {}",
-            get_config_path()
+            !std::path::Path::new(&join_paths(&[
+                &base.to_string_lossy(),
+                "config",
+                "thunderhead",
+                "config.json"
+            ]))
+            .exists(),
+            "a pre-account config.json must not be created"
         );
         for dir in [get_data_dir(), get_logs_dir(), get_artifacts_dir(), get_cache_dir()] {
             let meta = std::fs::metadata(&dir);
             assert!(matches!(meta, Ok(ref m) if m.is_dir()), "directory {dir} was not created");
         }
 
-        // The starter config writes exactly the Go starter fields.
-        let raw = std::fs::read_to_string(get_config_path()).unwrap();
+        // The first login activates the account; its starter config is written
+        // to the account's own config dir (users/<hash>/config.json) with
+        // exactly the Go starter fields.
+        assert!(activate_user("zz-th-test-xdg").unwrap());
+        let acct_cfg = join_paths(&[
+            &base.to_string_lossy(),
+            "config",
+            "thunderhead",
+            "users",
+            &user_hash("zz-th-test-xdg"),
+            "config.json",
+        ]);
+        assert_eq!(get_config_path(), acct_cfg);
+        assert!(std::path::Path::new(&acct_cfg).exists(), "starter config not created at {acct_cfg}");
+        let raw = std::fs::read_to_string(&acct_cfg).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed["defaultProvider"], "deepseek");
         assert_eq!(parsed["defaultModel"], "deepseek-flash");
@@ -2802,6 +2873,7 @@ mod tests {
             assert_eq!(p.as_object().unwrap().len(), 1, "provider {name} must only have apiKey");
             assert_eq!(p["apiKey"], "");
         }
+        let _ = activate_user("");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -2833,6 +2905,7 @@ mod tests {
     #[test]
     fn existing_config_is_not_overwritten() {
         let _g = lock();
+        let _env = EnvGuard::new();
         let root = temp_dir("existing");
         let root_s = root.to_string_lossy().to_string();
         let cfg_path = join_paths(&[&root_s, "config.json"]);
@@ -2852,6 +2925,7 @@ mod tests {
     #[test]
     fn cli_flags_override_config_file() {
         let _g = lock();
+        let _env = EnvGuard::new();
         let root = temp_dir("cli");
         let root_s = root.to_string_lossy().to_string();
         let cfg_path = join_paths(&[&root_s, "config.json"]);
@@ -2901,6 +2975,7 @@ mod tests {
     #[test]
     fn defaults_without_config_file_select_provider_with_credentials() {
         let _g = lock();
+        let _env = EnvGuard::new();
         let root = temp_dir("defaults");
         let root_s = root.to_string_lossy().to_string();
         let cfg_path = join_paths(&[&root_s, "config.json"]);

@@ -14,7 +14,10 @@ This document explains how to build and run Thunderhead using Docker.
 
 1. Configure your LLM provider credentials using **either**:
    - **`~/.config/thunderhead/config.json` (recommended for multiple providers / model switching in the UI):**
-     Copy `config.example.json` to `~/.config/thunderhead/config.json` and fill in your API key(s):
+     Copy `config.example.json` to `~/.config/thunderhead/config.json` and fill in your API key(s).
+     The first account that logs in adopts that file and encrypts it into its own per-account
+     directory (`~/.config/thunderhead/users/<hash>/config.json`); the base-level file is no
+     longer created by the backend:
      ```bash
      mkdir -p ~/.config/thunderhead
      cp config.example.json ~/.config/thunderhead/config.json
