@@ -2517,6 +2517,32 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_provider_key_removes_it_from_the_config() {
+        let _g = lock();
+        let _env = EnvGuard::new();
+        let dir = temp_dir("clearkey");
+        let (path, data_dir) = encrypted_fixture(&dir);
+        let ds = |v: &[ProviderSummary]| v.iter().find(|p| p.id == "deepseek").cloned().unwrap();
+        let before = ds(&provider_summaries());
+        assert!(before.has_key, "the fixture sets a deepseek key");
+        assert!(before.key_hint.ends_with("ient"), "hint shows the last 4 chars: {}", before.key_hint);
+        // An empty apiKey clears the key (what the settings UI's Remove key sends).
+        set_provider_credentials("deepseek", Some(""), None).unwrap();
+        let after = ds(&provider_summaries());
+        assert!(!after.has_key, "hasKey must turn false");
+        assert_eq!(after.key_hint, "");
+        assert!(get_provider_config("deepseek").unwrap().api_key.is_empty());
+        // Persisted: a restart + unlock still has no key, and the file is still
+        // an encrypted container.
+        assert!(is_config_file_encrypted(&std::fs::read(&path).unwrap()));
+        reload_state(&path, &data_dir);
+        assert!(unlock_config("s3cret-pw").unwrap());
+        assert!(!ds(&provider_summaries()).has_key);
+        assert!(get_provider_config("deepseek").unwrap().api_key.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_wrong_password_still_fails_with_damaged_main_and_backups_present() {
         let _g = lock();
         let mut env = EnvGuard::new();

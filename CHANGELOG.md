@@ -2,6 +2,9 @@
 
 ### Unreleased
 
+#### Settings → LLM providers
+* **Remove an API key.** Each provider with a saved key now has a **Remove key** button; it opens a confirmation dialog (Cancel / Remove key, Escape or backdrop click cancels) and only then sends `{provider, apiKey: ""}` — the key is deleted from the encrypted `config.json` and the provider shows "no key". (The backend already accepted an empty `apiKey`; there was just no UI for it.) Cleared keys persist across restarts (th-config test).
+
 #### Config per account, no pre-account file
 * **No `~/.config/thunderhead/config.json` before login.** With the per-account layout the config is `users/<hash>/config.json`; the backend no longer creates (or reads) a base-level `config.json` when no account is active — boot runs on defaults / env / CLI flags and the account's config is created on its first login. A legacy pre-account `config.json` is still adopted by the first account whose password opens it.
 * **`-data-dir` / `DATA_DIR` is a true single root**: config, state and cache directories follow it too (previously `XDG_CONFIG_HOME` / `XDG_STATE_HOME` / `XDG_CACHE_HOME` still pointed at the real user dirs and were created there).

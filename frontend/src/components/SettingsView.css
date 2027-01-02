@@ -163,6 +163,16 @@
   color: #fff;
 }
 
+.settings-view-btn.danger {
+  background: rgba(248, 113, 113, 0.14);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+}
+
+.settings-view-btn.danger:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.24);
+}
+
 .settings-view-btn:disabled {
   opacity: 0.5;
   cursor: default;

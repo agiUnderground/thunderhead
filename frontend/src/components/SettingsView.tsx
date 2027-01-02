@@ -296,6 +296,8 @@ const ProvidersSettings: React.FC<{ authToken: string }> = ({ authToken }) => {
   const [error, setError] = useState<string | null>(null);
   const [defProvider, setDefProvider] = useState('');
   const [defModel, setDefModel] = useState('');
+  /** Provider whose API key is waiting for the delete confirmation. */
+  const [removeId, setRemoveId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -312,6 +314,39 @@ const ProvidersSettings: React.FC<{ authToken: string }> = ({ authToken }) => {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Escape closes the remove-key confirmation.
+  useEffect(() => {
+    if (!removeId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && busy === null) setRemoveId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [removeId, busy]);
+
+  /** Deletes a provider's API key (sends an empty apiKey; confirmed first). */
+  const removeKey = async (id: string) => {
+    setBusy(id);
+    setMessage(null);
+    setError(null);
+    try {
+      const next = await api.saveProviderSettings(authToken, { provider: id, apiKey: '' });
+      setData(next);
+      setDefProvider(next.defaultProvider);
+      setDefModel(next.defaultModel);
+      setKeys(prev => ({ ...prev, [id]: '' }));
+      const name = next.providers.find(p => p.id === id)?.name ?? id;
+      setMessage(`Removed the API key for ${name}.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+      setRemoveId(null);
+    }
+  };
+
+  const pendingRemove = removeId ? data?.providers.find(p => p.id === removeId) : undefined;
 
   const saveKey = async (id: string) => {
     setBusy(id);
@@ -360,7 +395,7 @@ const ProvidersSettings: React.FC<{ authToken: string }> = ({ authToken }) => {
       <p className="settings-view-hint">
         API keys for the language-model providers. They are saved encrypted in{' '}
         <code>~/.config/thunderhead/config.json</code>; a key is never shown again — only its last four
-        characters.
+        characters. <strong>Remove key</strong> deletes a key from the config (you are asked to confirm).
       </p>
       {data?.configLocked && (
         <div className="settings-view-message error">
@@ -451,11 +486,68 @@ const ProvidersSettings: React.FC<{ authToken: string }> = ({ authToken }) => {
                   >
                     {busy === p.id ? 'Saving…' : 'Save'}
                   </button>
+                  {p.hasKey && (
+                    <button
+                      type="button"
+                      className="settings-view-btn danger"
+                      disabled={busy !== null}
+                      data-testid={`remove-key-${p.id}`}
+                      onClick={() => setRemoveId(p.id)}
+                    >
+                      Remove key
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
           </div>
         </>
+      )}
+
+      {removeId && (
+        <div
+          className="shell-modal-backdrop"
+          onClick={() => {
+            if (busy === null) setRemoveId(null);
+          }}
+        >
+          <div
+            className="shell-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="remove-key-dialog-title"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="shell-modal-title" id="remove-key-dialog-title">
+              Remove API key
+            </div>
+            <p className="shell-modal-body">
+              Remove the API key for <strong>{pendingRemove?.name ?? removeId}</strong>? The key is
+              deleted from <code>config.json</code> and cannot be recovered — you will have to paste a
+              new key to use this provider again.
+            </p>
+            <div className="shell-modal-actions">
+              <button
+                type="button"
+                className="shell-modal-cancel"
+                disabled={busy !== null}
+                onClick={() => setRemoveId(null)}
+                autoFocus
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="shell-modal-danger"
+                disabled={busy !== null}
+                data-testid="confirm-remove-key"
+                onClick={() => void removeKey(removeId)}
+              >
+                {busy === removeId ? 'Removing…' : 'Remove key'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   );

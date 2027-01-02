@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import TelegramIntegration from '../components/TelegramIntegration';
 import SettingsPanel from '../components/SettingsPanel';
 
@@ -38,6 +38,10 @@ describe('Telegram integration section', () => {
     expect(fetchMock).toHaveBeenCalled();
     expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toContain('/api/integrations/telegram');
     expect(screen.getByText('@th_test_bot')).toBeTruthy();
+    // The owner id is masked by default; clicking reveals it.
+    expect(screen.getByText('************')).toBeTruthy();
+    expect(screen.queryByText('123456789')).toBeNull();
+    fireEvent.click(screen.getByText('************'));
     expect(screen.getByText('123456789')).toBeTruthy();
     expect(screen.getAllByText('yes')).toHaveLength(3);
     // The hint points at the global settings page.
