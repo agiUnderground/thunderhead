@@ -8135,6 +8135,7 @@ mod understanding_tests {
     /// with the whole phrase. BUG 4: "create a file todo.txt on the desktop
     /// saying buy milk" writes the text into the file.
     #[test]
+    #[test]
     fn create_folder_with_a_file_and_file_saying_content() {
         let g = seed_graph();
         let got = clauses("create a folder called alpha with a file notes.txt in it");
@@ -8149,6 +8150,15 @@ mod understanding_tests {
         let res = resolve_local(&g, &got[1]).expect("file clause");
         assert_eq!(res.action_id, "act.create", "file clause = {res:?}");
         assert_eq!(str_param(&res.params, "name"), "notes.txt", "file name");
+        // With an action clause first ("open a terminal and create a folder
+        // ... with a file ... in it") the bare file clause carries the
+        // nearest verb (create), not the first clause's (open).
+        let got = clauses("open a terminal and create a folder called alpha with a file notes.txt in it");
+        assert_eq!(
+            got,
+            vec!["open a terminal", "create a folder called alpha", "create a file notes.txt in it"],
+            "clauses = {got:?}"
+        );
 
         let res = resolve_local(&g, "create a file todo.txt on the desktop saying buy milk")
             .expect("file with content resolves");

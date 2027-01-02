@@ -2148,15 +2148,31 @@ pub fn clause_segments(text: &str) -> Vec<ClauseSegment> {
     // task of its own ("... and type ls"), states something to keep or
     // places the things ("... side by side") is left as it is.
     if out.len() > 1 {
-        let verb = shared_action_verb(&out[0].text);
-        if !verb.is_empty() {
-            for seg in out.iter_mut().skip(1) {
-                // A clause that names a program used as a verb ("open
-                // terminal and ping 9.9.9.9") is a command of its own, not
-                // another thing to open.
-                if bare_thing_clause(&seg.text) && !starts_shell_verb(&seg.text) {
-                    seg.text = format!("{verb} {}", seg.text);
+        let first_verb = shared_action_verb(&out[0].text);
+        for i in 1..out.len() {
+            // A clause that names a program used as a verb ("open terminal
+            // and ping 9.9.9.9") is a command of its own, not another thing
+            // to open.
+            if !bare_thing_clause(&out[i].text) || starts_shell_verb(&out[i].text) {
+                continue;
+            }
+            // The verb the bare thing is the object of: the nearest clause
+            // before it that opens with an action word — "open a terminal and
+            // create a folder called alpha with a file notes.txt in it": the
+            // file is created with the folder, not opened (the first clause's
+            // verb only carries when no nearer clause names one).
+            let mut verb = String::new();
+            for j in (0..i).rev() {
+                verb = shared_action_verb(&out[j].text);
+                if !verb.is_empty() || !bare_thing_clause(&out[j].text) {
+                    break;
                 }
+            }
+            if verb.is_empty() {
+                verb = first_verb.clone();
+            }
+            if !verb.is_empty() {
+                out[i].text = format!("{verb} {}", out[i].text);
             }
         }
     }

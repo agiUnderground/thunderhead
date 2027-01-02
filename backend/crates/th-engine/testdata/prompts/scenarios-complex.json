@@ -2,12 +2,12 @@
   "scenarios": [
     {
       "id": "cx-c1-chain-alpha-notes",
-      "title": "compound chain: open a terminal and create a folder called alpha with a file notes.txt in it",
+      "title": "compound chain: open a terminal and create a folder called alpha in /root with a file notes.txt in it",
       "setup": [
         "rm -rf /root/alpha; sleep 0.2"
       ],
       "steps": [
-        "open a terminal and create a folder called alpha with a file notes.txt in it"
+        "open a terminal and create a folder called alpha in /root with a file notes.txt in it"
       ],
       "checks": [
         {
