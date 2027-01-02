@@ -66,26 +66,19 @@ pub fn literal_path(text: &str) -> String {
 /// folderConceptInTokens finds the folder concept the words name: the longest
 /// alias that appears ("downloads" → place.downloads, "/etc" → dir.etc).
 pub fn folder_concept_in_tokens(g: &Graph, tokens: &[String]) -> String {
-    let vocab = vocabulary(g);
+    let table = alias_table(g);
     let mut best = String::new();
     let (mut best_len, mut best_at) = (0usize, -1isize);
-    for c in g.concepts() {
-        if c.kind == KIND_ACTION || c.id == "folder" || !g.is_a(&c.id, "folder") {
+    for &i in &table.folders {
+        let e = &table.phrases[i];
+        let ph = &e.phrase;
+        let Some(at) = contains_phrase(tokens, ph) else {
             continue;
-        }
-        for al in std::iter::once(&c.name).chain(c.aliases.iter()) {
-            let ph = lemmatize_all(&tokenize(al), &vocab);
-            if ph.is_empty() {
-                continue;
-            }
-            let Some(at) = contains_phrase(tokens, &ph) else {
-                continue;
-            };
-            if ph.len() > best_len || (ph.len() == best_len && at as isize > best_at) {
-                best = c.id.clone();
-                best_len = ph.len();
-                best_at = at as isize;
-            }
+        };
+        if ph.len() > best_len || (ph.len() == best_len && at as isize > best_at) {
+            best = e.c.id.clone();
+            best_len = ph.len();
+            best_at = at as isize;
         }
     }
     best

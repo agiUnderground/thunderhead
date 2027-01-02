@@ -459,7 +459,7 @@ impl Runner {
             if count > 0 && closed >= count {
                 break;
             }
-            let mut obs = self.observe(ctx, true);
+            let mut obs = self.fresh_full_frame().or_else(|| self.observe(ctx, true));
             if obs.is_none() && ctx.is_done() {
                 return Err(self.cancel(ctx));
             }
@@ -1311,7 +1311,7 @@ impl Runner {
             }
             // Check if any windows still remain; if none remain, we closed
             // every open window.
-            if let Some(obs) = self.observe(ctx, true) {
+            if let Some(obs) = self.fresh_full_frame().or_else(|| self.observe(ctx, true)) {
                 let left = self.remaining_windows_for(
                     ctx,
                     &obs,
@@ -1389,7 +1389,7 @@ impl Runner {
         }
         // Look once more: nothing the request targets (in the requested
         // region) should remain. For one program only its own windows count.
-        if let Some(obs) = self.observe(ctx, true) {
+        if let Some(obs) = self.fresh_full_frame().or_else(|| self.observe(ctx, true)) {
             let left = self.remaining_windows_for(
                 ctx,
                 &obs,

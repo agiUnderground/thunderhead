@@ -8,7 +8,7 @@
 use crate::*;
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use regex::Regex;
 
@@ -188,7 +188,8 @@ pub fn is_window_program(g: Option<&Graph>, id: &str) -> bool {
 /// manager", "text editor") by its name or aliases. Returns `(id, name)`.
 pub fn window_concept_in_text(g: &Graph, text: &str) -> (String, String) {
     let idx = alias_index(g);
-    let re = Regex::new(r"[a-z0-9]+(?:\+[a-z0-9]+)*").expect("valid word regex");
+    static WORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-z0-9]+(?:\+[a-z0-9]+)*").expect("valid word regex"));
+    let re = &*WORD_RE;
     let words: Vec<String> = re
         .find_iter(&text.to_lowercase())
         .map(|m| m.as_str().to_string())

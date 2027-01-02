@@ -373,6 +373,7 @@ pub struct SemanticFrame {
     pub confidence: f64,
 }
 
+
 /// ParseSemantics reads a message into its semantic frame. It resolves the
 /// message and each of its clauses with the same local resolver the runner
 /// uses, so the frame agrees with what the engine will do.
@@ -1982,13 +1983,44 @@ pub fn split_navigation_arrows(text: &str) -> String {
     b
 }
 
+
+/// The phrases kept whole when a request is split into clauses (the words
+/// joined by "and" inside them are not two tasks).
+const PROTECTED_PHRASES: [&str; 6] =
+    ["drag and drop", "copy and paste", "cut and paste", "back and forth", "give and take", "find and replace"];
+
+/// The case-insensitive literal matcher of a protected phrase, compiled once
+/// per phrase (compiling it per call made splitting a request into clauses the
+/// most expensive part of the semantic frame).
+fn protected_re(p: &str) -> Arc<Regex> {
+    static DEFAULTS: LazyLock<Vec<(String, Arc<Regex>)>> = LazyLock::new(|| {
+        PROTECTED_PHRASES
+            .iter()
+            .map(|s| {
+                (
+                    (*s).to_string(),
+                    Arc::new(Regex::new(&format!("(?i){}", regex::escape(s))).expect("quoted regex")),
+                )
+            })
+            .collect()
+    });
+    static EXTRA: Mutex<Option<std::collections::HashMap<String, Arc<Regex>>>> = Mutex::new(None);
+    for (s, re) in DEFAULTS.iter() {
+        if s == p {
+            return re.clone();
+        }
+    }
+    let mut guard = EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(std::collections::HashMap::new);
+    map.entry(p.to_string())
+        .or_insert_with(|| Arc::new(Regex::new(&format!("(?i){}", regex::escape(p))).expect("quoted regex")))
+        .clone()
+}
+
 pub fn clause_segments(text: &str) -> Vec<ClauseSegment> {
     let text = split_navigation_arrows(text);
     let text = protect_key_joins(&text);
-    let mut protected: Vec<String> = ["drag and drop", "copy and paste", "cut and paste", "back and forth", "give and take", "find and replace"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let mut protected: Vec<String> = PROTECTED_PHRASES.iter().map(|s| s.to_string()).collect();
     // "discard the changes and close the editor", "save and close the editor",
     // "save the file then quit": the first part is the answer to the editor's
     // "Save changes?" dialog the close will raise — one close, not a step
@@ -2000,7 +2032,10 @@ pub fn clause_segments(text: &str) -> Vec<ClauseSegment> {
     let mut work = text.clone();
     let mut orig_saved: Vec<String> = vec![String::new(); protected.len()];
     for (i, p) in protected.iter().enumerate() {
-        let re = Regex::new(&format!("(?i){}", regex::escape(p))).expect("quoted regex");
+        let re = protected_re(p);
+        if !re.is_match(&work) {
+            continue;
+        }
         let mut saved = String::new();
         work = re
             .replace_all(&work, |caps: &regex::Captures| {

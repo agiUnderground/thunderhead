@@ -17,6 +17,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+
 /// Tolerance in pixels when comparing a window frame with its target
 /// (mirrors `GEOM_TOLERANCE` in `ui/windowgeom.rs`).
 const GEOM_TOLERANCE: i32 = 24;
@@ -3904,6 +3905,22 @@ impl Runner {
         Some(obs)
     }
 
+    /// The latest observation when it is this episode's own full look taken
+    /// after the last action: nothing the engine did has changed the screen
+    /// since, so a step that only needs to look again (a close round that
+    /// just confirmed the window gone, the final check that nothing is left)
+    /// reuses it instead of capturing and evaluating the same screen twice.
+    pub fn fresh_full_frame(&self) -> Option<Arc<Observation>> {
+        let obs = self.s.latest_frame()?;
+        if !obs.read_text() || obs.at <= self.last_action_at {
+            return None;
+        }
+        if self.ep_ref().frame.as_ref().map(|f| f.id) != Some(obs.id) {
+            return None;
+        }
+        Some(obs)
+    }
+
     /// Evaluates every salient concept on the observation — unless the screen
     /// did not change since the last full observation: identified concepts
     /// persist through time and are only revalidated when the sentinel reports
@@ -5388,13 +5405,30 @@ impl Runner {
         let on_screen = {
             let g = graph.clone();
             let o = obs_for_on_screen;
+            // The program each application window on screen names: the closure
+            // is asked about every candidate concept of a request, and naming
+            // a window's program walks the graph — once per window and
+            // observation is enough.
+            let win_programs: Vec<String> = match &o {
+                Some(obs) => x11_windows_of(obs)
+                    .iter()
+                    .filter(|w| !w.minimized && w.width >= 40 && w.height >= 40)
+                    .map(|w| program_named_by(&g, w))
+                    .filter(|p| !p.is_empty())
+                    .collect(),
+                None => Vec::new(),
+            };
             Arc::new(move |id: &str| -> bool {
                 let Some(obs) = &o else {
                     return false;
                 };
                 // A program is on screen when its window is: its name read in
                 // the text of a web page is page content, not the program.
-                if g.is_a(id, "program") && !program_window_on_screen(&g, obs, id) {
+                if g.is_a(id, "program")
+                    && !win_programs
+                        .iter()
+                        .any(|p| p == id || g.is_a(p, id) || g.is_a(id, p))
+                {
                     return false;
                 }
                 !obs.evidence(id).is_empty()

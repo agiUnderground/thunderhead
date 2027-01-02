@@ -189,6 +189,196 @@ pub fn vocabulary(g: &Graph) -> Arc<HashSet<String>> {
     vocab
 }
 
+// ---- alias phrase cache -------------------------------------------------------
+
+/// One alias of a concept, tokenized and lemmatized once.
+pub struct AliasPhrase {
+    pub c: Arc<Concept>,
+    /// The lemmatized words of the alias (never empty).
+    pub phrase: Vec<String>,
+    /// Index into `c.aliases`; `None` when the phrase is the concept's name.
+    pub alias: Option<usize>,
+}
+
+impl AliasPhrase {
+    /// The alias text as written on the concept.
+    pub fn text(&self) -> &str {
+        match self.alias {
+            Some(i) => self.c.aliases.get(i).map_or("", |s| s.as_str()),
+            None => self.c.name.as_str(),
+        }
+    }
+}
+
+/// The aliases of the graph that the resolver matches requests against,
+/// tokenized and lemmatized once per graph state. Every request walks all of
+/// them (goal, object, program, folder, property, typo suggestions), and
+/// tokenizing and lemmatizing thousands of aliases per request was the largest
+/// cost of a resolve.
+pub struct AliasTable {
+    /// The concepts the table was built from: a graph whose concept list is
+    /// pointer-identical is unchanged (a mutated concept is a new `Arc`, and
+    /// holding the old ones here keeps its address from being reused).
+    concepts: Vec<Arc<Concept>>,
+    pub phrases: Vec<AliasPhrase>,
+    /// Aliases of action concepts (`kind == KIND_ACTION`), in graph order.
+    pub actions: Vec<usize>,
+    /// Aliases of object concepts (`is_object`), in graph order.
+    pub objects: Vec<usize>,
+    /// Names and aliases of program concepts (`is_a "program"`), in graph order.
+    pub programs: Vec<usize>,
+    /// Names and aliases of folder concepts, in graph order.
+    pub folders: Vec<usize>,
+    /// Aliases of colour / state concepts (`named_property`), in graph order.
+    pub properties: Vec<usize>,
+    /// Every single-word token of every name and alias (unlemmatized), used by
+    /// `fuzzy_expand_request` to tell known words from near misses.
+    pub fuzzy_known: HashSet<String>,
+    /// Distinct words of four or more letters of the non-action names and
+    /// aliases (unlemmatized), in graph order: what a near miss is expanded to.
+    pub fuzzy_words: Vec<String>,
+}
+
+impl AliasTable {
+    pub fn matches(&self, concepts: &[Arc<Concept>]) -> bool {
+        self.concepts.len() == concepts.len()
+            && self
+                .concepts
+                .iter()
+                .zip(concepts.iter())
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+    }
+}
+
+const ALIAS_TABLE_MAX: usize = 8;
+
+static ALIAS_TABLE_CACHE: Mutex<Option<(HashMap<usize, Arc<AliasTable>>, Vec<usize>)>> =
+    Mutex::new(None);
+
+/// Returns the alias table of the graph, rebuilding it when the graph's
+/// concepts changed (the cache mirrors `alias_index` / `vocabulary`: keyed by
+/// the graph, valid for one concept state).
+pub fn alias_table(g: &Graph) -> Arc<AliasTable> {
+    let key = g as *const Graph as usize;
+    let concepts = g.concepts();
+    {
+        let guard = ALIAS_TABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((by_g, _)) = guard.as_ref()
+            && let Some(table) = by_g.get(&key)
+            && table.matches(&concepts)
+        {
+            return table.clone();
+        }
+    }
+    let table = Arc::new(build_alias_table(g, &concepts));
+    let mut guard = ALIAS_TABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let (by_g, keys) = guard.get_or_insert_with(|| (HashMap::new(), Vec::new()));
+    if keys.len() >= ALIAS_TABLE_MAX && !by_g.contains_key(&key) {
+        let old = keys.remove(0);
+        by_g.remove(&old);
+    }
+    if !by_g.contains_key(&key) {
+        keys.push(key);
+    }
+    by_g.insert(key, table.clone());
+    table
+}
+
+fn build_alias_table(g: &Graph, concepts: &[Arc<Concept>]) -> AliasTable {
+    let vocab = vocabulary(g);
+    let mut t = AliasTable {
+        concepts: concepts.to_vec(),
+        phrases: Vec::new(),
+        actions: Vec::new(),
+        objects: Vec::new(),
+        programs: Vec::new(),
+        folders: Vec::new(),
+        properties: Vec::new(),
+        fuzzy_known: HashSet::new(),
+        fuzzy_words: Vec::new(),
+    };
+    t.fuzzy_known.insert("open".to_string());
+    t.fuzzy_known.extend(action_words().iter().cloned());
+    let mut fuzzy_seen: HashSet<String> = HashSet::new();
+    let phrase = |t: &mut AliasTable, c: &Arc<Concept>, text: &str, alias: Option<usize>| -> Option<usize> {
+        let words = lemmatize_all(&tokenize(text), &vocab);
+        if words.is_empty() {
+            return None;
+        }
+        t.phrases.push(AliasPhrase {
+            c: c.clone(),
+            phrase: words,
+            alias,
+        });
+        Some(t.phrases.len() - 1)
+    };
+    for c in concepts {
+        let is_action = c.kind == KIND_ACTION;
+        let is_object = c.is_object();
+        let is_program = g.is_a(&c.id, "program");
+        let is_folder = !is_action && c.id != "folder" && g.is_a(&c.id, "folder");
+        let is_property = c.kind == KIND_COLOR || c.id.starts_with("state.");
+        // The fuzzy word lists use the bare tokens of every name and alias,
+        // not the lemmatized phrases: they tell whether a word the request
+        // writes is known at all, and what a misspelling is expanded to.
+        for text in std::iter::once(&c.name).chain(c.aliases.iter()) {
+            let ws = tokenize(text);
+            if ws.len() == 1
+                && let Some(w) = ws.first()
+            {
+                t.fuzzy_known.insert(w.clone());
+            }
+            if !is_action {
+                for w in ws {
+                    if w.len() >= 4 && fuzzy_seen.insert(w.clone()) {
+                        t.fuzzy_words.push(w);
+                    }
+                }
+            }
+        }
+        for (i, alias) in c.aliases.iter().enumerate() {
+            if is_action
+                && let Some(idx) = phrase(&mut t, c, alias, Some(i))
+            {
+                t.actions.push(idx);
+            }
+            if is_object
+                && let Some(idx) = phrase(&mut t, c, alias, Some(i))
+            {
+                t.objects.push(idx);
+            }
+            if is_property
+                && let Some(idx) = phrase(&mut t, c, alias, Some(i))
+            {
+                t.properties.push(idx);
+            }
+        }
+        if is_program || is_folder {
+            if let Some(idx) = phrase(&mut t, c, &c.name, None) {
+                if is_program {
+                    t.programs.push(idx);
+                }
+                if is_folder {
+                    t.folders.push(idx);
+                }
+            }
+            for (i, alias) in c.aliases.iter().enumerate() {
+                if is_program
+                    && let Some(idx) = phrase(&mut t, c, alias, Some(i))
+                {
+                    t.programs.push(idx);
+                }
+                if is_folder
+                    && let Some(idx) = phrase(&mut t, c, alias, Some(i))
+                {
+                    t.folders.push(idx);
+                }
+            }
+        }
+    }
+    t
+}
+
 /// actionWords are the words that name a goal in any request: every word of
 /// every action concept's name and aliases of the seed graph.
 pub fn action_words() -> &'static HashSet<String> {
@@ -954,6 +1144,8 @@ impl std::fmt::Debug for ResolveContext {
     }
 }
 
+
+
 /// ResolveLocal maps a request to a concept and an action with the local
 /// tokenizer alone (no context).
 pub fn resolve_local(g: &Graph, text: &str) -> Option<Resolution> {
@@ -1199,7 +1391,7 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             // "show the python.org tab" names a tab of the strip, not a page
             // to open (browserTabRequest); other site requests stay as they
             // are.
-            if browser_tab_request(g, &mut res, &text, rc) {
+    if browser_tab_request(g, &mut res, &text, rc) {
                 return with_semantics(g, &text, Some(res));
             }
             return Some(res);
@@ -1261,30 +1453,24 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     let (mut action_id, mut action_name) = (String::new(), String::new());
     let mut action_phrase: Vec<String> = Vec::new();
     let mut action_at: isize = -1;
-    for a in g.concepts() {
-        if a.kind != KIND_ACTION {
+    let table = alias_table(g);
+    for &i in &table.actions {
+        let e = &table.phrases[i];
+        let phrase = &e.phrase;
+        let Some(at) = contains_phrase(&tokens, phrase) else {
             continue;
-        }
-        for alias in &a.aliases {
-            let phrase = lemmatize_all(&tokenize(alias), &vocab);
-            if phrase.is_empty() {
-                continue;
-            }
-            let Some(at) = contains_phrase(&tokens, &phrase) else {
-                continue;
-            };
-            // "click" inside "double click" is the same words: keep the longest
-            // alias; of equally long ones the earlier word is the verb ("unpack
-            // the downloaded archive" is unpacking, not archiving).
-            if phrase.len() > action_phrase.len()
-                || (phrase.len() == action_phrase.len()
-                    && (action_at < 0 || (at as isize) < action_at))
-            {
-                action_id = a.id.clone();
-                action_name = a.name.clone();
-                action_phrase = phrase.clone();
-                action_at = at as isize;
-            }
+        };
+        // "click" inside "double click" is the same words: keep the longest
+        // alias; of equally long ones the earlier word is the verb ("unpack
+        // the downloaded archive" is unpacking, not archiving).
+        if phrase.len() > action_phrase.len()
+            || (phrase.len() == action_phrase.len()
+                && (action_at < 0 || (at as isize) < action_at))
+        {
+            action_id = e.c.id.clone();
+            action_name = e.c.name.clone();
+            action_phrase = phrase.clone();
+            action_at = at as isize;
         }
     }
 
@@ -1342,16 +1528,12 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     // request. Any named concept may match; one that cannot be acted on by
     // itself is resolved to what provides it.
     let mut matches: Vec<Match> = Vec::new();
-    for c in g.concepts() {
-        if !c.is_object() {
-            continue;
-        }
-        for alias in &c.aliases {
-            let phrase = lemmatize_all(&tokenize(alias), &vocab);
-            if phrase.is_empty() {
-                continue;
-            }
-            let Some(at) = contains_phrase(&tokens, &phrase) else {
+    for &i in &table.objects {
+        let e = &table.phrases[i];
+        let c = &e.c;
+        let phrase = &e.phrase;
+        {
+            let Some(at) = contains_phrase(&tokens, phrase) else {
                 continue;
             };
             // A single-word object match that sits inside the action phrase
@@ -1393,10 +1575,10 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
             }
             matches.push(Match {
                 c: c.clone(),
-                phrase,
+                phrase: phrase.clone(),
                 at,
                 route: 0.0,
-                exact: alias_surface_match(&raw_tokens, at, &tokenize(alias)),
+                exact: alias_surface_match(&raw_tokens, at, &tokenize(e.text())),
             });
         }
     }
@@ -1664,29 +1846,22 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
         {
             let (mut re_id, mut re_name, mut re_at) = (String::new(), String::new(), -1isize);
             let mut re_phrase: Vec<String> = Vec::new();
-            for a in g.concepts() {
-                if a.kind != KIND_ACTION {
+            for &i in &table.actions {
+                let e = &table.phrases[i];
+                let phrase = &e.phrase;
+                let Some(at) = contains_phrase(&tokens, phrase) else {
                     continue;
+                };
+                if (at as isize) < object_at + object_phrase.len() as isize
+                    && object_at < (at + phrase.len()) as isize
+                {
+                    continue; // it would take words of the object's name
                 }
-                for al in &a.aliases {
-                    let phrase = lemmatize_all(&tokenize(al), &vocab);
-                    if phrase.is_empty() {
-                        continue;
-                    }
-                    let Some(at) = contains_phrase(&tokens, &phrase) else {
-                        continue;
-                    };
-                    if (at as isize) < object_at + object_phrase.len() as isize
-                        && object_at < (at + phrase.len()) as isize
-                    {
-                        continue; // it would take words of the object's name
-                    }
-                    if phrase.len() > re_phrase.len() {
-                        re_id = a.id.clone();
-                        re_name = a.name.clone();
-                        re_phrase = phrase;
-                        re_at = at as isize;
-                    }
+                if phrase.len() > re_phrase.len() {
+                    re_id = e.c.id.clone();
+                    re_name = e.c.name.clone();
+                    re_phrase = phrase.clone();
+                    re_at = at as isize;
                 }
             }
             if !re_id.is_empty() {
@@ -2967,7 +3142,7 @@ pub fn browser_tab_action(
 pub fn named_property(
     g: &Graph,
     tokens: &[String],
-    vocab: &HashSet<String>,
+    _vocab: &HashSet<String>,
     target: Option<&Concept>,
 ) -> Option<Arc<Concept>> {
     let mut obj_words: HashSet<String> = HashSet::new();
@@ -2983,27 +3158,24 @@ pub fn named_property(
     }
     let mut best: Option<Arc<Concept>> = None;
     let mut best_len = 0usize;
-    for c in g.concepts() {
+    let table = alias_table(g);
+    for &i in &table.properties {
+        let e = &table.phrases[i];
+        let phrase = &e.phrase;
         // A property is a color or a state; the menu entries and notions that
         // mention a color in passing ("change background to orange") are not.
-        if c.kind != KIND_COLOR && !c.id.starts_with("state.") {
+        if phrase.len() <= best_len {
             continue;
         }
-        for alias in &c.aliases {
-            let phrase = lemmatize_all(&tokenize(alias), vocab);
-            if phrase.is_empty() || phrase.len() <= best_len {
-                continue;
-            }
-            if contains_phrase(tokens, &phrase).is_none() {
-                continue;
-            }
-            let only_the_thing = phrase.iter().all(|w| obj_words.contains(w));
-            if only_the_thing {
-                continue;
-            }
-            best = Some(c.clone());
-            best_len = phrase.len();
+        if contains_phrase(tokens, phrase).is_none() {
+            continue;
         }
+        let only_the_thing = phrase.iter().all(|w| obj_words.contains(w));
+        if only_the_thing {
+            continue;
+        }
+        best = Some(e.c.clone());
+        best_len = phrase.len();
     }
     best
 }
@@ -4255,7 +4427,7 @@ pub fn entry_named(
     g: &Graph,
     qual: &[String],
     rc: &ResolveContext,
-    vocab: &HashSet<String>,
+    _vocab: &HashSet<String>,
 ) -> Option<Arc<Concept>> {
     if qual.is_empty() {
         return None;
@@ -4271,22 +4443,26 @@ pub fn entry_named(
         route: f64,
     }
     let mut cands: Vec<Cand> = Vec::new();
-    for c in g.concepts() {
-        if !c.is_object() || c.passive || c.hidden {
+    let table = alias_table(g);
+    let mut seen: HashSet<usize> = HashSet::new();
+    for &i in &table.objects {
+        let e = &table.phrases[i];
+        let c = &e.c;
+        if c.passive || c.hidden {
             continue;
         }
-        for a in &c.aliases {
-            let ph = lemmatize_all(&tokenize(a), vocab);
-            if ph.is_empty() || contains_phrase(qual, &ph).is_none() {
-                continue;
-            }
-            cands.push(Cand {
-                route: route_score(g, &c, &ctx, rc),
-                c: c.clone(),
-                phrase: ph,
-            });
-            break;
+        if contains_phrase(qual, &e.phrase).is_none() {
+            continue;
         }
+        // One candidate per concept, its first matching alias.
+        if !seen.insert(Arc::as_ptr(c) as usize) {
+            continue;
+        }
+        cands.push(Cand {
+            route: route_score(g, c, &ctx, rc),
+            c: c.clone(),
+            phrase: e.phrase.clone(),
+        });
     }
     if cands.is_empty() {
         return None;
@@ -4427,33 +4603,43 @@ pub fn same_tokens(a: &[String], b: &[String]) -> bool {
 /// equally near candidates is left as typed.
 pub fn correct_typos(tokens: &[String], vocab: &HashSet<String>) -> Vec<String> {
     let mut out = tokens.to_vec();
-    // The candidates are tried in a fixed order so the reading is the same
-    // on every run (Go walks the map at random and keeps the first best).
-    let mut words: Vec<&String> = vocab.iter().filter(|v| v.len() >= 4).collect();
-    words.sort();
+    // The candidate words are bucketed by length once, and only when the
+    // request has a word the vocabulary does not know: an unknown word can
+    // only come from a word of a nearby length. The reading does not depend
+    // on the order candidates are tried in: two distinct words at the same
+    // best distance leave the word as typed.
+    let mut by_len: Option<Vec<Vec<&String>>> = None;
     for (i, w) in tokens.iter().enumerate() {
         if vocab.contains(w) || w.len() < 4 || !is_alpha_word(w) {
             continue;
         }
+        let by_len = by_len.get_or_insert_with(|| {
+            let mut buckets: Vec<Vec<&String>> = Vec::new();
+            for v in vocab.iter().filter(|v| v.len() >= 4) {
+                let n = v.len();
+                if buckets.len() <= n {
+                    buckets.resize_with(n + 1, Vec::new);
+                }
+                buckets[n].push(v);
+            }
+            buckets
+        });
         // Short words get one edit only (a four-letter word must be a
         // transposition of another four-letter word: "mneu" → menu); long
         // words may be two slips away.
         let max_d: usize = if w.len() <= 6 { 1 } else { 2 };
         let (mut best, mut best_d, mut tie) = (String::new(), max_d + 1, false);
-        for v in &words {
-            let v: &String = v;
-            if v.len().abs_diff(w.len()) > max_d {
-                continue;
-            }
-            if w.len() == 4 && v.len() != 4 {
+        let lw = w.len();
+        for v in by_len.iter().skip(lw.saturating_sub(max_d)).take(2 * max_d + 1).flatten() {
+            if lw == 4 && v.len() != 4 {
                 continue;
             }
             let d = osa_distance(w, v);
             if d < best_d {
-                best = v.clone();
+                best = v.to_string();
                 best_d = d;
                 tie = false;
-            } else if d == best_d && *v != best {
+            } else if d == best_d && **v != best {
                 tie = true;
             }
         }
@@ -4475,35 +4661,52 @@ pub fn osa_distance(a: &str, b: &str) -> usize {
         return la;
     }
     let (a, b) = (a.as_bytes(), b.as_bytes());
-    let mut prev = vec![0usize; lb + 1];
-    let mut cur = vec![0usize; lb + 1];
-    let mut prev2 = vec![0usize; lb + 1];
-    for (j, p) in prev.iter_mut().enumerate() {
-        *p = j;
+    // The three rows fit on the stack for any word under 64 bytes (every word
+    // of a request and of the vocabulary is far shorter); longer ones take the
+    // heap.
+    const STACK: usize = 64;
+    if lb + 1 <= STACK {
+        let mut rows = [0usize; 3 * STACK];
+        osa_rows(a, b, &mut rows[..3 * (lb + 1)])
+    } else {
+        let mut rows = vec![0usize; 3 * (lb + 1)];
+        osa_rows(a, b, &mut rows)
+    }
+}
+
+/// One OSA distance over three rotating rows (`prev`, `cur`, `prev2`), each
+/// `b.len() + 1` long, in one buffer.
+fn osa_rows(a: &[u8], b: &[u8], rows: &mut [usize]) -> usize {
+    let (la, lb) = (a.len(), b.len());
+    let w = lb + 1;
+    let (mut i_prev, mut i_cur, mut i_prev2) = (0usize, w, 2 * w);
+    for j in 0..w {
+        rows[i_prev + j] = j;
     }
     for i in 1..=la {
-        cur[0] = i;
+        rows[i_cur] = i;
         for j in 1..=lb {
             let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
-            let mut d = (prev[j] + 1).min(cur[j - 1] + 1);
-            let v = prev[j - 1] + cost;
+            let mut d = (rows[i_prev + j] + 1).min(rows[i_cur + j - 1] + 1);
+            let v = rows[i_prev + j - 1] + cost;
             if v < d {
                 d = v;
             }
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                let v = prev2[j - 2] + 1;
+                let v = rows[i_prev2 + j - 2] + 1;
                 if v < d {
                     d = v;
                 }
             }
-            cur[j] = d;
+            rows[i_cur + j] = d;
         }
-        std::mem::swap(&mut prev2, &mut prev);
-        std::mem::swap(&mut prev, &mut cur);
-        // After the two swaps: prev2 holds the old prev, prev holds cur (the
-        // new row), cur holds the old prev2 (scratch for the next row).
+        // Rotate: prev2 <- prev <- cur <- old prev2.
+        let t = i_prev2;
+        i_prev2 = i_prev;
+        i_prev = i_cur;
+        i_cur = t;
     }
-    prev[lb]
+    rows[i_prev + lb]
 }
 
 /// isAlphaWord reports whether a token is a plain word of letters: only those
@@ -5428,7 +5631,7 @@ pub fn not_a_program_word(tokens: &[String], p: &TextProgram) -> bool {
 
 /// programsInText returns the programs the request names (its words matched
 /// against each program's names and aliases), in the order written.
-pub fn programs_in_text(g: &Graph, tokens: &[String], vocab: &HashSet<String>) -> Vec<TextProgram> {
+pub fn programs_in_text(g: &Graph, tokens: &[String], _vocab: &HashSet<String>) -> Vec<TextProgram> {
     #[derive(Clone)]
     struct Hit {
         id: String,
@@ -5436,17 +5639,22 @@ pub fn programs_in_text(g: &Graph, tokens: &[String], vocab: &HashSet<String>) -
         end: usize,
     }
     let mut hits: Vec<Hit> = Vec::new();
-    for c in g.concepts() {
-        if !g.is_a(&c.id, "program") {
-            continue;
-        }
+    let table = alias_table(g);
+    let mut i = 0usize;
+    while i < table.programs.len() {
+        let c = table.phrases[table.programs[i]].c.clone();
         let (mut best_at, mut best_end) = (usize::MAX, 0usize);
-        for alias in std::iter::once(&c.name).chain(c.aliases.iter()) {
-            let phrase = lemmatize_all(&tokenize(alias), vocab);
-            if phrase.is_empty() || (phrase.len() == 1 && !contains_phrase_words(tokens, &phrase)) {
+        while i < table.programs.len() {
+            let e = &table.phrases[table.programs[i]];
+            if !Arc::ptr_eq(&e.c, &c) {
+                break;
+            }
+            i += 1;
+            let phrase = &e.phrase;
+            if phrase.len() == 1 && !contains_phrase_words(tokens, phrase) {
                 continue;
             }
-            if let Some(at) = contains_phrase(tokens, &phrase)
+            if let Some(at) = contains_phrase(tokens, phrase)
                 && (best_at == usize::MAX
                     || at < best_at
                     || (at == best_at && phrase.len() > best_end - best_at))
@@ -6010,48 +6218,27 @@ pub fn fuzzy_expand_request(g: &Graph, text: &str) -> String {
     // concepts (a word that is only part of a longer phrase — "term" in
     // "search term" — does not make "term" untouchable: it is abbreviated
     // "terminal").
-    let mut known: HashSet<String> = ["open".to_string()].into_iter().collect();
-    for c in g.concepts() {
-        for al in std::iter::once(&c.name).chain(c.aliases.iter()) {
-            let ws = tokenize(al);
-            if ws.len() == 1
-                && let Some(w) = ws.first()
-            {
-                known.insert(w.clone());
-            }
-        }
-    }
-    known.extend(action_words().iter().cloned());
+    let table = alias_table(g);
+    let mut extra: HashSet<String> = HashSet::new();
     for m in RE_NAMED_PHRASE.find_iter(text) {
         for w in tokenize(&text[m.start()..m.end()]) {
-            known.insert(w);
+            extra.insert(w);
         }
     }
     for p in paths_in(text) {
         for w in tokenize(&p) {
-            known.insert(w);
+            extra.insert(w);
         }
     }
-    let mut alias_words: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    for c in g.concepts() {
-        if c.kind == KIND_ACTION {
-            continue;
-        }
-        for al in std::iter::once(&c.name).chain(c.aliases.iter()) {
-            for w in tokenize(al) {
-                if w.len() >= 4 && seen.insert(w.clone()) {
-                    alias_words.push(w);
-                }
-            }
-        }
-    }
+    let known = &table.fuzzy_known;
+    let alias_words = &table.fuzzy_words;
     let mut changed = false;
     let out = FUZZY_WORD_RE
         .replace_all(text, |caps: &regex::Captures| {
             let word = caps.get(0).map_or("", |g| g.as_str());
             let low = word.to_lowercase();
             if known.contains(&low)
+                || extra.contains(&low)
                 || is_fuzzy_stop_word(&low)
                 || is_shell_verb_program(&low)
                 || is_clause_filler(&low)
@@ -6067,7 +6254,7 @@ pub fn fuzzy_expand_request(g: &Graph, text: &str) -> String {
                 return "terminal".to_string();
             }
             let (mut best, mut best_score, mut second) = (String::new(), 0.0f64, 0.0f64);
-            for a in &alias_words {
+            for a in alias_words {
                 let sc = fuzzy_word_score(&low, a);
                 if sc == 0.0 {
                     continue;

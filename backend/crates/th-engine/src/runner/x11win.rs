@@ -9,6 +9,7 @@
 use crate::*;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -394,26 +395,75 @@ pub fn program_named_by_identity(g: &Graph, w: &X11Window) -> String {
 /// other, app.calculator over desktop.calculator — is the program the window
 /// is named after.
 pub fn program_named_in(g: &Graph, hay: &str) -> String {
+    let table = program_names(g);
     let mut best = String::new();
     let mut best_len = 0usize;
-    for c in g.concepts() {
+    for (n, c) in &table.names {
+        if n.is_empty() || !hay.contains(n.as_str()) {
+            continue;
+        }
+        if n.len() > best_len {
+            best = c.id.clone();
+            best_len = n.len();
+        } else if n.len() == best_len && !best.is_empty() && c.id != best && g.is_a(&c.id, &best) {
+            best = c.id.clone();
+        }
+    }
+    best
+}
+
+/// The lower-cased names and aliases of every program concept, built once per
+/// graph state: naming the program of a window is asked for every candidate
+/// concept of a request and every window the engine looks at, and lowering
+/// and scanning every alias of the graph each time was the largest cost of a
+/// resolve seen from the runner.
+struct ProgramNameTable {
+    concepts: Vec<Arc<Concept>>,
+    names: Vec<(String, Arc<Concept>)>,
+}
+
+const PROGRAM_NAMES_MAX: usize = 8;
+
+static PROGRAM_NAMES: std::sync::Mutex<Option<(HashMap<usize, Arc<ProgramNameTable>>, Vec<usize>)>> =
+    std::sync::Mutex::new(None);
+
+fn program_names(g: &Graph) -> Arc<ProgramNameTable> {
+    let key = g as *const Graph as usize;
+    let concepts = g.concepts();
+    {
+        let guard = PROGRAM_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((by_g, _)) = guard.as_ref()
+            && let Some(t) = by_g.get(&key)
+            && t.concepts.len() == concepts.len()
+            && t.concepts
+                .iter()
+                .zip(concepts.iter())
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+        {
+            return t.clone();
+        }
+    }
+    let mut names: Vec<(String, Arc<Concept>)> = Vec::new();
+    for c in &concepts {
         if c.id == "program" || !g.is_a(&c.id, "program") {
             continue;
         }
         for n in std::iter::once(&c.name).chain(c.aliases.iter()) {
-            let n = n.trim().to_lowercase();
-            if n.is_empty() || !hay.contains(&n) {
-                continue;
-            }
-            if n.len() > best_len {
-                best = c.id.clone();
-                best_len = n.len();
-            } else if n.len() == best_len && !best.is_empty() && c.id != best && g.is_a(&c.id, &best) {
-                best = c.id.clone();
-            }
+            names.push((n.trim().to_lowercase(), c.clone()));
         }
     }
-    best
+    let table = Arc::new(ProgramNameTable { concepts, names });
+    let mut guard = PROGRAM_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    let (by_g, keys) = guard.get_or_insert_with(|| (HashMap::new(), Vec::new()));
+    if keys.len() >= PROGRAM_NAMES_MAX && !by_g.contains_key(&key) {
+        let old = keys.remove(0);
+        by_g.remove(&old);
+    }
+    if !by_g.contains_key(&key) {
+        keys.push(key);
+    }
+    by_g.insert(key, table.clone());
+    table
 }
 
 // ---------------------------------------------------------------------------
