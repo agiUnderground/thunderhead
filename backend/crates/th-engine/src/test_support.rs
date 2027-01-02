@@ -1388,12 +1388,15 @@ fn test_menu_prober_sequential_confirmation() {
 #[test]
 fn test_debug_bookkeeping_only_while_the_debug_view_is_open() {
     let s = new_test_space();
+    // A test space keeps the recording on (like a UI watching); turn it off
+    // to be a production space with no UI open.
+    s.stop_debug();
     let img = new_synth_screen(1920, 1080)
         .with_panel()
         .with_applications_button()
         .img;
     let obs = s.new_observation(Some(Arc::new(img)), "", Point::new(960, 540), true, Duration::ZERO);
-    assert!(!s.debug_active(), "a fresh space starts with the debug recording off");
+    assert!(!s.debug_active(), "debug recording must be off after stop_debug");
 
     // Nothing looks: the run is deduped, but no ProberRun / read map is kept.
     obs.mark_ran("pixel.panel|screen", "pixel.panel", "desktop.panel", "screen");

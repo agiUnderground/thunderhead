@@ -260,6 +260,7 @@ impl Space {
     /// fresh in-memory store per test and never read the seeded catalog back,
     /// so skipping the write saves the dominant cost of opening a space.
     pub fn new_space_with(store: Option<Arc<dyn Store>>, env: &str, cfg: Config, persist_catalog: bool) -> anyhow::Result<Arc<Space>> {
+        let always_debug = store.is_none() || !persist_catalog;
         let mut cfg = cfg;
         if cfg.max_anchors <= 0 {
             cfg.max_anchors = 8;
@@ -318,7 +319,11 @@ impl Space {
             bg: Mutex::new(BackgroundState::default()),
             bg_any_known: AtomicBool::new(false),
             record_pixels: AtomicBool::new(false),
-            debug_until_ms: std::sync::atomic::AtomicI64::new(0),
+            // Test/synthetic spaces (an in-memory store, no catalog
+            // persistence) keep the debug bookkeeping on, like a UI that is
+            // watching; the production space starts with it off and is
+            // switched on by `touch_debug` while something looks.
+            debug_until_ms: std::sync::atomic::AtomicI64::new(if always_debug { i64::MAX } else { 0 }),
             not_agi: AtomicBool::new(false),
             hints: Mutex::new(None),
             look_target: Mutex::new(None),
@@ -593,6 +598,12 @@ impl Space {
     /// Marks the engine's internals as being looked at (debug tab, state
     /// snapshot, overlay frame): per-prober run records and runtime prober
     /// statistics are collected for the next [`Space::DEBUG_TTL_MS`].
+    /// Stops the debug recording now (tests: a space that behaves like a
+    /// production one with no UI open).
+    pub fn stop_debug(&self) {
+        self.debug_until_ms.store(0, Ordering::Relaxed);
+    }
+
     pub fn touch_debug(&self) {
         self.debug_until_ms.store(Utc::now().timestamp_millis() + Self::DEBUG_TTL_MS, Ordering::Relaxed);
     }
@@ -1056,12 +1067,9 @@ impl Space {
         }
     }
 
-    /// Accumulates runtime statistics of a prober (debug/statistics data:
-    /// only kept while the UI is looking at the engine's internals).
+    /// Accumulates runtime statistics of a prober (engine state: persisted
+    /// with the space and shown in the state snapshot's prober table).
     pub fn record_run(&self, prober: &str, concept: &str, latency: Duration, hits: usize) {
-        if !self.debug_active() {
-            return;
-        }
         let mut st = self.lock_state();
         let key = score_key(prober, concept, "runtime");
         let sc = st.runtime.entry(key).or_insert_with(|| ProberScore {
@@ -1079,12 +1087,9 @@ impl Space {
     }
 
     /// Records whether a prober's evidence led to the expected result
-    /// (runtime scoring: hit → TP, miss → FP; debug/statistics data, only
-    /// kept while the UI is looking at the engine's internals).
+    /// (runtime scoring: hit → TP, miss → FP; engine state, persisted with
+    /// the space).
     pub fn record_outcome(&self, prober: &str, concept: &str, hit: bool) {
-        if !self.debug_active() {
-            return;
-        }
         let mut st = self.lock_state();
         let key = score_key(prober, concept, "runtime");
         let sc = st.runtime.entry(key).or_insert_with(|| ProberScore {
