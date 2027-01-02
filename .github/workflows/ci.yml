@@ -17,7 +17,7 @@ concurrency:
 jobs:
   rust:
     name: Rust checks and tests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -58,7 +58,7 @@ jobs:
 
   frontend:
     name: Frontend typecheck and tests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -89,7 +89,7 @@ jobs:
 
   audit:
     name: RustSec advisory audit
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -110,7 +110,7 @@ jobs:
 
   workflows:
     name: Workflow and dependency review lint
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -129,7 +129,7 @@ jobs:
   dependency-review:
     name: Dependency review (pull requests)
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
