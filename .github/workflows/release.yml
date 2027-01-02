@@ -1,0 +1,182 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release (e.g. 0.5.5)"
+        required: true
+
+# No permissions by default; the job asks for exactly what it needs.
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish the server binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write # create the release and upload its assets
+      id-token: write # Sigstore OIDC for the build-provenance attestation
+      attestations: write # store the attestation bundles
+    steps:
+      - name: Resolve and validate the version tag
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -eu
+          tag="${INPUT_TAG:-}"
+          [ -n "$tag" ] || tag="$REF_NAME"
+          case "$tag" in
+            *[!0-9.]*|""|.*|*.|*..*) echo "unexpected tag: $tag" >&2; exit 1 ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "build_time=$(date -u +%Y%m%dT%H%M%S)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake
+
+      - name: Install Rust 1.100.0
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.0
+
+      # No cargo cache here on purpose: a release build must not reuse a cache
+      # that an earlier (possibly untrusted) run could have written.
+
+      - name: Build the server binary
+        working-directory: backend
+        env:
+          THUNDERHEAD_BUILD_TIME: ${{ steps.version.outputs.build_time }}
+        run: cargo build --locked --release -p thunderhead --bin thunderhead
+
+      - name: Package the binary and checksum
+        run: |
+          set -eu
+          out=dist
+          rm -rf "$out"
+          mkdir -p "$out"
+          name=thunderhead-x86_64-unknown-linux-gnu
+          cp backend/target/release/thunderhead "$out/$name"
+          strip "$out/$name" || true
+          chmod 0755 "$out/$name"
+          (cd "$out" && sha256sum "$name" > "$name.sha256")
+          ls -l "$out"
+
+      - name: SBOM (CycloneDX, from Cargo.lock)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: dist/thunderhead-x86_64-unknown-linux-gnu.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/thunderhead-x86_64-unknown-linux-gnu
+
+      - name: Attest SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: dist/thunderhead-x86_64-unknown-linux-gnu
+          sbom-path: dist/thunderhead-x86_64-unknown-linux-gnu.cdx.json
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -eu
+          notes="$(mktemp)"
+          {
+            cat RELEASE-WARNING.md
+            printf '\nSee [CHANGELOG.md](https://github.com/%s/blob/%s/CHANGELOG.md) for what changed.\n' "$GH_REPO" "$TAG"
+          } > "$notes"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes-file "$notes"
+          else
+            gh release create "$TAG" --title "$TAG" --notes-file "$notes"
+          fi
+          gh release upload "$TAG" \
+            dist/thunderhead-x86_64-unknown-linux-gnu \
+            dist/thunderhead-x86_64-unknown-linux-gnu.sha256 \
+            dist/thunderhead-x86_64-unknown-linux-gnu.cdx.json \
+            --clobber
+
+      - name: VirusTotal scan (optional; skipped when VT_API_KEY is not set)
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -eu
+          if [ -z "${VT_API_KEY:-}" ]; then
+            echo "VT_API_KEY is not configured; skipping the VirusTotal scan."
+            exit 0
+          fi
+          bin=dist/thunderhead-x86_64-unknown-linux-gnu
+          sha="$(sha256sum "$bin" | cut -d' ' -f1)"
+          size="$(stat -c %s "$bin")"
+          api() { curl -sS -H "x-apikey: $VT_API_KEY" "$@"; }
+          tmp="$(mktemp -d)"
+          endpoint="https://www.virustotal.com/api/v3/files/$sha"
+
+          if ! api -o "$tmp/report.json" "$endpoint"; then
+            echo "VirusTotal lookup failed" >&2
+            exit 0
+          fi
+          status="$(api -o /dev/null -w '%{http_code}' "$endpoint")"
+          if [ "$status" = "404" ] && [ "$size" -le 33554432 ]; then
+            echo "Not known to VirusTotal and $size bytes <= 32 MB — uploading."
+            api -o "$tmp/upload.json" -F "file=@$bin" "https://www.virustotal.com/api/v3/files" || true
+            id="$(jq -r '.data.id // empty' "$tmp/upload.json" 2>/dev/null || true)"
+            if [ -n "$id" ]; then
+              for _ in $(seq 1 40); do
+                sleep 5
+                api -o "$tmp/analysis.json" "https://www.virustotal.com/api/v3/analyses/$id" || true
+                st="$(jq -r '.data.attributes.status // empty' "$tmp/analysis.json" 2>/dev/null || true)"
+                [ "$st" = "completed" ] && break
+              done
+              api -o "$tmp/report.json" "$endpoint" || true
+            fi
+          elif [ "$status" = "404" ]; then
+            echo "Not known to VirusTotal and $size bytes exceeds the free 32 MB upload limit — no verdict."
+          fi
+
+          report=dist/thunderhead-x86_64-unknown-linux-gnu-virustotal.txt
+          {
+            echo "thunderhead-x86_64-unknown-linux-gnu"
+            echo "sha256: $sha"
+            echo "size:   $size bytes"
+            echo "link:   https://www.virustotal.com/gui/file/$sha"
+            if jq -e '.data.attributes.last_analysis_stats' "$tmp/report.json" >/dev/null 2>&1; then
+              jq -r '"malicious: \(.data.attributes.last_analysis_stats.malicious)  suspicious: \(.data.attributes.last_analysis_stats.suspicious)  undetected: \(.data.attributes.last_analysis_stats.undetected)  harmless: \(.data.attributes.last_analysis_stats.harmless)"' "$tmp/report.json"
+              echo "flagged by:"
+              jq -r '.data.attributes.last_analysis_results | to_entries[] | select(.value.category == "malicious" or .value.category == "suspicious") | "  \(.key): \(.value.result // "detected")"' "$tmp/report.json" || true
+            else
+              echo "no VirusTotal report available (unknown file — larger than the free upload limit, or the scan is still running)"
+            fi
+          } > "$report"
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          gh release upload "$TAG" "$report" --clobber
