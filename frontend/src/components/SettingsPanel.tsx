@@ -383,6 +383,8 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
   // Always-fresh mirrors so callbacks/updaters never capture stale values.
   const selectedSessionIdRef = useRef(selectedSessionId);
   selectedSessionIdRef.current = selectedSessionId;
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
   const followLiveRef = useRef(followLive);
   followLiveRef.current = followLive;
 
@@ -476,6 +478,20 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
       });
     return () => controller.abort();
   }, [isOpen, activeTab, conceptSpace, selectedSessionId, selectedSessionIp, selectedEngineName]);
+
+  // Keep the backend's engine-view recording on while the Execution tab is
+  // open: it only builds/sends the concept snapshot (and the prober run
+  // records) while something asked for it in the last 15 s. (The Debug tab
+  // has its own 1 Hz /concept-space/debug poll.)
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'execution') return;
+    const targetHost = selectedSessionIp || selectedSessionId;
+    if (!targetHost) return;
+    const id = window.setInterval(() => {
+      fetch(CONFIG.getHttpUrl(targetHost, 'concept-space/debug'), { cache: 'no-store' }).catch(() => undefined);
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [isOpen, activeTab, selectedSessionId, selectedSessionIp]);
 
   const refreshConceptState = useCallback((targetHost: string) => {
     fetch(CONFIG.getHttpUrl(targetHost, '/concept-space/state'), { method: 'GET' })
@@ -598,6 +614,9 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
     }
 
     if (eventType === 'conceptSpace') {
+      // The concept snapshot is only shown in this panel: normalising and
+      // storing it while the settings panel is closed is wasted work.
+      if (!isOpenRef.current) return;
       const next = normalizeSnapshot(payload);
       const now = Date.now();
       const elapsed = now - lastConceptSnapAtRef.current;

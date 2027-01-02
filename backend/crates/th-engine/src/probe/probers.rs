@@ -159,16 +159,7 @@ impl Prober for LettersProber {
         if obs.ran(&key) {
             return Ok(Vec::new());
         }
-        obs.mark_ran(
-            &key,
-            ProberRun {
-                prober_id: self.id().to_string(),
-                concept_id: "desktop.label".to_string(),
-                scope: anchor.id.clone(),
-                at: Utc::now(),
-                ..Default::default()
-            },
-        );
+        obs.mark_ran(&key, self.id(), "desktop.label", &anchor.id);
         // A label of the web page a browser shows is page content: the page text
         // prober reads the page's rows, bars and buttons with the page's own
         // layout. Reading every line of a text-heavy page again as a desktop

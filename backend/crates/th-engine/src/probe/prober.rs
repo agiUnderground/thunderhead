@@ -939,25 +939,50 @@ impl Observation {
         self.lock_state().ran.contains(key)
     }
 
-    /// Record a prober run (latency and hits are filled in by
-    /// [`Observation::complete_run`]).
-    pub fn mark_ran(&self, key: &str, run: ProberRun) {
+    /// Whether the UI is looking at the engine's internals right now (the
+    /// debug tab, the state snapshot, the probed-pixels overlay): only then
+    /// are the per-run prober records and the per-prober read maps kept. An
+    /// observation not tied to a space (a bare unit-test object) keeps them.
+    pub fn debug_recording(&self) -> bool {
+        self.space().map_or(true, |s| s.debug_active())
+    }
+
+    /// Record that a prober ran for a concept/anchor: the `ran` set is the
+    /// per-observation dedupe. The per-run record ([`ProberRun`]: latency,
+    /// hits, pixels — the debug view's prober table and the state snapshot's
+    /// prober list) is only pushed while the UI is looking at the internals
+    /// (`Space::debug_active`); when nothing looks, nothing is allocated.
+    pub fn mark_ran(&self, key: &str, prober_id: &str, concept_id: &str, scope: &str) {
+        let keep = self.debug_recording();
         let mut st = self.lock_state();
         st.ran.insert(key.to_string());
-        st.runs.push(run);
+        if keep {
+            st.runs.push(ProberRun {
+                prober_id: prober_id.to_string(),
+                concept_id: concept_id.to_string(),
+                scope: scope.to_string(),
+                at: Utc::now(),
+                ..Default::default()
+            });
+        }
     }
 
     /// Fill in the latency, hit count and pixel count of the last run.
     pub fn complete_run(&self, latency: Duration, hits: i32, pixels: i32) {
+        let n = pixels.max(0) as usize;
         let mut st = self.lock_state();
+        st.reads_total += n;
+        // The per-run record and the per-prober read map are debug data: only
+        // updated while the UI looks at the engine's internals.
+        if !self.debug_recording() {
+            return;
+        }
         if let Some(last) = st.runs.last_mut() {
             last.latency_ms = latency.as_micros() as f64 / 1000.0;
             last.hits = hits;
             last.pixels = pixels;
-            let n = pixels.max(0) as usize;
             let prober_id = last.prober_id.clone();
             *st.reads_by_prober.entry(prober_id).or_insert(0) += n;
-            st.reads_total += n;
         }
     }
 
@@ -1122,9 +1147,12 @@ impl Observation {
         Ok(out)
     }
 
-    /// The frame summary for the UI.
+    /// The frame summary for the UI. The prober-run count and the per-prober
+    /// read map are debug data: cloned only while the UI looks at the engine's
+    /// internals (the episode's own frame summary is kept either way).
     pub fn info(&self) -> FrameInfo {
-        let runs = self.runs();
+        let debug = self.debug_recording();
+        let runs = if debug { self.runs() } else { Vec::new() };
         let mut info = FrameInfo {
             id: self.id,
             at: self.at,
@@ -1137,7 +1165,7 @@ impl Observation {
             pixels_total: self.w * self.h,
             probed_share: 0.0,
             entropy: round_to(self.entropy(), 4),
-            reads_by_prober: self.reads_by_prober(),
+            reads_by_prober: if debug { self.reads_by_prober() } else { HashMap::new() },
         };
         if info.pixels_total > 0 {
             info.probed_share =
@@ -1321,7 +1349,7 @@ mod tests {
     fn runs_and_probe_statistics() {
         let obs = obs_with_frame(20, 10, [0, 0, 0, 255]);
         let run = ProberRun { prober_id: "pixel.regions".into(), ..Default::default() };
-        obs.mark_ran("pixel.regions|screen", run);
+        obs.mark_ran("pixel.regions|screen", &run.prober_id, &run.concept_id, &run.scope);
         assert!(obs.ran("pixel.regions|screen"));
         obs.complete_run(Duration::from_millis(12), 3, 200);
         let runs = obs.runs();

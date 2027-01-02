@@ -4725,6 +4725,17 @@ impl Runner {
         let Some(emit) = self.deps.emit.clone() else {
             return;
         };
+        // The snapshot is the engine-view data (the Execution / Debug tab of
+        // the UI): it is built, serialised and broadcast only while a UI is
+        // actually looking at it — `Space::debug_active()`: a
+        // `/concept-space/state` or `/concept-space/debug` request in the last
+        // 15 s, or the probed-pixels overlay on. With no UI open nothing is
+        // computed or sent (it used to build the whole snapshot on every
+        // observation, belief table and prober list included, and broadcast
+        // it to every WebSocket client).
+        if !self.s.debug_active() {
+            return;
+        }
         let now = Utc::now();
         if !force && (now - self.last_emit).num_milliseconds() < 120 {
             return;
@@ -12465,13 +12476,7 @@ mod snapshot_and_fix_tests {
                         let _ = obs.evidence(C_PANEL);
                         let _ = obs.evidence_count();
                         obs.rerun("test");
-                        obs.mark_ran(
-                            "test|x",
-                            ProberRun {
-                                prober_id: "test".into(),
-                                ..Default::default()
-                            },
-                        );
+                        obs.mark_ran("test|x", "test", "", "");
                         let _ = obs.ran("test|x");
                     }
                 }

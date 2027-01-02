@@ -100,6 +100,7 @@ fn state_body() -> Response {
         Ok(s) => s,
         Err(resp) => return resp,
     };
+s.touch_debug();
     // Only the newest 30 are cloned and sent (episodes carry their detail JSON).
     let episodes = s.episodes_limited(30);
     let episodes = &episodes[..];
@@ -279,6 +280,7 @@ pub async fn concept_space_frame_handler(
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         let q = parse_query(uri.query().unwrap_or(""));
         let live = q.get("live").map(String::as_str) == Some("1");
         let overlay = q.get("overlay").map(String::as_str) == Some("1");
@@ -356,6 +358,7 @@ pub async fn concept_space_graph_handler(
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         let q = parse_query(uri.query().unwrap_or(""));
         if q.get("all").map(String::as_str) == Some("1") {
             return json_ok(&s.all_view());
@@ -398,6 +401,7 @@ pub async fn concept_space_observe_handler(
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         let q = parse_query(uri.query().unwrap_or(""));
         let concept = q.get("concept").map(String::as_str).unwrap_or("");
         s.start_sentinel(Arc::new(host_capture), default_sentinel_config());
@@ -428,6 +432,7 @@ pub async fn concept_space_teach_handler(method: Method, body: Bytes) -> Respons
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         #[derive(serde::Deserialize, Default)]
         struct RectReq {
             #[serde(default)]
@@ -492,6 +497,7 @@ pub async fn concept_space_teach_import_handler(method: Method) -> Response {
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         let dir = s.samples_dir();
         if dir.is_empty() {
             return write_json_error(StatusCode::CONFLICT, "no samples directory configured");
@@ -517,6 +523,7 @@ pub async fn concept_space_debug_handler(method: Method) -> Response {
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         json_ok(&serde_json::to_value(s.debug()).unwrap_or(Value::Null))
     }).await
 }
@@ -531,6 +538,7 @@ pub async fn concept_space_debug_tunables_handler(method: Method, body: Bytes) -
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         let Some(t) = parse_json::<th_engine::Tunables>(&body) else {
             return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
         };
@@ -553,6 +561,7 @@ pub async fn concept_space_debug_step_handler(method: Method, body: Bytes) -> Re
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         #[derive(serde::Deserialize, Default)]
         struct Req {
             #[serde(default)]
@@ -586,6 +595,7 @@ pub async fn concept_space_debug_pixels_handler(method: Method, body: Bytes) -> 
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         #[derive(serde::Deserialize, Default)]
         struct Req {
             #[serde(default)]
@@ -611,6 +621,7 @@ pub async fn concept_space_debug_not_agi_handler(method: Method, body: Bytes) ->
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         #[derive(serde::Deserialize, Default)]
         struct Req {
             #[serde(default)]
@@ -638,6 +649,7 @@ pub async fn concept_space_debug_verdict_handler(method: Method, body: Bytes) ->
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         #[derive(serde::Deserialize, Default)]
         struct Req {
             #[serde(default)]
@@ -673,6 +685,7 @@ pub async fn concept_space_feedback_handler(method: Method, body: Bytes) -> Resp
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         #[derive(serde::Deserialize, Default)]
         struct Req {
             #[serde(default, rename = "taskId")]
@@ -713,6 +726,7 @@ pub async fn concept_space_entropy_handler(
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         let q = parse_query(uri.query().unwrap_or(""));
         let mut tile: i32 = q.get("tile").and_then(|v| v.parse().ok()).unwrap_or(0);
         let mut step: i32 = q.get("step").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -747,6 +761,7 @@ pub async fn concept_space_entropy_region_handler(method: Method, body: Bytes) -
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         #[derive(serde::Deserialize, Default)]
         struct Req {
             #[serde(default)]
@@ -800,6 +815,7 @@ pub async fn concept_space_entropy_glyphs_handler(method: Method) -> Response {
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         let ctx = th_core::Ctx::background();
         json_ok(&json!({ "labels": s.glyph_entropy_survey(&ctx) }))
     }).await
@@ -831,6 +847,7 @@ pub async fn concept_space_layers_handler(method: Method) -> Response {
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         let Some(obs) = s.latest_frame() else {
             return write_json_error(StatusCode::SERVICE_UNAVAILABLE, "no frame yet");
         };
@@ -874,6 +891,7 @@ pub async fn concept_space_evidence_handler(
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         let Some(obs) = latest_probed_frame(&s) else {
             return write_json_error(StatusCode::SERVICE_UNAVAILABLE, "no frame yet");
         };
@@ -948,6 +966,7 @@ pub async fn concept_space_revisions_handler(
             Ok(s) => s,
             Err(resp) => return resp,
         };
+s.touch_debug();
         let q = parse_query(uri.query().unwrap_or(""));
         let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("").to_string();
         let scope = get("scope").trim().to_string();

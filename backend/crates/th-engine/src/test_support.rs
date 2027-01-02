@@ -1380,6 +1380,44 @@ fn test_menu_prober_sequential_confirmation() {
     assert!(evs.is_empty(), "menu reported without change: {evs:?}");
 }
 
+/// The debug bookkeeping (per-prober run records, per-prober read maps, run
+/// counters in `obs.info()`) is kept only while something looks at the
+/// engine's internals (`Space::debug_active`: a debug/state request in the
+/// last 15 s or the probed-pixels overlay on); the `ran` dedupe set is always
+/// kept.
+#[test]
+fn test_debug_bookkeeping_only_while_the_debug_view_is_open() {
+    let s = new_test_space();
+    let img = new_synth_screen(1920, 1080)
+        .with_panel()
+        .with_applications_button()
+        .img;
+    let obs = s.new_observation(Some(Arc::new(img)), "", Point::new(960, 540), true, Duration::ZERO);
+    assert!(!s.debug_active(), "a fresh space starts with the debug recording off");
+
+    // Nothing looks: the run is deduped, but no ProberRun / read map is kept.
+    obs.mark_ran("pixel.panel|screen", "pixel.panel", "desktop.panel", "screen");
+    assert!(obs.ran("pixel.panel|screen"), "the ran dedupe key is always kept");
+    assert!(obs.runs().is_empty(), "a prober run was recorded with debug off: {:?}", obs.runs());
+    obs.complete_run(Duration::from_millis(2), 1, 100);
+    assert_eq!(obs.pixels_probed(), 100, "the read total is always counted");
+    let info = obs.info();
+    assert_eq!(info.prober_runs, 0, "runs counted in the frame summary with debug off: {info:?}");
+    assert!(info.reads_by_prober.is_empty(), "read map built with debug off: {info:?}");
+
+    // The debug view (or the state snapshot) touches the flag: runs are kept.
+    s.touch_debug();
+    assert!(s.debug_active());
+    obs.mark_ran("pixel.panel|screen|2", "pixel.panel", "desktop.panel", "screen");
+    assert_eq!(obs.runs().len(), 1, "a run after touch_debug must be recorded");
+    obs.complete_run(Duration::from_millis(3), 1, 50);
+    let r = &obs.runs()[0];
+    assert_eq!((r.prober_id.as_str(), r.pixels), ("pixel.panel", 50));
+    let info = obs.info();
+    assert_eq!(info.prober_runs, 1);
+    assert_eq!(info.reads_by_prober.get("pixel.panel").copied(), Some(50));
+}
+
 #[test]
 fn test_evaluator_applications_button() {
     let s = new_test_space();

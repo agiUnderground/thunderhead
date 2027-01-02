@@ -134,6 +134,9 @@ pub struct Space {
     bg: Mutex<BackgroundState>,
     bg_any_known: AtomicBool,
     record_pixels: AtomicBool,
+    /// Until when the UI is looking at the engine's internals (epoch ms):
+    /// per-prober run records and runtime statistics are collected only then.
+    debug_until_ms: std::sync::atomic::AtomicI64,
     /// The desktop's window list is ground truth that tunes pixel detection.
     not_agi: AtomicBool,
     hints: Mutex<Option<VisualHints>>,
@@ -315,6 +318,7 @@ impl Space {
             bg: Mutex::new(BackgroundState::default()),
             bg_any_known: AtomicBool::new(false),
             record_pixels: AtomicBool::new(false),
+            debug_until_ms: std::sync::atomic::AtomicI64::new(0),
             not_agi: AtomicBool::new(false),
             hints: Mutex::new(None),
             look_target: Mutex::new(None),
@@ -581,6 +585,27 @@ impl Space {
     }
 
     /// Sets whether individual pixel reads are recorded (debug overlay).
+    /// How long one debug/state request keeps the debug recording on: the
+    /// debug panel polls at 1 Hz and the state snapshot at ~2 s; each request
+    /// refreshes the window.
+    pub const DEBUG_TTL_MS: i64 = 15_000;
+
+    /// Marks the engine's internals as being looked at (debug tab, state
+    /// snapshot, overlay frame): per-prober run records and runtime prober
+    /// statistics are collected for the next [`Space::DEBUG_TTL_MS`].
+    pub fn touch_debug(&self) {
+        self.debug_until_ms.store(Utc::now().timestamp_millis() + Self::DEBUG_TTL_MS, Ordering::Relaxed);
+    }
+
+    /// Whether the UI is looking at the engine's internals right now (or the
+    /// probed-pixels overlay is on). Debug-only bookkeeping (per-run
+    /// [`ProberRun`] records, per-prober read maps, the runtime prober score
+    /// table, the pager trace log) is skipped while this is false.
+    pub fn debug_active(&self) -> bool {
+        self.record_pixels()
+            || Utc::now().timestamp_millis() < self.debug_until_ms.load(Ordering::Relaxed)
+    }
+
     pub fn set_record_pixels(&self, on: bool) {
         self.record_pixels.store(on, Ordering::SeqCst);
     }
@@ -765,16 +790,7 @@ impl Space {
                 if p.needs().is_empty() {
                     let key = format!("{}|screen", p.id());
                     if !obs.ran(&key) {
-                        obs.mark_ran(
-                            &key,
-                            ProberRun {
-                                prober_id: p.id().to_string(),
-                                concept_id: concept_id.to_string(),
-                                scope: "screen".into(),
-                                at: Utc::now(),
-                                ..Default::default()
-                            },
-                        );
+                        obs.mark_ran(&key, p.id(), concept_id, "screen");
                         if let Err(err) = self.run_prober(
                             ctx,
                             p.as_ref(),
@@ -812,16 +828,7 @@ impl Space {
                         key = format!("{}|{}|screen", p.id(), c.id);
                     }
                     if !obs.ran(&key) {
-                        obs.mark_ran(
-                            &key,
-                            ProberRun {
-                                prober_id: p.id().to_string(),
-                                concept_id: c.id.clone(),
-                                scope: "screen".into(),
-                                at: Utc::now(),
-                                ..Default::default()
-                            },
-                        );
+                        obs.mark_ran(&key, p.id(), &c.id, "screen");
                         if let Err(err) = self.run_prober(
                             ctx,
                             p.as_ref(),
@@ -876,17 +883,11 @@ impl Space {
                         if obs.ran(&key) {
                             continue;
                         }
-                        obs.mark_ran(
-                            &key,
-                            ProberRun {
-                                prober_id: p.id().to_string(),
-                                concept_id: c.id.clone(),
-                                scope: anchor.id.clone(),
-                                at: Utc::now(),
-                                ..Default::default()
-                            },
-                        );
-                        if p.id() == "pixel.pager" {
+                        obs.mark_ran(&key, p.id(), &c.id, &anchor.id);
+                        // The pager trace is a debug log (a line per pager
+                        // run, hundreds a second): only while the UI looks at
+                        // the internals.
+                        if p.id() == "pixel.pager" && self.debug_active() {
                             logf(format!("pager: run on panel anchor {:?} ({})", anchor.rect, c.id));
                         }
                         if let Err(err) = self.run_prober(
@@ -937,16 +938,7 @@ impl Space {
         if obs.ran(&key) {
             return;
         }
-        obs.mark_ran(
-            &key,
-            ProberRun {
-                prober_id: p.id().to_string(),
-                concept_id: c.id.clone(),
-                scope: "screen".into(),
-                at: Utc::now(),
-                ..Default::default()
-            },
-        );
+        obs.mark_ran(&key, p.id(), &c.id, "screen");
         let _ = self.run_prober(ctx, p.as_ref(), obs, Scope { space: self.arc_opt(), concept_id: c.id.clone(), ..Default::default() });
     }
 
@@ -967,16 +959,7 @@ impl Space {
             if obs.ran(&key) {
                 continue;
             }
-            obs.mark_ran(
-                &key,
-                ProberRun {
-                    prober_id: p.id().to_string(),
-                    concept_id: concept_id.to_string(),
-                    scope: anchor.id.clone(),
-                    at: Utc::now(),
-                    ..Default::default()
-                },
-            );
+            obs.mark_ran(&key, p.id(), concept_id, &anchor.id);
             self.run_prober(
                 ctx,
                 p.as_ref(),
@@ -1073,8 +1056,12 @@ impl Space {
         }
     }
 
-    /// Accumulates runtime statistics of a prober.
+    /// Accumulates runtime statistics of a prober (debug/statistics data:
+    /// only kept while the UI is looking at the engine's internals).
     pub fn record_run(&self, prober: &str, concept: &str, latency: Duration, hits: usize) {
+        if !self.debug_active() {
+            return;
+        }
         let mut st = self.lock_state();
         let key = score_key(prober, concept, "runtime");
         let sc = st.runtime.entry(key).or_insert_with(|| ProberScore {
@@ -1092,8 +1079,12 @@ impl Space {
     }
 
     /// Records whether a prober's evidence led to the expected result
-    /// (runtime scoring: hit → TP, miss → FP).
+    /// (runtime scoring: hit → TP, miss → FP; debug/statistics data, only
+    /// kept while the UI is looking at the engine's internals).
     pub fn record_outcome(&self, prober: &str, concept: &str, hit: bool) {
+        if !self.debug_active() {
+            return;
+        }
         let mut st = self.lock_state();
         let key = score_key(prober, concept, "runtime");
         let sc = st.runtime.entry(key).or_insert_with(|| ProberScore {

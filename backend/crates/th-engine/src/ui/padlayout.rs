@@ -113,16 +113,7 @@ impl Space {
         if obs.ran(key) {
             return;
         }
-        obs.mark_ran(
-            key,
-            ProberRun {
-                prober_id: "pixel.pad-layout".into(),
-                concept_id: "desktop.number-pad".into(),
-                scope: "screen".into(),
-                at: Utc::now(),
-                ..Default::default()
-            },
-        );
+        obs.mark_ran(key, "pixel.pad-layout", "desktop.number-pad", "screen");
         let mut buttons: Vec<Arc<Evidence>> = Vec::new();
         for cid in ["desktop.press-button", "desktop.button"] {
             buttons.extend(obs.evidence_all(cid));
@@ -655,16 +646,7 @@ impl Space {
         if obs.ran(key) {
             return;
         }
-        obs.mark_ran(
-            key,
-            ProberRun {
-                prober_id: "pixel.pad-layout".into(),
-                concept_id: "desktop.number-pad".into(),
-                scope: "screen".into(),
-                at: Utc::now(),
-                ..Default::default()
-            },
-        );
+        obs.mark_ran(key, "pixel.pad-layout", "desktop.number-pad", "screen");
         let wins = x11_windows_of(obs);
         struct Read {
             d: i32,
