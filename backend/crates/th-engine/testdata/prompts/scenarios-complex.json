@@ -1,0 +1,624 @@
+{
+  "scenarios": [
+    {
+      "id": "cx-c1-chain-alpha-notes",
+      "title": "compound chain: open a terminal and create a folder called alpha with a file notes.txt in it",
+      "setup": [
+        "rm -rf /root/alpha; sleep 0.2"
+      ],
+      "steps": [
+        "open a terminal and create a folder called alpha with a file notes.txt in it"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/root/alpha"
+        },
+        {
+          "after": 1,
+          "kind": "file",
+          "path": "/root/alpha/notes.txt"
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "terminal"
+        }
+      ]
+    },
+    {
+      "id": "cx-c2-desktop-todo-saying",
+      "title": "create a file todo.txt on the desktop saying buy milk",
+      "setup": [
+        "rm -f /root/Desktop/todo.txt; sleep 0.2"
+      ],
+      "steps": [
+        "create a file todo.txt on the desktop saying buy milk"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "file",
+          "path": "/root/Desktop/todo.txt"
+        },
+        {
+          "after": 1,
+          "kind": "file_contains",
+          "path": "/root/Desktop/todo.txt",
+          "text": "buy milk"
+        }
+      ]
+    },
+    {
+      "id": "cx-c3-calc-and-terminal",
+      "title": "open a calculator and a terminal, compute in the calculator and read it back",
+      "steps": [
+        "open a calculator and a terminal",
+        "calculate 13 times 17 in the calculator",
+        "what does the calculator show?"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 1
+        },
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "221"
+        }
+      ]
+    },
+    {
+      "id": "cx-c4-term-folder-and-file-then-list",
+      "title": "terminal chain: create folder beta in /root and a file log.txt in it, then list the folder",
+      "setup": [
+        "rm -rf /root/beta; sleep 0.2"
+      ],
+      "steps": [
+        "open a terminal and create a folder called beta in /root and create a file log.txt in /root/beta",
+        "list the files in /root/beta"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "dir",
+          "path": "/root/beta"
+        },
+        {
+          "after": 1,
+          "kind": "file",
+          "path": "/root/beta/log.txt"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "log.txt"
+        }
+      ]
+    },
+    {
+      "id": "cx-c5-if-open-close-compound",
+      "title": "open a terminal and a calculator, then close the terminal conditionally and count windows",
+      "steps": [
+        "open a terminal and a calculator",
+        "if the terminal is open, close it",
+        "how many windows are open?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        },
+        {
+          "after": 2,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 1
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "1"
+        }
+      ]
+    },
+    {
+      "id": "cx-w1-ws-calc-then-term-on-ws2",
+      "title": "move calc to workspace 2, switch there, open a terminal on workspace 2, switch back",
+      "setup": [
+        "DISPLAY=:2 wmctrl -s 0; sleep 0.3"
+      ],
+      "steps": [
+        "switch to workspace 1",
+        "open the calculator",
+        "move the calculator window to workspace 2",
+        "switch to workspace 2",
+        "open a terminal",
+        "switch back to workspace 1"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "workspace 2"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "already the current one"
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "workspace 1"
+        },
+        {
+          "kind": "window_desktop",
+          "contains": "galculator",
+          "desktop": 1
+        },
+        {
+          "kind": "window_desktop",
+          "contains": "terminal",
+          "desktop": 1
+        },
+        {
+          "kind": "desktop",
+          "desktop": 0
+        }
+      ]
+    },
+    {
+      "id": "cx-w2-tile-two-then-close-right",
+      "title": "open a terminal and a file manager, tile them side by side, close the right one",
+      "setup": [
+        "DISPLAY=:2 wmctrl -s 0; sleep 0.3"
+      ],
+      "steps": [
+        "open a terminal and a file manager",
+        "tile them side by side",
+        "close the right window",
+        "how many windows are open?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "side by side"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "closed 1 window"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "1 window(s) are open"
+        },
+        {
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 0
+        },
+        {
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "cx-w3-close-all-but-one",
+      "title": "open terminal, calculator and file manager, then close all windows except the terminal",
+      "setup": [
+        "DISPLAY=:2 wmctrl -s 0; sleep 0.3"
+      ],
+      "steps": [
+        "open a terminal",
+        "open a calculator",
+        "open a file manager",
+        "close all windows except the terminal"
+      ],
+      "checks": [
+        {
+          "after": 4,
+          "kind": "window_count",
+          "class": "xfce4-terminal",
+          "count": 1
+        },
+        {
+          "after": 4,
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 0
+        },
+        {
+          "after": 4,
+          "kind": "window_count",
+          "class": "Thunar",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "cx-w4-ws-calc-answer-and-come-back",
+      "title": "calculate on the calculator, move it to workspace 2, follow it there, ask, come back and ask where it is",
+      "setup": [
+        "DISPLAY=:2 wmctrl -s 0; sleep 0.3"
+      ],
+      "steps": [
+        "open the calculator",
+        "calculate 9 times 9",
+        "move the calculator to workspace 2",
+        "switch to workspace 2",
+        "what does the calculator show?",
+        "which workspace am I on?",
+        "switch back to workspace 1",
+        "is the calculator on screen?"
+      ],
+      "checks": [
+        {
+          "after": 5,
+          "kind": "detail_contains",
+          "text": "81"
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "workspace 2 of 4"
+        },
+        {
+          "after": 7,
+          "kind": "desktop",
+          "desktop": 0
+        },
+        {
+          "after": 8,
+          "kind": "detail_contains",
+          "text": "workspace 2"
+        }
+      ]
+    },
+    {
+      "id": "cx-w5-fm-maximize-tile-corner",
+      "title": "file manager: maximize, tile left, move to the bottom-right corner",
+      "setup": [
+        "DISPLAY=:2 wmctrl -s 0; sleep 0.3"
+      ],
+      "steps": [
+        "open a file manager",
+        "maximize the window",
+        "tile the file manager window to the left",
+        "move the file manager to the bottom-right corner"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "maximized"
+        },
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "left half"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "bottom-right corner"
+        },
+        {
+          "kind": "window_corner",
+          "class": "Thunar",
+          "corner": "bottom-right"
+        }
+      ]
+    },
+    {
+      "id": "cx-b1-tabs-back-close-show",
+      "title": "browser: freebsd.org, new tab, example.com, go back, close tab, show where FreeBSD is, list tabs",
+      "setup": [
+        "pkill -f \"[c]hromium\" 2>/dev/null; sleep 1; rm -rf /root/.config/chromium/Default/Sessions_Encrypted/* /root/.config/chromium/Default/Sessions/*; DISPLAY=:2 wmctrl -s 0; sleep 0.5"
+      ],
+      "steps": [
+        "open a browser and go to freebsd.org",
+        "open a new tab",
+        "go to example.com",
+        "go back",
+        "close the tab",
+        "show me where you see FreeBSD text on the screen",
+        "what tabs are open?"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window_count",
+          "class": "Chromium-browser",
+          "count": 1
+        },
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "freebsd"
+        },
+        {
+          "after": 5,
+          "kind": "window_count",
+          "class": "Chromium-browser",
+          "count": 1
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "freebsd"
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "screen"
+        },
+        {
+          "after": 7,
+          "kind": "detail_contains",
+          "text": "tab(s) are open"
+        }
+      ]
+    },
+    {
+      "id": "cx-b2-links-question",
+      "title": "browser: open freebsd.org and ask what links are on the page",
+      "setup": [
+        "pkill -f \"[c]hromium\" 2>/dev/null; sleep 1; rm -rf /root/.config/chromium/Default/Sessions_Encrypted/* /root/.config/chromium/Default/Sessions/*; DISPLAY=:2 wmctrl -s 0; sleep 0.5"
+      ],
+      "steps": [
+        "open a browser and go to freebsd.org",
+        "what links are on the page"
+      ],
+      "checks": []
+    },
+    {
+      "id": "cx-b3-new-tab-wikipedia-close-prev",
+      "title": "browser: example.com, new tab wikipedia.org, new tab kernel.org, close previous two tabs (example.com+wikipedia), count tabs = 1 (kernel.org)",
+      "setup": [
+        "pkill -f \"[c]hromium\" 2>/dev/null; sleep 1; rm -rf /root/.config/chromium/Default/Sessions_Encrypted/* /root/.config/chromium/Default/Sessions/*; DISPLAY=:2 wmctrl -s 0; sleep 0.5"
+      ],
+      "steps": [
+        "open a browser and go to example.com",
+        "open a new tab and go to wikipedia.org",
+        "open a new tab and go to kernel.org",
+        "close previous two tabs",
+        "how many tabs are open?"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "Chromium-browser",
+          "count": 1
+        },
+        {
+          "after": 4,
+          "kind": "window",
+          "contains": "Kernel"
+        },
+        {
+          "after": 5,
+          "kind": "detail_contains",
+          "text": "1 tab"
+        }
+      ]
+    },
+    {
+      "id": "cx-e1-write-save-readback",
+      "title": "editor: open, write three lines, save as /root/cx-ed.txt, read it back",
+      "setup": [
+        "pkill -x mousepad 2>/dev/null; rm -f /root/cx-ed.txt /root/.local/share/Mousepad/autosave-*; sleep 0.4"
+      ],
+      "steps": [
+        "open the text editor",
+        "write this text: line one\nline two\nline three",
+        "save the file as /root/cx-ed.txt",
+        "what does the file say?"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "file_contains",
+          "path": "/root/cx-ed.txt",
+          "text": "line two"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "line two"
+        }
+      ]
+    },
+    {
+      "id": "cx-e2-open-read-close",
+      "title": "editor: open an existing file, read it back, close the editor",
+      "setup": [
+        "pkill -x mousepad 2>/dev/null; rm -f /root/.local/share/Mousepad/autosave-*; printf 'alpha\\nbeta\\ngamma\\n' > /root/cx-read.txt; sleep 0.4"
+      ],
+      "steps": [
+        "open /root/cx-read.txt in a text editor",
+        "what does the file say?",
+        "close the text editor"
+      ],
+      "checks": [
+        {
+          "after": 1,
+          "kind": "window",
+          "contains": "cx-read"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "alpha"
+        },
+        {
+          "after": 3,
+          "kind": "window_count",
+          "class": "mousepad",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "cx-e3-type-save-close-reopen",
+      "title": "editor: type a line, save as /root/cx-draft.txt, close, reopen and read it back",
+      "setup": [
+        "pkill -x mousepad 2>/dev/null; rm -f /root/cx-draft.txt /root/.local/share/Mousepad/autosave-*; sleep 0.4"
+      ],
+      "steps": [
+        "open the text editor",
+        "type: draft line",
+        "save the file as /root/cx-draft.txt",
+        "close the text editor",
+        "open /root/cx-draft.txt in a text editor",
+        "what does the file say?"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "file_contains",
+          "path": "/root/cx-draft.txt",
+          "text": "draft line"
+        },
+        {
+          "after": 6,
+          "kind": "detail_contains",
+          "text": "draft line"
+        }
+      ]
+    },
+    {
+      "id": "cx-e4-modify-existing",
+      "title": "editor: open an existing file, add a line at the end and save",
+      "setup": [
+        "pkill -x mousepad 2>/dev/null; rm -f /root/.local/share/Mousepad/autosave-*; printf 'one\\ntwo\\n' > /root/cx-edit.txt; sleep 0.4"
+      ],
+      "steps": [
+        "open /root/cx-edit.txt in the text editor",
+        "go to the end and add a new line: three",
+        "save the file"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "file_contains",
+          "path": "/root/cx-edit.txt",
+          "text": "three"
+        },
+        {
+          "after": 3,
+          "kind": "file_contains",
+          "path": "/root/cx-edit.txt",
+          "text": "one"
+        }
+      ]
+    },
+    {
+      "id": "cx-f1-again-close-it",
+      "title": "follow-ups: open calc, do it again, close it, count windows",
+      "steps": [
+        "open a calculator",
+        "do it again",
+        "close it",
+        "how many windows are open?"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "closed 1 window"
+        },
+        {
+          "after": 4,
+          "kind": "detail_contains",
+          "text": "1 window(s) are open"
+        },
+        {
+          "kind": "window_count",
+          "class": "galculator",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "cx-f2-screen-question",
+      "title": "question: open a terminal and ask what is on the screen",
+      "steps": [
+        "open a terminal",
+        "what is on the screen?"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "screen"
+        }
+      ]
+    },
+    {
+      "id": "cx-f3-undo-that-files",
+      "title": "undo: create a folder and a file in it, then undo that",
+      "setup": [
+        "rm -rf /root/cxundo; sleep 0.2"
+      ],
+      "steps": [
+        "create a folder called cxundo in /root and create a file a.txt in it",
+        "undo that"
+      ],
+      "checks": [
+        {
+          "after": 2,
+          "kind": "absent",
+          "path": "/root/cxundo/a.txt"
+        },
+        {
+          "after": 2,
+          "kind": "absent",
+          "path": "/root/cxundo"
+        },
+        {
+          "after": 2,
+          "kind": "detail_contains",
+          "text": "removed"
+        }
+      ]
+    },
+    {
+      "id": "cx-f4-what-did-you-do",
+      "title": "question chain: open a terminal, create a folder, ask what did you do",
+      "setup": [
+        "rm -rf /root/cxdone; sleep 0.2"
+      ],
+      "steps": [
+        "open a terminal",
+        "create a folder called cxdone in /root",
+        "what did you do?"
+      ],
+      "checks": [
+        {
+          "after": 3,
+          "kind": "detail_contains",
+          "text": "cxdone"
+        }
+      ]
+    }
+  ]
+}
