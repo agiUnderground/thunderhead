@@ -147,6 +147,10 @@ pub struct Space {
     /// A weak handle to this space, so `&self` methods can hand an
     /// `Arc<Space>` to observations and prober scopes.
     self_weak: Weak<Space>,
+    /// The answer box (text, seconds, x, y) a question deferred: it goes on
+    /// the desktop when the whole task is over, after every observation — a
+    /// box shown mid-task is read back by the text readers as screen text.
+    pending_say: Mutex<Option<(String, i32, i32, i32)>>,
 }
 
 /// How many recent revisions are loaded into memory when a space opens. Older
@@ -319,6 +323,7 @@ impl Space {
             crash_mu: Mutex::new(()),
             obs_mu: Mutex::new(()),
             self_weak: weak.clone(),
+            pending_say: Mutex::new(None),
         });
         register_probers(&s);
         if persist_catalog {
@@ -1692,6 +1697,16 @@ impl Space {
     /// Sets the task's current episode.
     pub fn set_current_episode(&self, ep: Option<Arc<Episode>>) {
         self.lock_state().current = ep;
+    }
+
+    /// Defers the answer box (text, seconds, x, y).
+    pub fn set_pending_say(&self, text: String, seconds: i32, x: i32, y: i32) {
+        *self.pending_say.lock().unwrap_or_else(|e| e.into_inner()) = Some((text, seconds, x, y));
+    }
+
+    /// Takes the deferred answer box out (whoever takes it shows it).
+    pub fn take_pending_say(&self) -> Option<(String, i32, i32, i32)> {
+        self.pending_say.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// The recorded episodes, newest first.

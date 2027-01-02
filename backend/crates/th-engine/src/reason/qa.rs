@@ -565,11 +565,12 @@ impl Runner {
         let seconds = say_duration(words);
         let (w, h) = measure_message(text, SAY_FONT_PX);
         let (x, y) = self.quiet_spot(w, h);
-        // Deferred: the box goes up when the task is done (finish() /
-        // flush_pending_say), after every observation and text recognition —
-        // shown right away, the next clause of the same task observed it and
-        // the letter readers read the answer back as screen text.
-        self.pending_say = Some((text.to_string(), seconds, x, y));
+        // Deferred on the space: the box goes up when the whole task is over
+        // (the task-end guard in Engine::run), after every observation and
+        // text recognition — shown right away, the next clause of the same
+        // task observed it and the letter readers read the answer back as
+        // screen text.
+        self.s.set_pending_say(text.to_string(), seconds, x, y);
         let _ = ctx;
         format!("shown on the desktop for {seconds}s at ({x},{y})")
     }
