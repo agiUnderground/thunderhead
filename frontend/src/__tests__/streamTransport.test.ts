@@ -2,15 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { DELAY_EMA_ALPHA, nextEma, loadStreamTransport, saveStreamTransport } from '../streamTransport';
 
 describe('streamTransport', () => {
-  it('defaults to http and remembers webrtc', () => {
+  it('defaults to webrtc and remembers an explicit http', () => {
     localStorage.clear();
-    expect(loadStreamTransport()).toBe('http');
-    saveStreamTransport('webrtc');
     expect(loadStreamTransport()).toBe('webrtc');
     saveStreamTransport('http');
     expect(loadStreamTransport()).toBe('http');
+    saveStreamTransport('webrtc');
+    expect(loadStreamTransport()).toBe('webrtc');
     localStorage.setItem('thunderhead.streamTransport', 'bogus');
-    expect(loadStreamTransport()).toBe('http');
+    expect(loadStreamTransport()).toBe('webrtc');
   });
 
   it('smooths delay samples with an EMA', () => {

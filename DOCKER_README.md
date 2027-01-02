@@ -72,12 +72,12 @@ The session video stream can travel over two transports, picked in the Connectio
 next to the Full | Delta mode toggle — `http[n] | webrtc[n]` shows the measured latency of
 each (milliseconds):
 
-- **http** (default): full frames (`/screenshot`) or tile deltas over the `/ws/video`
-  WebSocket. Works through any TCP port forward (including `ssh -L`).
-- **webrtc**: the same frames/deltas over a WebRTC data channel (unreliable, unordered,
-  `maxRetransmits: 0`), negotiated on `/ws/webrtc` (offer/answer/trickle over the same
-  HTTP port). Frames are dropped, never queued, when the channel backs up. The session
-  falls back to http automatically if the data channel cannot be established.
+- **webrtc** (default): the same frames/deltas over a WebRTC data channel (unreliable,
+  unordered, `maxRetransmits: 0`), negotiated on `/ws/webrtc` (offer/answer/trickle over
+  the same HTTP port). Frames are dropped, never queued, when the channel backs up. The
+  session falls back to http automatically if the data channel cannot be established.
+- **http** (the explicit fallback): full frames (`/screenshot`) or tile deltas over the
+  `/ws/video` WebSocket. Works through any TCP port forward (including `ssh -L`).
 
 WebRTC needs one UDP port that the browser can reach: the backend picks an ephemeral
 UDP port per session and advertises the container's own address as the ICE candidate

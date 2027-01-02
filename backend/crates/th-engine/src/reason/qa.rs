@@ -561,15 +561,16 @@ impl Runner {
         }
         // Go type-asserts the actuator for `Speaker`; only the host actuator
         // shows a message box (a synthetic session's actuator does not).
-        let act = self.deps.actuator.clone().expect("actuator checked above");
         let words = text.split_whitespace().count() as i32;
         let seconds = say_duration(words);
         let (w, h) = measure_message(text, SAY_FONT_PX);
         let (x, y) = self.quiet_spot(w, h);
-        if let Err(e) = act.say(ctx, text, seconds, x, y) {
-            logf(format!("answer box: {e}"));
-            return String::new();
-        }
+        // Deferred: the box goes up when the task is done (finish() /
+        // flush_pending_say), after every observation and text recognition —
+        // shown right away, the next clause of the same task observed it and
+        // the letter readers read the answer back as screen text.
+        self.pending_say = Some((text.to_string(), seconds, x, y));
+        let _ = ctx;
         format!("shown on the desktop for {seconds}s at ({x},{y})")
     }
 

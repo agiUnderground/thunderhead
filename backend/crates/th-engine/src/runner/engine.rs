@@ -284,6 +284,11 @@ pub struct Runner {
     pub(crate) last_geom: Option<windowGeom>,
     pub(crate) bg_hidden: Vec<u32>,
     pub(crate) verify_note: String,
+    /// An answer box (text, seconds, x, y) waiting to be shown: it is put on
+    /// the desktop only when the task is done, after all observations and
+    /// recognitions — shown earlier, a multi-clause task's next observation
+    /// read the answer back as screen text.
+    pub(crate) pending_say: Option<(String, i32, i32, i32)>,
 }
 
 impl Runner {
@@ -2207,6 +2212,7 @@ impl Runner {
             last_geom: None,
             bg_hidden: Vec::new(),
             verify_note: String::new(),
+            pending_say: None,
         };
         let _ = &r.s;
         r
@@ -4835,7 +4841,27 @@ impl Runner {
         if let Some(rep) = &self.deps.reporter {
             rep.update_task_status(&self.deps.task_id, status, &msg);
         }
+        // The task is over: put the answer box on the desktop now, after
+        // every observation of this task (it is a solid box with text: on
+        // screen earlier, the next step's text readers read the answer back
+        // as if it were part of the screen).
+        let fctx = self.task_ctx();
+        self.flush_pending_say(&fctx);
         Ok(())
+    }
+
+    /// Shows the answer box an answer deferred (`say`): the text, for the
+    /// computed seconds, at the quiet spot of the screen.
+    pub fn flush_pending_say(&mut self, ctx: &Ctx) {
+        let Some((text, seconds, x, y)) = self.pending_say.take() else {
+            return;
+        };
+        let Some(act) = self.deps.actuator.clone() else {
+            return;
+        };
+        if let Err(e) = act.say(ctx, &text, seconds, x, y) {
+            logf(format!("answer box: {e}"));
+        }
     }
 
     /// Marks the task broken with the reason (or canceled when the context is

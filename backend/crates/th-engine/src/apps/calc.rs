@@ -1415,6 +1415,8 @@ pub fn answer_calc(ctx: &Ctx, s: &Arc<Space>, deps: &Dependencies, text: &str) {
     // reached the screen).
     let mut rn = calc_runner(s, "", text, deps.reporter.clone(), deps.session.clone());
     let shown = rn.say(ctx, text);
+    // This path ends without finish(): show the deferred answer box here.
+    rn.flush_pending_say(ctx);
     if !shown.is_empty() {
         rn.event("completed", "", "", &format!("{text} ({shown})"));
     }

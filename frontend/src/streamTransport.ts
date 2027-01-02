@@ -9,12 +9,14 @@ export type StreamTransport = 'http' | 'webrtc';
 
 export const STREAM_TRANSPORT_STORAGE_KEY = 'thunderhead.streamTransport';
 
-/** The remembered transport; HTTP (today's behaviour) unless WebRTC was picked. */
+/** The remembered transport; WebRTC is the default (the session falls back to
+ *  HTTP by itself when the data channel cannot be established), HTTP only when
+ *  it was picked explicitly. */
 export function loadStreamTransport(): StreamTransport {
   try {
-    return localStorage.getItem(STREAM_TRANSPORT_STORAGE_KEY) === 'webrtc' ? 'webrtc' : 'http';
+    return localStorage.getItem(STREAM_TRANSPORT_STORAGE_KEY) === 'http' ? 'http' : 'webrtc';
   } catch {
-    return 'http';
+    return 'webrtc';
   }
 }
 
