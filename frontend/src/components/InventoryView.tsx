@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { InventoryServer } from '../api';
 import { CONFIG } from '../config';
 import './InventoryView.css';
+import { loadUiState, saveUiState } from '../uiState';
 
 interface InventoryViewProps {
   servers: InventoryServer[];
@@ -89,13 +90,21 @@ const InventoryView: React.FC<InventoryViewProps> = ({
   onDisposableDesktopChange,
   onDisposableNetworkChange,
 }) => {
-  const [filter, setFilter] = useState('');
+  const [filter, setFilter] = useState(() => loadUiState().inventoryFilter);
   // Creation state: owned by the app when the controlled props are given
   // (it outlives this view); local when the view is used on its own.
   const [localCreating, setLocalCreating] = useState(false);
-  const [localDesktop, setLocalDesktop] = useState<'xfce' | 'kde'>('xfce');
+  const [localDesktop, setLocalDesktop] = useState<'xfce' | 'kde'>(() => loadUiState().disposableDesktop);
   // Networking of the new disposable container: allowed by default.
-  const [localNetwork, setLocalNetwork] = useState(true);
+  const [localNetwork, setLocalNetwork] = useState(() => loadUiState().disposableNetwork);
+
+  // The filter and the disposable desktop/network choice survive a refresh.
+  useEffect(() => {
+    saveUiState({ inventoryFilter: filter });
+  }, [filter]);
+  useEffect(() => {
+    saveUiState({ disposableDesktop: localDesktop, disposableNetwork: localNetwork });
+  }, [localDesktop, localNetwork]);
   const creatingDisposable = disposableCreating ?? localCreating;
   const disposableDesktop = controlledDesktop ?? localDesktop;
   const disposableNetwork = controlledNetwork ?? localNetwork;

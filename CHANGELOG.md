@@ -2,6 +2,9 @@
 
 ### Unreleased
 
+#### UI state survives a page refresh
+* The frontend keeps its UI state in `localStorage` (one key, `thunderhead.ui.v1`, like the stream-transport and full/delta toggles — no backend route or DB change): the open sidebar tab (workspaces / inventory / engines / settings), the Settings section (integrations / providers), the per-workspace settings panel (open + tab), the zoomed workspace view (expanded), the inventory filter and disposable desktop/network choice, and the engines view selection + concept-browser filter/selection. Invalid or missing stored values fall back to the defaults. The selected workspace and each workspace's model/engine picker were already persisted by the backend and stay as they were.
+
 #### Settings → LLM providers
 * **Remove an API key.** Each provider with a saved key now has a **Remove key** button; it opens a confirmation dialog (Cancel / Remove key, Escape or backdrop click cancels) and only then sends `{provider, apiKey: ""}` — the key is deleted from the encrypted `config.json` and the provider shows "no key". (The backend already accepted an empty `apiKey`; there was just no UI for it.) Cleared keys persist across restarts (th-config test).
 

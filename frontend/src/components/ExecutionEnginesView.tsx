@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CONFIG } from '../config';
 import './ExecutionEnginesView.css';
+import { loadUiState, saveUiState } from '../uiState';
 
 interface EngineOption {
   name: string;
@@ -107,9 +108,14 @@ const ConceptCatalogue: React.FC = () => {
   const [concepts, setConcepts] = useState<ConceptRow[]>([]);
   const [edges, setEdges] = useState<EdgeRow[]>([]);
   const [error, setError] = useState('');
-  const [query, setQuery] = useState('');
-  const [kind, setKind] = useState('');
-  const [selected, setSelected] = useState('desktop.applications-button');
+  const [query, setQuery] = useState(() => loadUiState().conceptQuery);
+  const [kind, setKind] = useState(() => loadUiState().conceptKind);
+  const [selected, setSelected] = useState(() => loadUiState().conceptSelected);
+
+  // The concept browser's filter and selection survive a refresh.
+  useEffect(() => {
+    saveUiState({ conceptQuery: query, conceptKind: kind, conceptSelected: selected });
+  }, [query, kind, selected]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -376,8 +382,12 @@ const ConceptCatalogue: React.FC = () => {
 
 const ExecutionEnginesView: React.FC = () => {
   const [engines, setEngines] = useState<EngineOption[]>([]);
-  const [selected, setSelected] = useState(CONCEPT_SPACE);
+  const [selected, setSelected] = useState(() => loadUiState().engineView);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    saveUiState({ engineView: selected });
+  }, [selected]);
 
   useEffect(() => {
     fetch(`${CONFIG.BACKEND_URL}/execution-engines`)
@@ -388,7 +398,15 @@ const ExecutionEnginesView: React.FC = () => {
       .then((d) => {
         const list: EngineOption[] = d.engines ?? [];
         setEngines(list);
-        if (!list.some((e) => e.name === CONCEPT_SPACE) && list[0]) setSelected(list[0].name);
+        // Keep the restored selection when the engine still exists; otherwise
+        // fall back to Concept space (or the first engine listed).
+        setSelected((prev) =>
+          list.some((e) => e.name === prev)
+            ? prev
+            : list.some((e) => e.name === CONCEPT_SPACE)
+              ? CONCEPT_SPACE
+              : (list[0]?.name ?? prev)
+        );
       })
       .catch((e) => setError(`The engines could not be read: ${e.message}`));
   }, []);

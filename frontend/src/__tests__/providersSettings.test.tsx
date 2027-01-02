@@ -2,6 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import SettingsView from '../components/SettingsView';
+import { UI_STATE_STORAGE_KEY, saveUiState } from '../uiState';
 
 const jsonResponse = (body: unknown) =>
   Promise.resolve({
@@ -31,6 +32,7 @@ const providerList = (hasKey: boolean) => ({
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  localStorage.clear();
 });
 
 describe('Settings → LLM providers: removing an API key', () => {
@@ -91,5 +93,34 @@ describe('Settings → LLM providers: removing an API key', () => {
     await waitFor(() => expect(screen.getByText(/Removed the API key for DeepSeek/i)).toBeTruthy());
     await waitFor(() => expect(screen.queryByTestId('remove-key-deepseek')).toBeNull());
     expect(screen.getByText('no key')).toBeTruthy();
+  });
+});
+
+describe('SettingsView remembers its section across a refresh', () => {
+  it('opens on the last section and saves a change', async () => {
+    saveUiState({ settingsSection: 'providers' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => jsonResponse(providerList(true))),
+    );
+    render(<SettingsView authToken="tok" userId="usr_1" />);
+    // Restored straight to LLM providers (no click needed).
+    await waitFor(() => expect(screen.getByTestId('settings-providers')).toBeTruthy());
+
+    cleanup();
+    saveUiState({ settingsSection: 'integrations' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        String(url).includes('/api/settings/providers')
+          ? jsonResponse(providerList(true))
+          : jsonResponse({ configured: false, running: false, username: '', ownerId: null }),
+      ),
+    );
+    render(<SettingsView authToken="tok" userId="usr_1" />);
+    fireEvent.click(screen.getByText('LLM providers'));
+    await waitFor(() => expect(screen.getByTestId('settings-providers')).toBeTruthy());
+    const stored = JSON.parse(localStorage.getItem(UI_STATE_STORAGE_KEY) ?? '{}');
+    expect(stored.settingsSection).toBe('providers');
   });
 });

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api, ProviderSettings, TelegramIntegration } from '../api';
+import { loadUiState, saveUiState } from '../uiState';
 import './SettingsView.css';
 
 interface SettingsViewProps {
@@ -11,8 +12,13 @@ type Section = 'integrations' | 'providers';
 type IntegrationTab = 'telegram';
 
 const SettingsView: React.FC<SettingsViewProps> = ({ authToken, userId }) => {
-  const [section, setSection] = useState<Section>('integrations');
+  const [section, setSection] = useState<Section>(() => loadUiState().settingsSection);
   const [integrationTab, setIntegrationTab] = useState<IntegrationTab>('telegram');
+
+  // The open settings section survives a page refresh.
+  useEffect(() => {
+    saveUiState({ settingsSection: section });
+  }, [section]);
 
   return (
     <div className="settings-view">

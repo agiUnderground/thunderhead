@@ -20,13 +20,12 @@ import InventoryView from './components/InventoryView';
 import ExecutionEnginesView from './components/ExecutionEnginesView';
 import SettingsView from './components/SettingsView';
 import { isActiveTaskStatus, runKillSwitch, KillSwitchReport } from './killSwitch';
-
-type NavTab = 'workspaces' | 'inventory' | 'engines' | 'settings';
+import { loadUiState, saveUiState, NavTab } from './uiState';
 
 const App: React.FC = () => {
   const [auth, setAuth] = useState<AuthData | null>(() => loadStoredAuth());
   const [authChecking, setAuthChecking] = useState<boolean>(true);
-  const [activeNav, setActiveNav] = useState<NavTab>('workspaces');
+  const [activeNav, setActiveNav] = useState<NavTab>(() => loadUiState().nav);
   const [workspaces, setWorkspaces] = useState<WorkspaceData[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
   const [inventory, setInventory] = useState<InventoryServer[]>([]);
@@ -40,11 +39,35 @@ const App: React.FC = () => {
     desktop: 'xfce' | 'kde';
     network: boolean;
     error: string | null;
-  }>({ creating: false, desktop: 'xfce', network: true, error: null });
+  }>(() => {
+    const ui = loadUiState();
+    return { creating: false, desktop: ui.disposableDesktop, network: ui.disposableNetwork, error: null };
+  });
   const disposableCreatingRef = useRef(false);
-  const [isExpanded, setIsExpanded] = useState<boolean>(false);
-  const [settingsOpenByWorkspace, setSettingsOpenByWorkspace] = useState<Record<string, boolean>>({});
-  const [settingsTabsByWorkspace, setSettingsTabsByWorkspace] = useState<Record<string, Record<string, string>>>({});
+  const [isExpanded, setIsExpanded] = useState<boolean>(() => loadUiState().expanded);
+  const [settingsOpenByWorkspace, setSettingsOpenByWorkspace] = useState<Record<string, boolean>>(
+    () => loadUiState().settingsOpen
+  );
+  const [settingsTabsByWorkspace, setSettingsTabsByWorkspace] = useState<Record<string, Record<string, string>>>(
+    () => loadUiState().settingsTabs
+  );
+
+  // The UI state survives a page refresh (localStorage; no backend changes).
+  useEffect(() => {
+    saveUiState({ nav: activeNav });
+  }, [activeNav]);
+  useEffect(() => {
+    saveUiState({ expanded: isExpanded });
+  }, [isExpanded]);
+  useEffect(() => {
+    saveUiState({ settingsOpen: settingsOpenByWorkspace });
+  }, [settingsOpenByWorkspace]);
+  useEffect(() => {
+    saveUiState({ settingsTabs: settingsTabsByWorkspace });
+  }, [settingsTabsByWorkspace]);
+  useEffect(() => {
+    saveUiState({ disposableDesktop: disposableCreate.desktop, disposableNetwork: disposableCreate.network });
+  }, [disposableCreate.desktop, disposableCreate.network]);
   const [userAssistTaskIdByWorkspace, setUserAssistTaskIdByWorkspace] = useState<Record<string, string | null>>({});
   const [modelSelectionByWorkspace, setModelSelectionByWorkspace] = useState<Record<
     string,
