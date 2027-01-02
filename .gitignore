@@ -166,3 +166,8 @@ frontend/*.swo
 config.json
 backend/config.json
 *.local.json
+
+# scratch databases written by tests run from the crate dir
+concept-space.db
+concept-space.db-shm
+concept-space.db-wal
