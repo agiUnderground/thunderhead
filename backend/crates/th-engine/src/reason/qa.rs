@@ -1892,7 +1892,7 @@ impl Runner {
             // say?" with no file open is not about an archive some earlier
             // task downloaded (BUG 15: it dumped a stale .deb's bytes from
             // Downloads).
-            let t = q.text.to_lowercase();
+            let t = format!("{} {}", q.text, self.deps.request).to_lowercase();
             if t.contains("archive") || t.contains("download") {
                 let a = newest_archive_in_downloads();
                 if !a.is_empty() {
