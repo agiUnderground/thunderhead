@@ -16,6 +16,10 @@
 set -e
 cd "$(dirname "$0")"
 
+# The th-engine crate is huge and rustc segfaults (stack overflow) when it
+# codegens it with the default 8 MB stack (see test.sh, same guard): raise it.
+ulimit -s 524288 2>/dev/null || true
+
 OUT=target/live-bin/main
 
 build() {
