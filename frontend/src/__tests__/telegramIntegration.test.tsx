@@ -20,7 +20,15 @@ afterEach(() => {
 describe('Telegram integration section', () => {
   it('shows the bot status from /api/integrations/telegram', async () => {
     const fetchMock = vi.fn(() =>
-      jsonResponse({ configured: true, running: true, username: 'th_test_bot', ownerId: 123456789 }),
+      jsonResponse({
+        configured: true,
+        enabled: true,
+        running: true,
+        username: 'th_test_bot',
+        ownerId: 123456789,
+        tokenSet: true,
+        userId: 'usr_1',
+      }),
     );
     vi.stubGlobal('fetch', fetchMock);
 
@@ -31,22 +39,23 @@ describe('Telegram integration section', () => {
     expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toContain('/api/integrations/telegram');
     expect(screen.getByText('@th_test_bot')).toBeTruthy();
     expect(screen.getByText('123456789')).toBeTruthy();
-    expect(screen.getAllByText('yes')).toHaveLength(2);
-    // The instructions name both places the token can come from.
-    expect(screen.getByText('telegram.token')).toBeTruthy();
-    expect(screen.getByText('TELEGRAM_BOT_TOKEN')).toBeTruthy();
+    expect(screen.getAllByText('yes')).toHaveLength(3);
+    // The hint points at the global settings page.
+    expect(screen.getByText('Settings → Integrations → Telegram')).toBeTruthy();
   });
 
   it('reports a bot that is not configured or bound yet', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(() => jsonResponse({ configured: false, running: false, username: '', ownerId: null })),
+      vi.fn(() =>
+        jsonResponse({ configured: false, enabled: false, running: false, username: '', ownerId: null }),
+      ),
     );
 
     render(<TelegramIntegration active />);
     await waitFor(() => expect(screen.getByTestId('telegram-status')).toBeTruthy());
 
-    expect(screen.getAllByText('no')).toHaveLength(2);
+    expect(screen.getAllByText('no')).toHaveLength(3);
     expect(screen.getByText('not bound yet')).toBeTruthy();
     expect(screen.getByText('—')).toBeTruthy();
   });
