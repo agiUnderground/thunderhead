@@ -35,7 +35,8 @@ build() {
 
 # The script only builds and publishes the binary; the stack has to be up
 # already (and the container restarts its app when the binary changes).
-if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^thunderhead-backend-1$'; then
+if [ -z "${THUNDERHEAD_LIVE_IN_CONTAINER:-}" ] && command -v docker >/dev/null 2>&1 \
+    && ! docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^thunderhead-backend-1$'; then
     echo "[live] WARNING: thunderhead-backend-1 is not running — start the stack first:" >&2
     echo "[live]   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d" >&2
 fi

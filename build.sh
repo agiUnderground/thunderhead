@@ -15,6 +15,9 @@ docker build -t thunderhead-docker-controller:latest ./docker-controller
 
 # backend: the Rust server (thunderhead) + the X11/Xfce runtime.
 docker build -t thunderhead-backend:latest ./backend
+# dev image for the live-build service: the same toolchain stage only (cached
+# layers of the backend build — no source), it rebuilds the binary on change.
+docker build -t thunderhead-backend-dev:latest --target rustdev ./backend
 
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --no-build backend frontend docker-controller
-echo "done — backend on :8080, frontend on :3001  (live rebuild: ./backend/live-build.sh --watch)"
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --no-build backend frontend docker-controller live-build
+echo "done — backend on :8080, frontend on :3001, live rebuild on (docker compose logs -f live-build)"

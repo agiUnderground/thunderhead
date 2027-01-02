@@ -38,8 +38,11 @@ RUN curl -4 -fsSL --retry 8 --retry-all-errors --retry-delay 2 --connect-timeout
     && cmake --build /tmp/whisper.cpp/build --target whisper-server -j"$(nproc)" \
     && install -m 0755 /tmp/whisper.cpp/build/bin/whisper-server /usr/local/bin/whisper-server
 
-# The Rust backend binary.
-FROM ubuntu:26.04 AS builder
+# The Rust toolchain and build dependencies alone (no source): the
+# `live-build` service of docker-compose.dev.yml runs `./live-build.sh
+# --watch` in this image with the checkout bind-mounted, so the dev stack
+# rebuilds the binary inside Docker.
+FROM ubuntu:26.04 AS rustdev
 ENV DEBIAN_FRONTEND=noninteractive
 RUN rm -f /etc/apt/apt.conf.d/docker-clean \
     && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
@@ -61,6 +64,8 @@ RUN curl -4 -fsSL --retry 8 --retry-all-errors --retry-delay 2 --connect-timeout
 ENV PATH=/root/.cargo/bin:$PATH
 
 WORKDIR /src
+
+FROM rustdev AS builder
 COPY . .
 
 # The release build of the whole dependency graph (the engine is one large
