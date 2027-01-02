@@ -97,6 +97,14 @@ pub async fn auth_register_handler(method: Method, headers: HeaderMap, body: Byt
             Ok(s) => s,
             Err(_) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create session"),
         };
+        // Per-account XDG directories: config, data, state and cache live
+        // under `<root>/users/<hash-of-username>/` for the account that is
+        // logged in. Switch to this account, reopen the concept space in its
+        // data dir, then encrypt / unlock its config with the password.
+        if let Err(e) = th_config::activate_user(&user.username) {
+            eprintln!("activate account directories failed: {e}");
+        }
+        th_engine::set_default(None);
         // A fresh install's plaintext config.json is encrypted with this
         // account's password now (config.json is encrypted at rest with the
         // password of the account that logs in); the LLM providers reload with
@@ -139,6 +147,13 @@ pub async fn auth_login_handler(method: Method, body: Bytes) -> Response {
             Ok(s) => s,
             Err(_) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create session"),
         };
+        // Per-account XDG directories (config, data, state, cache under
+        // `<root>/users/<hash-of-username>/`): switch to this account and
+        // reopen the concept space in its data dir.
+        if let Err(e) = th_config::activate_user(&user.username) {
+            eprintln!("activate account directories failed: {e}");
+        }
+        th_engine::set_default(None);
         // The config file is encrypted at rest with the password of the
         // account that encrypts it (the first login after install): a login
         // with that password unlocks it (a per-boot unlock after a restart)

@@ -110,6 +110,38 @@ pub struct TelegramConfig {
     pub user_id: String,
 }
 
+/// The system (pre-account) XDG roots: config, data, state, cache.
+fn xdg_base_dirs() -> (String, String, String, String) {
+    let config = join_paths(&[&xdg_home("XDG_CONFIG_HOME", ".config"), "thunderhead"]);
+    let data = join_paths(&[&xdg_home("XDG_DATA_HOME", ".local/share"), "thunderhead"]);
+    let state = join_paths(&[&xdg_home("XDG_STATE_HOME", ".local/state"), "thunderhead"]);
+    let cache = join_paths(&[&xdg_home("XDG_CACHE_HOME", ".cache"), "thunderhead"]);
+    (config, data, state, cache)
+}
+
+static ACTIVE_ACCOUNT: OnceLock<RwLock<String>> = OnceLock::new();
+
+fn account_slot() -> &'static RwLock<String> {
+    ACTIVE_ACCOUNT.get_or_init(|| RwLock::new(String::new()))
+}
+
+/// The account whose per-account directories are active ("" before any login).
+pub fn active_account() -> String {
+    account_slot().read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The per-account directory name: a filesystem-safe hash of the username —
+/// lowercase hex of SHA-256("thunderhead-user:<username>"), first 16 bytes
+/// (32 chars, only 0-9a-f: no path separators, no case-folding or length
+/// problems on any filesystem).
+pub fn user_hash(username: &str) -> String {
+    let digest = ring::digest::digest(
+        &ring::digest::SHA256,
+        format!("thunderhead-user:{}", username.trim()).as_bytes(),
+    );
+    hex_encode(&digest.as_ref()[..16])
+}
+
 /// The optional JSON configuration file (`config.json`).
 ///
 /// Go tags `logging`/`artifacts` with `omitempty`, which has no effect on
@@ -476,6 +508,12 @@ pub struct Config {
     pub config_path: String,
     pub providers: BTreeMap<String, ProviderCredentials>,
     pub provider_order: Vec<String>,
+    /// The system (pre-account) XDG roots: the active account's directories
+    /// are `users/<hash>` under these.
+    pub base_config_dir: String,
+    pub base_data_dir: String,
+    pub base_state_dir: String,
+    pub base_cache_dir: String,
     pub telegram: TelegramConfig,
     /// The bot token as it stands in the config file (before the
     /// `TELEGRAM_BOT_TOKEN` env override): what gets written back on save.
@@ -497,6 +535,10 @@ impl Default for Config {
             config_path: String::new(),
             providers: BTreeMap::new(),
             provider_order: default_provider_order(),
+            base_config_dir: String::new(),
+            base_data_dir: String::new(),
+            base_state_dir: String::new(),
+            base_cache_dir: String::new(),
             telegram: TelegramConfig::default(),
             telegram_file_token: String::new(),
         }
@@ -522,12 +564,26 @@ impl Config {
         //            session logs, history, state
         //   cache  : $XDG_CACHE_HOME/thunderhead                (default ~/.cache/thunderhead)
         //            regenerable caches
-        let config_dir = join_paths(&[&xdg_home("XDG_CONFIG_HOME", ".config"), "thunderhead"]);
-        let data_home_dir =
-            join_paths(&[&xdg_home("XDG_DATA_HOME", ".local/share"), "thunderhead"]);
-        let state_dir =
-            join_paths(&[&xdg_home("XDG_STATE_HOME", ".local/state"), "thunderhead"]);
-        let cache_dir = join_paths(&[&xdg_home("XDG_CACHE_HOME", ".cache"), "thunderhead"]);
+        let (base_config_dir, base_data_dir, base_state_dir, base_cache_dir) = xdg_base_dirs();
+        // Per-account layout: <root>/users/<hash-of-username>/... for the
+        // account that is logged in (empty account = the system roots).
+        let account = active_account();
+        let sub = if account.is_empty() {
+            String::new()
+        } else {
+            join_paths(&["users", &user_hash(&account)])
+        };
+        let with_account = |base: &str| {
+            if sub.is_empty() {
+                base.to_string()
+            } else {
+                join_paths(&[base, &sub])
+            }
+        };
+        let config_dir = with_account(&base_config_dir);
+        let data_home_dir = with_account(&base_data_dir);
+        let state_dir = with_account(&base_state_dir);
+        let cache_dir = with_account(&base_cache_dir);
 
         let mut data_dir = data_home_dir.clone();
         let mut logs_dir = join_paths(&[&state_dir, "logs"]);
@@ -557,6 +613,10 @@ impl Config {
         cfg.cache_dir = cache_dir.clone();
         cfg.config_dir = config_dir;
         cfg.state_dir = state_dir;
+        cfg.base_config_dir = base_config_dir;
+        cfg.base_data_dir = base_data_dir;
+        cfg.base_state_dir = base_state_dir;
+        cfg.base_cache_dir = base_cache_dir;
         cfg.logging_enabled = args.session_logs;
 
         // Determine config file path
@@ -1369,6 +1429,70 @@ fn apply_file_config_values(cfg: &mut Config, fc: &FileConfig) {
     }
 }
 
+/// Moves the pre-account (global) config and runtime data into the account's
+/// own directories the first time that account is activated: config.json, the
+/// concept-space database / samples, artifacts, models, the session logs and
+/// the Telegram owner file. The shared accounts database (`thunderhead.db`)
+/// stays in the base data directory — it holds the accounts themselves.
+fn migrate_legacy_into(sub: &str) {
+    let (bcfg, bdata, bstate, _bcache) = xdg_base_dirs();
+    let exists = |p: &str| std::path::Path::new(p).exists();
+    let mut moved_any = false;
+    for (base, names) in [
+        (bcfg.as_str(), &["config.json"][..]),
+        (
+            bdata.as_str(),
+            &[
+                "concept-space.db",
+                "concept-space.db-wal",
+                "concept-space.db-shm",
+                "concept-space",
+                "artifacts",
+                "models",
+            ][..],
+        ),
+        (bstate.as_str(), &["logs", "telegram-owner"][..]),
+    ] {
+        for name in names {
+            let from = join_paths(&[base, name]);
+            let to = join_paths(&[base, sub, name]);
+            if !exists(&from) || exists(&to) {
+                continue;
+            }
+            if let Some(parent) = std::path::Path::new(&to).parent() {
+                let _ = mkdir_all_755(&parent.to_string_lossy());
+            }
+            match std::fs::rename(&from, &to) {
+                Ok(()) => moved_any = true,
+                Err(e) => eprintln!("migrate {from} -> {to}: {e}"),
+            }
+        }
+    }
+    if moved_any {
+        eprintln!("Moved the pre-account config and data into {sub}");
+    }
+}
+
+/// Switches the active account: the XDG roots become `<root>/users/<hash>`
+/// (see [`user_hash`]) and the account's own `config.json` is loaded (the
+/// first activation moves any pre-account config/data into it). Clearing the
+/// crypto state: the caller unlocks the account's config with its password.
+/// Returns whether the active account changed.
+pub fn activate_user(username: &str) -> Result<bool, ConfigError> {
+    let username = username.trim().to_string();
+    if active_account() == username {
+        return Ok(false);
+    }
+    if !username.is_empty() {
+        migrate_legacy_into(&join_paths(&["users", &user_hash(&username)]));
+    }
+    *account_slot().write().unwrap_or_else(|e| e.into_inner()) = username;
+    *crypto_slot().write().unwrap_or_else(|e| e.into_inner()) = None;
+    CONFIG_LOCKED.store(false, Ordering::SeqCst);
+    load_config_with(&cli_args())?;
+    Ok(true)
+}
+
 /// Unlocks an encrypted config file with the account password (called on a
 /// successful login / registration). A plaintext file (a fresh install) is
 /// adopted AND encrypted with this password. Returns whether anything was
@@ -1825,6 +1949,51 @@ mod tests {
         assert!(save_config().is_err(), "a locked config must not be overwritten");
         CONFIG_LOCKED.store(false, Ordering::SeqCst);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn per_account_directories_are_a_safe_hash_of_the_username() {
+        let _g = lock();
+        let mut env = EnvGuard::new();
+        let root = temp_dir("accounts");
+        let r = root.to_string_lossy().to_string();
+        env.set("XDG_CONFIG_HOME", &format!("{r}/config"));
+        env.set("XDG_DATA_HOME", &format!("{r}/data"));
+        env.set("XDG_STATE_HOME", &format!("{r}/state"));
+        env.set("XDG_CACHE_HOME", &format!("{r}/cache"));
+        env.set("HOME", &r);
+        env.set("TELEGRAM_BOT_TOKEN", "");
+        env.set("DATA_DIR", "");
+
+        // The hash is deterministic, 32 lowercase hex chars (filesystem-safe:
+        // no separators, no case folding, no length limits anywhere).
+        let h = user_hash("alice");
+        assert_eq!(h.len(), 32, "hash = {h}");
+        assert!(h.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)), "hash = {h}");
+        assert_eq!(h, user_hash(" alice "));
+        assert_ne!(h, user_hash("bob"));
+        assert_eq!(h, user_hash("alice"), "stable across calls");
+
+        set_cli_args(CliArgs::default());
+        assert!(activate_user("alice").unwrap());
+        let (cfg, data, state, cache) = xdg_base_dirs();
+        let sub = format!("users/{}", user_hash("alice"));
+        assert_eq!(get_config_dir(), format!("{cfg}/{sub}"));
+        assert_eq!(get_data_dir(), format!("{data}/{sub}"));
+        assert_eq!(get_state_dir(), format!("{state}/{sub}"));
+        assert_eq!(get_cache_dir(), format!("{cache}/{sub}"));
+        assert_eq!(get_config_path(), format!("{cfg}/{sub}/config.json"));
+        assert!(std::path::Path::new(&get_config_path()).exists(), "starter config in the account dir");
+        // Another account gets its own directories and config file.
+        assert!(activate_user("bob").unwrap());
+        assert_eq!(get_data_dir(), format!("{data}/users/{}", user_hash("bob")));
+        assert_ne!(get_config_path(), format!("{cfg}/{sub}/config.json"));
+        // Same account again: nothing to do.
+        assert!(!activate_user("bob").unwrap());
+        // Back to the system roots for the tests that follow.
+        assert!(activate_user("").unwrap());
+        assert_eq!(get_data_dir(), data);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
