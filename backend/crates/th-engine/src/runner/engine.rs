@@ -1236,6 +1236,65 @@ pub fn browser_page_hook(res: Option<&Resolution>) -> bool {
     r_names_browser(Some(res))
 }
 
+/// The window in the window manager's list that an instance names: its own
+/// window id when the instance was read from the window list, else the
+/// application window at the same place. `None` when the window is gone.
+pub fn target_window_in(ws: &[X11Window], inst: &Instance) -> Option<X11Window> {
+    let id = x11_window_id_of(inst);
+    if id != 0 {
+        return x11_window_by_id(ws, id);
+    }
+    if inst.rect.is_empty() {
+        return None;
+    }
+    ws.iter()
+        .filter(|w| w.app() && !w.minimized && w.rect().iou(&inst.rect) >= 0.5)
+        .max_by_key(|w| w.stack_rank)
+        .cloned()
+}
+
+/// Reports whether the resolution opens a file in the text editor ("open
+/// /root/x.txt in a text editor"): an `act.open` of an editor concept with a
+/// path. Such a request opens the editor on the file, whatever words the path
+/// spells (BUG 14: "read" inside /root/cx-read.txt made the terminal read op
+/// `cat` fire first; Go has the same ordering and the same bug).
+pub fn opens_file_in_text_editor(g: &Graph, res: &Resolution) -> bool {
+    if res.action_id != "act.open" {
+        return false;
+    }
+    let path = res
+        .params
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if path.is_empty() {
+        return false;
+    }
+    let editorish = |id: &str| -> bool {
+        id == "desktop.text-editor"
+            || (!id.is_empty()
+                && (g.is_a(id, "desktop.text-editor")
+                    || id == "fn.edit-text"
+                    || id == "editor.state"
+                    || id == "editor.document"
+                    || g.is_a(id, "editor.state")))
+    };
+    editorish(&res.concept_id) || editorish(&res.act_on)
+}
+
+/// Reports whether the resolution opens a program's window (an `act.open` of
+/// a program): such a program is started detached from the engine — never
+/// typed in a terminal's shell, where it would die with the terminal (SIGHUP)
+/// when that terminal is closed (BUG 1; Go typed it in the terminal too).
+pub fn opens_program_window(s: &Space, res: &Resolution) -> bool {
+    if res.action_id != "act.open" {
+        return false;
+    }
+    let g = s.graph();
+    g.is_a(&res.act_on, "program") || g.is_a(&res.concept_id, "program")
+}
+
 /// Whether the resolution is about a terminal.
 pub fn r_names_terminal(s: &Space, res: Option<&Resolution>) -> bool {
     let Some(res) = res else {
@@ -1817,11 +1876,20 @@ impl Actuator for HostActuator {
     /// programs keep running. A command that dies within a moment is an error,
     /// with what it printed.
     fn run(&self, _ctx: &Ctx, command: &str) -> anyhow::Result<()> {
-        let mut child = shell_command(command)
+        // Go's HostActuator.Run: the command runs in its own session (Setsid)
+        // and its output is drained into a buffer for the whole lifetime of
+        // the process (the goroutine running cmd.Wait keeps the pipes open).
+        // The pipes must stay open and be drained here too: dropping the
+        // read ends after the 700 ms check makes a GUI program die with
+        // SIGPIPE on its next stderr write (mousepad's Save As dialog).
+        let mut child = shell_command_detached(command)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let stdout = drain_output_pipe(child.stdout.take(), Arc::clone(&out));
+        let stderr = drain_output_pipe(child.stderr.take(), Arc::clone(&out));
         // Wait up to 700 ms: a command that already failed is reported with
         // its output; one still running is up.
         let start = Instant::now();
@@ -1831,14 +1899,27 @@ impl Actuator for HostActuator {
                     if status.success() {
                         return Ok(());
                     }
-                    let out = child
-                        .wait_with_output()
-                        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                        .unwrap_or_default();
-                    anyhow::bail!("{command}: {status}: {}", out.trim());
+                    // Let the readers collect what was printed (briefly: a
+                    // background child may hold the pipes open), then report
+                    // it.
+                    let deadline = Instant::now() + Duration::from_millis(100);
+                    while Instant::now() < deadline
+                        && !(stdout.is_finished() && stderr.is_finished())
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    let text = String::from_utf8_lossy(&out.lock().unwrap_or_else(|e| e.into_inner()))
+                        .trim()
+                        .to_string();
+                    anyhow::bail!("{command}: {status}: {text}");
                 }
                 Ok(None) => {
                     if start.elapsed() >= Duration::from_millis(700) {
+                        // Still running: the program is up. Keep draining its
+                        // output and reap the child in the background.
+                        std::thread::spawn(move || {
+                            let _ = child.wait();
+                        });
                         return Ok(());
                     }
                     std::thread::sleep(Duration::from_millis(20));
@@ -1859,12 +1940,63 @@ impl Actuator for HostActuator {
 /// session bus).
 fn shell_command(command: &str) -> std::process::Command {
     use std::os::unix::process::CommandExt;
+    let mut cmd = session_command(command);
+    cmd.process_group(0);
+    cmd
+}
+
+/// Builds the `sh -c` command detached in a new session (Go's `Setsid`):
+/// closing a terminal or the engine does not hang the program up (SIGHUP).
+fn shell_command_detached(command: &str) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = session_command(command);
+    // SAFETY: setsid is async-signal-safe and touches no Rust state.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    cmd
+}
+
+fn session_command(command: &str) -> std::process::Command {
     ensure_session_bus();
     let mut cmd = std::process::Command::new("sh");
     cmd.arg("-c").arg(command);
     cmd.env("DISPLAY", th_config::display());
-    cmd.process_group(0);
     cmd
+}
+
+/// Drains one piped stream for the process lifetime into `out` (capped so a
+/// chatty program cannot grow it without end; Go collects it in a buffer).
+fn drain_output_pipe<R: std::io::Read + Send + 'static>(
+    r: Option<R>,
+    out: Arc<Mutex<Vec<u8>>>,
+) -> std::thread::JoinHandle<()> {
+    const CAP: usize = 64 * 1024;
+    std::thread::spawn(move || {
+        let Some(mut r) = r else {
+            return;
+        };
+        let mut buf = [0u8; 4096];
+        loop {
+            match r.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let mut sink = out.lock().unwrap_or_else(|e| e.into_inner());
+                    if sink.len() < CAP {
+                        let take = n.min(CAP - sink.len());
+                        sink.extend_from_slice(&buf[..take]);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    })
 }
 
 /// Runs `sh -c` to completion, killing the whole process group on timeout (a
@@ -2537,6 +2669,16 @@ impl Runner {
         let (did, err) = self.artifact_step(ctx, &res);
         if did {
             return err;
+        }
+        // "open /root/x.txt in a text editor" opens the file in the editor
+        // (BUG 14), before the file-system step's shell match can claim it:
+        // a word inside the path ("read" in /root/cx-read.txt) made the
+        // terminal `cat` op fire instead of the editor opening the file.
+        if opens_file_in_text_editor(self.s.graph(), &res) {
+            let (did, err) = self.editor_step(ctx, &res);
+            if did {
+                return err;
+            }
         }
         // Working with the file system ("go to downloads", "list all dirs").
         let (did, err) = self.filesystem_step(ctx, Some(&res));
@@ -7011,7 +7153,15 @@ impl Runner {
                         .get("host")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
-                    if host && self.deps.prefer_terminal && self.terminal_for_command(ctx).is_some()
+                    // "open a calculator" after "open a terminal" (BUG 1): a
+                    // program opened by its command is started detached, not
+                    // typed in the terminal's shell — a program started by
+                    // the terminal dies with it (SIGHUP) when the terminal is
+                    // closed. (Go typed it in the terminal too.)
+                    if host
+                        && self.deps.prefer_terminal
+                        && !opens_program_window(&self.s, res)
+                        && self.terminal_for_command(ctx).is_some()
                     {
                         // The command is typed in the terminal, where the user
                         // sees it run.
@@ -7259,27 +7409,60 @@ impl Runner {
                             .collect();
                     }
                 }
+                let mut alt_f4_skipped = false;
                 if key.is_empty() {
                     act_err = Some(anyhow::anyhow!("no key was named"));
                 } else {
-                    // Keys go to whichever window has focus: focus the target
-                    // window first when acting on a specific window/program.
-                    if key != "esc" {
-                        self.ensure_focused(ctx, &inst);
-                    }
-                    let m = if mods.is_empty() {
-                        None
+                    // BUG 2: Alt+F4 is the window manager's shortcut of the
+                    // FOCUSED window — on an empty desktop (no window focused)
+                    // xfdesktop opens its "Log out" dialog, an override-redirect
+                    // window the window manager does not list. Only send it
+                    // when the target window is listed and focused.
+                    let alt_f4 =
+                        key == "f4" && mods.iter().any(|m| m.eq_ignore_ascii_case("alt"));
+                    if alt_f4 {
+                        let (listed, focused) = self.target_window_focus(ctx, &inst);
+                        if !listed {
+                            alt_f4_skipped = true;
+                            self.event(
+                                "act",
+                                &inst.concept_id,
+                                "x11.windows",
+                                "the window is already gone: Alt+F4 is not sent to whatever has the focus",
+                            );
+                        } else if !focused {
+                            act_err = Some(anyhow::anyhow!(
+                                "the {} is not the focused window: Alt+F4 is not sent to whatever has the focus (the desktop would open its Log out dialog)",
+                                inst.concept_name
+                            ));
+                        } else {
+                            act_err = self.act_tap_key(ctx, "f4", Some(&["alt".to_string()][..])).err();
+                        }
                     } else {
-                        Some(mods.as_slice())
-                    };
-                    act_err = self.act_tap_key(ctx, &key, m).err();
+                        // Keys go to whichever window has focus: focus the
+                        // target window first when acting on a specific
+                        // window/program.
+                        if key != "esc" {
+                            self.ensure_focused(ctx, &inst);
+                        }
+                        let m = if mods.is_empty() {
+                            None
+                        } else {
+                            Some(mods.as_slice())
+                        };
+                        act_err = self.act_tap_key(ctx, &key, m).err();
+                    }
                 }
                 let mut parts = mods.clone();
                 parts.push(key.clone());
                 payload = Map::new();
                 payload.insert("action".into(), Value::String("keyTap".into()));
                 payload.insert("actionSequenceId".into(), Value::from(3));
-                payload.insert("keyTapString".into(), Value::String(parts.join("+")));
+                // An Alt+F4 that was not sent (the window is already gone) is
+                // not reported as a key tap.
+                if !alt_f4_skipped {
+                    payload.insert("keyTapString".into(), Value::String(parts.join("+")));
+                }
             }
             "act.wait" => {
                 payload = Map::new();
@@ -9950,6 +10133,16 @@ impl Runner {
         if !first.is_empty() {
             return first;
         }
+        // The walk-back is for a reading the current frame lacks (the answer
+        // box covering the address bar while the browser is still open), not
+        // for a frame taken before the browser was closed: after the browser
+        // window disappears the last eight frames still carry its site, and
+        // a request like "open the text editor" would be read as a click on
+        // the old page. (Go walked back unconditionally; the browser window
+        // on screen in the current frame gates it now.)
+        if !self.frame_shows_browser(obs) {
+            return String::new();
+        }
         for i in 1..=8i64 {
             if let Some(f) = self.s.frame(obs.id - i) {
                 let got = read(&f);
@@ -9959,6 +10152,25 @@ impl Runner {
             }
         }
         String::new()
+    }
+
+    /// Reports whether a frame shows a browser: one of its windows (as the
+    /// window manager lists it) or a browser concept read on it.
+    fn frame_shows_browser(&self, obs: &Observation) -> bool {
+        if !self.browser_windows(obs).is_empty() {
+            return true;
+        }
+        [
+            "desktop.web-browser",
+            "browser.window",
+            "browser.viewport",
+            "browser.chrome",
+            "browser.tab-bar",
+            "browser.tab",
+            "web.page",
+        ]
+        .iter()
+        .any(|id| !obs.evidence(id).is_empty())
     }
 
     /// Lists the concepts a request can target (Go's `taskableNames`).
@@ -10238,6 +10450,40 @@ impl Runner {
                 .record_action(&inst.concept_id, &inst.concept_name, &msg);
             sleep_ctx(ctx, Duration::from_millis(100));
         }
+    }
+
+    /// Looks up the window the instance names in the window manager's
+    /// window list (a fresh, cheap look) and reports `(listed, focused)`:
+    /// whether the window still exists and whether it is the window that has
+    /// the keyboard focus. When it is listed but not active it is brought to
+    /// the front through the window manager and checked once more.
+    pub(crate) fn target_window_focus(
+        &mut self,
+        ctx: &Ctx,
+        inst: &Arc<Instance>,
+    ) -> (bool, bool) {
+        let Some(w) = self
+            .observe(ctx, false)
+            .and_then(|o| target_window_in(&x11_windows_of(&o), inst))
+        else {
+            return (false, false);
+        };
+        if w.active {
+            return (true, true);
+        }
+        let _ = self.act_run_sync(
+            ctx,
+            &format!(
+                "wmctrl -i -a 0x{:x} 2>/dev/null || xdotool windowactivate {} 2>/dev/null",
+                w.id, w.id
+            ),
+        );
+        sleep_ctx(ctx, Duration::from_millis(250));
+        let focused = self
+            .observe(ctx, false)
+            .and_then(|o| target_window_in(&x11_windows_of(&o), inst))
+            .is_some_and(|w| w.active);
+        (true, focused)
     }
 
     /// Gets past a lock screen before anything else is tried. A fresh full
@@ -11817,6 +12063,112 @@ mod tests {
         assert!(!d.out.is_empty());
         assert!(s.concept_detail("no.such.concept").is_none());
     }
+
+    #[test]
+    fn host_run_keeps_draining_a_running_program() {
+        // BUG 12: a program still running after the 700 ms check must not
+        // die with SIGPIPE when it writes to stdout/stderr later (GUI apps
+        // like mousepad write a GTK warning when a dialog opens).
+        let dir = std::env::temp_dir().join(format!(
+            "th-host-run-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("later");
+        let command = format!(
+            "sleep 0.9; echo later >&2; echo later; echo ok > {}",
+            marker.display()
+        );
+        HostActuator.run(&Ctx::background(), &command).expect("run");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            marker.exists(),
+            "a program started by HostActuator::run died after the 700 ms check"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BUG 2: Alt+F4 is only sent when the target window is listed and
+    /// focused: a window that is gone (or not the active one) is not found.
+    #[test]
+    fn alt_f4_target_must_be_the_listed_focused_window() {
+        let ws = parse_windows_json(
+            r#"{"windows":[
+                {"id":7,"title":"root - Thunar","class":"Thunar","instance":"thunar","type":"normal","x":0,"y":0,"width":800,"height":600,"active":false,"stackRank":1},
+                {"id":9,"title":"Terminal","class":"Xfce4-terminal","instance":"xfce4-terminal","type":"normal","x":0,"y":0,"width":800,"height":600,"active":true,"stackRank":2}
+            ]}"#,
+        );
+        assert_eq!(ws.len(), 2, "windows = {ws:?}");
+        let term = x11_instance(&ws[1]);
+        let got = target_window_in(&ws, &term).expect("the terminal is listed");
+        assert!(got.active, "target = {got:?}, want the active terminal");
+        assert_eq!(got.id, 9);
+        // A window the manager no longer lists is gone: no Alt+F4.
+        assert!(
+            target_window_in(&[], &term).is_none(),
+            "an empty window list has no target"
+        );
+        // An instance recognized from pixels (no window id) is matched by
+        // place: the topmost application window there.
+        let mut px = Instance::default();
+        px.rect = Rect::new(0, 0, 800, 600);
+        let got = target_window_in(&ws, &px).expect("a window at the place");
+        assert_eq!(got.id, 9, "target = {got:?}, want the topmost at the place");
+    }
+
+    /// BUG 1: "open a calculator" after "open a terminal" is an act.open of a
+    /// program: the program is started detached (HostActuator::run), never
+    /// typed in the terminal's shell where closing the terminal kills it.
+    #[test]
+    fn opening_a_program_is_not_typed_in_the_terminal() {
+        let s = crate::test_support::new_test_space();
+        let calc = resolve_local(s.graph(), "open a calculator").expect("open a calculator");
+        assert_eq!(calc.action_id, "act.open", "{calc:?}");
+        assert!(
+            opens_program_window(&s, &calc),
+            "open a calculator = {calc:?}"
+        );
+        let term = resolve_local(s.graph(), "open a terminal").expect("open a terminal");
+        assert!(opens_program_window(&s, &term), "open a terminal = {term:?}");
+        let list = resolve_local(s.graph(), "list the files in /root").expect("list files");
+        assert!(
+            !opens_program_window(&s, &list),
+            "list the files = {list:?} is not opening a program"
+        );
+    }
+
+    /// BUG 14: "open /root/cx-read.txt in a text editor" opens the editor on
+    /// the file, whatever the path spells ("read" in cx-read.txt made the
+    /// terminal `cat` op claim it).
+    #[test]
+    fn open_file_in_text_editor_is_the_editors() {
+        let s = crate::test_support::new_test_space();
+        let res = resolve_local(s.graph(), "open /root/cx-read.txt in a text editor")
+            .expect("open in text editor");
+        assert_eq!(res.action_id, "act.open", "{res:?}");
+        assert!(
+            opens_file_in_text_editor(s.graph(), &res),
+            "resolution = {res:?}"
+        );
+        let read = resolve_local_ctx(
+            s.graph(),
+            "what does the file say?",
+            &ResolveContext::default(),
+        )
+        .expect("what does the file say resolves");
+        assert!(
+            !opens_file_in_text_editor(s.graph(), &read),
+            "a file question = {read:?}"
+        );
+    }
 }
 
 /// Go: lockscreen_test.go — the lock screen on KDE and the failed unlock.
@@ -12243,8 +12595,11 @@ mod r5a_r3q_tests {
         ev.set_detail("site", "freebsd.org");
         older.set_evidence_list("web.site", vec![Arc::new(ev)]);
         // The newest frame carries no site reading of its own (the answer box
-        // covers the address bar).
-        let newest = s.new_observation(Some(img), "", Point::new(0, 0), false, Duration::ZERO);
+        // covers the address bar) but the browser window is still on screen.
+        let newest = s.new_observation(Some(img.clone()), "", Point::new(0, 0), false, Duration::ZERO);
+        newest.set_windows(
+            r#"{"windows":[{"id":7,"title":"The FreeBSD Project - Chromium","class":"Chromium","instance":"chromium","type":"normal","x":0,"y":0,"width":1200,"height":800}]}"#,
+        );
         let ctx = Ctx::background();
         assert_eq!(
             r.site_on_screen(&ctx, Some(&newest)),
@@ -12255,6 +12610,15 @@ mod r5a_r3q_tests {
             r.site_on_screen(&ctx, Some(&older)),
             "freebsd.org",
             "site_on_screen on the frame that has it"
+        );
+        // BUG 13: after the browser window is gone, the old site readings in
+        // the frames before it are not the site on screen now.
+        let closed = s.new_observation(Some(img), "", Point::new(0, 0), false, Duration::ZERO);
+        closed.set_windows(r#"{"windows":[]}"#);
+        assert_eq!(
+            r.site_on_screen(&ctx, Some(&closed)),
+            "",
+            "site_on_screen after the browser closed must not walk back"
         );
         assert_eq!(r.site_on_screen(&ctx, None), "", "site_on_screen(nil)");
     }
@@ -13632,4 +13996,6 @@ mod live_tests {
             }
         }
     }
+
+
 }

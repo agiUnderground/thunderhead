@@ -1281,6 +1281,12 @@ fn resolve_local_ctx_inner(g: &Graph, text: &str, rc: &ResolveContext) -> Option
     if let Some(res) = write_text_to_file_resolution(g, &text) {
         return with_semantics(g, &text, Some(res));
     }
+    // "create a file todo.txt on the desktop saying buy milk": a file made
+    // with its content writes the text into it (BUG 4: the "saying ..." was
+    // silently dropped and an empty file was made).
+    if let Some(res) = create_file_with_text_resolution(g, &text) {
+        return with_semantics(g, &text, Some(res));
+    }
     if let Some(res) = script_run_resolution(g, &text) {
         return with_semantics(g, &text, Some(res));
     }
@@ -3623,6 +3629,101 @@ pub fn extract_count(tokens: &[String]) -> i64 {
     0
 }
 
+/// "create a file todo.txt on the desktop saying buy milk": a file made with
+/// its content. The text after saying/with the text/containing is written into
+/// the file (act.save with writeText, the write the engine already knows).
+static RE_CREATE_FILE_SAYING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(?:please\s+)?(?:create|make|add|touch)\s+(?:a\s+|an\s+|the\s+|new\s+)*file\s+(.+?)\s+(?:that\s+says|which\s+says|saying|containing|with\s+(?:the\s+)?(?:text|content|words|message|line)\s+|with\s+content\s+)(.+?)\s*[.!]?\s*$")
+        .expect("static regex")
+});
+
+/// create_file_with_text_resolution reads "create a file <name> [in/on
+/// <place>] saying <text>": the file is written with that text. `None` when
+/// the request is not one (or names no content).
+pub fn create_file_with_text_resolution(g: &Graph, text: &str) -> Option<Resolution> {
+    let m = RE_CREATE_FILE_SAYING.captures(text)?;
+    let where_part = m.get(1).map_or("", |x| x.as_str()).trim().to_string();
+    let mut body = m.get(2).map_or("", |x| x.as_str()).trim().to_string();
+    let q = quoted_text(&body);
+    if !q.is_empty() {
+        body = q;
+    }
+    let body = body.trim_end_matches(['.', '!']).trim().to_string();
+    if body.is_empty() || where_part.is_empty() {
+        return None;
+    }
+    // The place, and the name written before it ("todo.txt on the desktop",
+    // "called report.txt in /root/docs").
+    let place = extract_path(&where_part);
+    let mut name_part = where_part.clone();
+    if let Some(loc) = RE_EXPLICIT_PATH.find(&name_part) {
+        name_part = name_part[..loc.start()].trim().to_string();
+    }
+    let mut name = file_name_in(&name_part);
+    if name.is_empty() {
+        let mut n = name_part.trim().trim_matches(['"', '\'', '`']).to_string();
+        let low = n.to_lowercase();
+        for lead in [
+            "called ",
+            "named ",
+            "with the name ",
+            "name ",
+            "new ",
+            "a ",
+            "an ",
+            "the ",
+        ] {
+            if low.starts_with(lead) {
+                n = n[lead.len()..].trim().to_string();
+                break;
+            }
+        }
+        name = n.trim().trim_matches(['"', '\'', '`']).to_string();
+    }
+    if name.is_empty() {
+        return None;
+    }
+    // A name written as a path ("/root/notes.txt"): the folder comes from it.
+    let mut path = if name.starts_with('/') || name.starts_with('~') || name.contains('/') {
+        name.clone()
+    } else if !place.is_empty() {
+        crate::terminalops::join_path(&place, &name)
+    } else {
+        let dir = home_dir();
+        if dir.is_empty() {
+            name.clone()
+        } else {
+            crate::terminalops::join_path(&dir, &name)
+        }
+    };
+    if path.is_empty() {
+        return None;
+    }
+    if path.starts_with("~/") || path == "~" {
+        path = expand_path(&path);
+    }
+    let (id, cname) = match g.get("file") {
+        Some(c) => (c.id.clone(), c.name.clone()),
+        None => ("file".to_string(), "file".to_string()),
+    };
+    let mut params = HashMap::new();
+    params.insert("text".to_string(), Value::String(body.clone()));
+    params.insert("path".to_string(), Value::String(path.clone()));
+    params.insert("writeText".to_string(), Value::Bool(true));
+    Some(Resolution {
+        concept_id: id.clone(),
+        concept_name: cname,
+        action_id: "act.save".to_string(),
+        action_name: "write".to_string(),
+        confidence: 0.9,
+        act_on: id,
+        params,
+        reason: format!("write the text {body:?} into {path}"),
+        tokens: tokenize(text),
+        ..Resolution::default()
+    })
+}
+
 /// extractCreateName extracts the raw, case-preserving name of a folder or file
 /// to create from the original request text.
 pub fn extract_create_name(text: &str) -> String {
@@ -4938,15 +5039,14 @@ pub fn page_element_resolution(
     if contains_any_token(tokens, &["tab", "tabs"]) {
         return None;
     }
-    // "show me where you see freeBSD text on the screen" is a question about
-    // where something is, not a request to click the page's text block: the
-    // show question is answered (a box marks the word, or the engine says it
-    // cannot see it on the screen) — the page's text block only supplied the
-    // words "text"/"screen" of the question.
-    if let Some(q) = parse_question(text, "", "") {
-        if q.kind == "show" {
-            return None;
-        }
+    // A question about the page ("what links are on the page", "show me
+    // where you see freeBSD text on the screen") is answered by the QA path,
+    // not turned into a click or scroll on a page element: the page element
+    // only supplied the words "links"/"text" of the question. (Go had no
+    // guard here; the show question was the first one fixed, and every
+    // question naming a page element kind fell into the click/scroll path.)
+    if parse_question(text, "", "").is_some() {
+        return None;
     }
     let has_click = contains_any_token(
         tokens,
@@ -8030,6 +8130,46 @@ mod understanding_tests {
         assert_eq!(str_param(&res.params, "text"), "buy milk and eggs");
     }
 
+    /// BUG 3: "create a folder called alpha with a file notes.txt in it" is
+    /// two steps (folder alpha, then file notes.txt), not one folder named
+    /// with the whole phrase. BUG 4: "create a file todo.txt on the desktop
+    /// saying buy milk" writes the text into the file.
+    #[test]
+    fn create_folder_with_a_file_and_file_saying_content() {
+        let g = seed_graph();
+        let got = clauses("create a folder called alpha with a file notes.txt in it");
+        assert_eq!(
+            got,
+            vec!["create a folder called alpha", "create a file notes.txt in it"],
+            "clauses = {got:?}"
+        );
+        let res = resolve_local(&g, &got[0]).expect("folder clause");
+        assert_eq!(res.action_id, "act.create", "folder clause = {res:?}");
+        assert_eq!(str_param(&res.params, "name"), "alpha", "folder name");
+        let res = resolve_local(&g, &got[1]).expect("file clause");
+        assert_eq!(res.action_id, "act.create", "file clause = {res:?}");
+        assert_eq!(str_param(&res.params, "name"), "notes.txt", "file name");
+
+        let res = resolve_local(&g, "create a file todo.txt on the desktop saying buy milk")
+            .expect("file with content resolves");
+        assert_eq!(res.action_id, "act.save", "{res:?}");
+        assert_eq!(
+            res.params.get("writeText").and_then(|v| v.as_bool()),
+            Some(true),
+            "{res:?}"
+        );
+        assert_eq!(str_param(&res.params, "text"), "buy milk", "{res:?}");
+        let p = str_param(&res.params, "path");
+        assert!(p.ends_with("Desktop/todo.txt"), "path = {p:?}");
+        // "create a file called report.txt in /root with the text hello":
+        // the place is the folder and the text is the content.
+        let res = resolve_local(&g, "create a file called report.txt in /root with the text hello")
+            .expect("file with content in a folder resolves");
+        assert_eq!(res.action_id, "act.save", "{res:?}");
+        assert_eq!(str_param(&res.params, "text"), "hello", "{res:?}");
+        assert_eq!(str_param(&res.params, "path"), "/root/report.txt", "{res:?}");
+    }
+
     /// "switch to the terminal window" / "focus the file manager window" is
     /// act.switch-window on the program whose window is switched to.
     ///
@@ -8584,6 +8724,44 @@ mod context_fix_tests {
             }
             let q = parse_question(text, "", "").expect("a show question");
             assert_eq!(q.kind, "show", "{text:?}: question kind");
+        }
+    }
+
+    /// A question naming a page element kind ("what links are on the page")
+    /// is a question, not act.click on that element with the question's
+    /// words as the selector (BUG 8: it clicked a link named "what are").
+    #[test]
+    fn question_naming_a_page_element_is_not_a_page_click() {
+        let g = seed_graph();
+        let rc = browser_on_screen();
+        for text in [
+            "what links are on the page",
+            "what is on the page",
+            "what buttons are on the page",
+            "which images are on the page",
+        ] {
+            let q = parse_question(text, "", "").expect("a question");
+            let res = resolve_local_ctx(&g, text, &rc);
+            if let Some(res) = &res {
+                // Still a question (answered by the QA path), never a page
+                // element action on the question's words.
+                assert!(
+                    res.question.is_some() || res.act_on != "web.page.link",
+                    "{text:?} ({}) resolved to {} on {}: {res:?}",
+                    q.kind,
+                    res.action_id,
+                    res.act_on
+                );
+                assert!(
+                    !(res.action_id == "act.click" && res.act_on == "web.page.link"),
+                    "{text:?} ({}) resolved to a click on the page's link: {res:?}",
+                    q.kind
+                );
+            }
+            assert!(
+                page_element_resolution(&g, text, "example.com", &tokenize(text)).is_none(),
+                "{text:?} still resolves as a page element"
+            );
         }
     }
 

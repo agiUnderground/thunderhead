@@ -225,6 +225,13 @@ fn show_kind_word(w: &str) -> bool {
 /// `parseQuestion` tells whether a request is a question and what it asks.
 pub fn parse_question(text: &str, concept_id: &str, concept_name: &str) -> Option<Box<Question>> {
     let t = text.trim().to_lowercase();
+    // "do it again" is a command to repeat the previous task (followup.rs
+    // RE_FOLLOWUP_AGAIN), not a question: "do " opens it like "do you ..."
+    // does, and the follow-up gate in the runner skips messages that parse as
+    // a question ("again"/"repeat" alone never matched a question word).
+    if is_repeat_request(&t) {
+        return None;
+    }
     // "is the file saved?", "does the file have unsaved changes?": answered
     // from the editor's title (the * marker) — before the memory questions,
     // whose "changes" word would otherwise claim it.
@@ -1880,10 +1887,17 @@ impl Runner {
         }
         if path.is_empty() {
             // "what is in the archive?": the newest archive in Downloads, what
-            // this session (or the last download) put there.
-            let a = newest_archive_in_downloads();
-            if !a.is_empty() {
-                path = a;
+            // this session (or the last download) put there. Only when the
+            // question names an archive or a download: "what does the file
+            // say?" with no file open is not about an archive some earlier
+            // task downloaded (BUG 15: it dumped a stale .deb's bytes from
+            // Downloads).
+            let t = q.text.to_lowercase();
+            if t.contains("archive") || t.contains("download") {
+                let a = newest_archive_in_downloads();
+                if !a.is_empty() {
+                    path = a;
+                }
             }
         }
         let _ = ctx;
@@ -1999,7 +2013,14 @@ impl Runner {
         }
         let mut els = self.s.memory().elements_of_kind(ELEM_VALUE);
         els.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
+        let now = chrono::Utc::now();
         for el in els {
+            // Only a path seen recently: "what does the file say?" is about
+            // the file just worked with, not a path another task remembered
+            // long ago (BUG 15: a .deb an earlier run downloaded).
+            if (now - el.last_seen).num_minutes() > 30 {
+                continue;
+            }
             let t = el.text.trim();
             if !(t.starts_with('/') || t.starts_with("~/") || t.starts_with("./")) {
                 continue;
@@ -3091,6 +3112,16 @@ mod tests {
         assert_eq!(q.kind, "color");
         assert!(parse_question("open the terminal", "desktop.terminal", "").is_none());
         assert!(parse_question("do the same for firefox", "", "").is_none());
+        // "do it again" repeats the previous task (followup.rs), not a question.
+        for text in ["do it again", "again", "repeat", "once more", "do it again please"] {
+            assert!(
+                parse_question(text, "", "").is_none(),
+                "{text:?} parsed as a question"
+            );
+            assert!(is_repeat_request(text), "{text:?} not a repeat request");
+        }
+        // A real "do you ..." question still asks.
+        assert!(parse_question("do you see the terminal?", "", "").is_some());
     }
 
     /// A clock's date line is read as a date in words; a time reading as a

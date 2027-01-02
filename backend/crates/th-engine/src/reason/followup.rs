@@ -18,6 +18,15 @@ static RE_FOLLOWUP_AGAIN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(again|repeat|do it again|once more|same thing|the same)$").expect("static regex")
 });
 
+/// `isRepeatRequest` reports whether the request asks for the previous step
+/// again ("again", "do it again", "repeat", "once more"): a follow-up
+/// command, never a question — although "do " opens it like "do you ...".
+pub fn is_repeat_request(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let clean = lower.replace("please", "").replace("now", "");
+    RE_FOLLOWUP_AGAIN.is_match(clean.trim())
+}
+
 static RE_CLICK_AGAIN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(click|press|tap|push|hit|double-click|right-click)\s+(it|that|this|the same thing)\s+again$")
         .expect("static regex")
@@ -134,6 +143,35 @@ pub fn previous_subject(g: &Graph, previous: &str) -> (String, String) {
     // A web search is about its topic ("what is vlc" → "VLC"): the next
     // request's "its" is that, not the browser.
     (resolution_subject(Some(g), Some(&res)), where_)
+}
+
+/// The things a previous request named when it named several ("open a
+/// terminal and a file manager" → "terminal and file manager"): what a plural
+/// pronoun ("tile them side by side", "close them") stands for. "" when the
+/// previous request named fewer than two things.
+pub fn previous_subjects(g: &Graph, previous: &str) -> String {
+    let parts = clauses(previous);
+    if parts.len() < 2 {
+        return String::new();
+    }
+    let mut names: Vec<String> = Vec::new();
+    for c in &parts {
+        let Some(r) = resolve_local(g, c) else {
+            continue;
+        };
+        if !is_window_program_ref(Some(&r)) {
+            continue;
+        }
+        let n = resolution_subject(Some(g), Some(&r));
+        if n.is_empty() || names.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
+            continue;
+        }
+        names.push(n);
+    }
+    if names.len() < 2 {
+        return String::new();
+    }
+    names.join(" and ")
 }
 
 /// `completeFollowup` gives a subject-less request its subject from the
@@ -269,13 +307,24 @@ pub fn complete_followup(g: &Graph, request: &str, previous: &str) -> Option<Str
     if let (eff, true) = complete_colon_request(g, request, &subject, &where_) {
         return Some(eff);
     }
+    // A plural pronoun ("tile them side by side", "close them") after a
+    // request that named several things ("open a terminal and a file
+    // manager") stands for all of them, not only the last clause's subject
+    // (BUG 5: "them" became the file manager alone and the terminal stayed
+    // maximized): it is replaced by the list ("tile terminal and file
+    // manager side by side").
     let effective = match PRONOUN_RE.find(request) {
-        Some(loc) => format!(
-            "{}{}{}",
-            &request[..loc.start()],
-            subject,
-            &request[loc.end()..]
-        ),
+        Some(loc) => {
+            let word = loc.as_str().to_lowercase();
+            let mut subj = subject.clone();
+            if word == "them" {
+                let many = previous_subjects(g, previous);
+                if !many.is_empty() {
+                    subj = many;
+                }
+            }
+            format!("{}{}{}", &request[..loc.start()], subj, &request[loc.end()..])
+        }
         None => format!("{request} {subject}").trim().to_string(),
     };
     let mut has_where = own.is_some();
@@ -1768,6 +1817,33 @@ mod r3ah_followup_tests {
             complete_followup(&g, "again", prev).as_deref(),
             Some(prev),
             "CompleteFollowup(again)"
+        );
+    }
+
+    /// BUG 5: "tile them side by side" after "open a terminal and a file
+    /// manager" tiles BOTH windows, not only the last one named.
+    #[test]
+    fn plural_pronoun_is_every_thing_the_previous_request_named() {
+        let g = seed_graph();
+        let eff = complete_followup(&g, "tile them side by side", "open a terminal and a file manager")
+            .expect("tile them side by side completed");
+        assert!(
+            eff.contains("terminal") && eff.contains("file manager"),
+            "effective = {eff:?}, want both windows"
+        );
+        let res = resolve_local_ctx(&g, &eff, &ResolveContext::default())
+            .unwrap_or_else(|| panic!("{eff:?} does not resolve"));
+        assert_eq!(res.action_id, "act.tile", "{eff:?} -> {res:?}");
+        assert!(
+            res.params.contains_key("left") && res.params.contains_key("right"),
+            "{eff:?} -> {res:?}, want the left and right window named"
+        );
+        // A previous request naming one thing keeps the single subject.
+        let eff = complete_followup(&g, "tile them side by side", "open the file manager")
+            .expect("single subject completed");
+        assert!(
+            eff.contains("file manager") && !eff.contains("terminal"),
+            "effective = {eff:?}"
         );
     }
 }

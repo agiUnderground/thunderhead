@@ -1984,6 +1984,15 @@ pub fn split_navigation_arrows(text: &str) -> String {
 }
 
 
+/// CREATE_WITH_THING_RE matches "create/make ... with a file/folder ..." —
+/// the "with a <file>" is a second thing to make inside the first, not part
+/// of the first thing's name (BUG 3: "create a folder called alpha with a
+/// file notes.txt in it" made one folder named "alpha with a file notes.txt
+/// in it"). Group 1 is the first clause; the "with" that follows is the split.
+static CREATE_WITH_THING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(\b(?:create|make|add)\b[^,;]*?)\s+\bwith\s+((?:a|an|the|one)?\s*(?:file|folder|directory|subfolder|subdirectory)\b)").expect("static regex")
+});
+
 /// The phrases kept whole when a request is split into clauses (the words
 /// joined by "and" inside them are not two tasks).
 const PROTECTED_PHRASES: [&str; 6] =
@@ -2044,6 +2053,20 @@ pub fn clause_segments(text: &str) -> Vec<ClauseSegment> {
             })
             .into_owned();
         orig_saved[i] = saved;
+    }
+    // "create a folder called alpha with a file notes.txt in it": the "with
+    // a file ... in it" names a second thing to make inside the first — two
+    // steps ("create a folder called alpha", "create a file notes.txt in
+    // it"), not one folder named with the whole phrase (BUG 3). The "with"
+    // is turned into the conjunction the splitter cuts on.
+    if CREATE_WITH_THING_RE.is_match(&work) {
+        work = CREATE_WITH_THING_RE
+            .replace_all(&work, |caps: &regex::Captures| {
+                let head = caps.get(1).map_or("", |g| g.as_str()).trim();
+                let tail = caps.get(2).map_or("", |g| g.as_str()).trim();
+                format!("{head} and {tail}")
+            })
+            .into_owned();
     }
     // Two windows placed together are one task: "tile the terminal and the
     // file manager side by side", "move the calculator and the terminal to
@@ -2198,7 +2221,9 @@ pub fn clause_segments(text: &str) -> Vec<ClauseSegment> {
 /// manager" closes both).
 pub fn shared_action_verb(text: &str) -> String {
     match leading_action_word(text).as_str() {
-        "open" | "launch" | "start" | "close" | "minimize" => leading_action_word(text),
+        "open" | "launch" | "start" | "close" | "minimize" | "create" | "make" => {
+            leading_action_word(text)
+        }
         _ => String::new(),
     }
 }
