@@ -24,8 +24,11 @@ This document explains how to build and run Thunderhead using Docker.
 
 2. Build and run the container:
    ```bash
-   docker compose up --build
+   docker compose -f docker-compose.yml up -d --build
    ```
+   (Plain `docker compose up -d` loads `docker-compose.override.yml` → the live-reload
+   development stack, see "Live reload (development)" below. Passing `-f` disables
+   the automatic override.)
 
 ### Option 2: Using Docker directly
 
@@ -359,6 +362,13 @@ Or with Docker Compose:
 docker compose down
 ```
 
+`docker compose down` stops and removes the whole stack and its networks — including
+the `live-build` dev container, and the disposable containers the docker-controller
+manages (the controller removes them on `SIGTERM` so the compose network is freed;
+the internal `thunderhead-disposable-internal` network is deleted too). Named
+volumes (cargo + target caches, `controller-token`, frontend `node_modules`) are
+kept. For the baked-image stack use `docker compose -f docker-compose.yml down`.
+
 ### Rebuilding the Image
 
 If you make changes to the source code, you'll need to rebuild the image:
@@ -385,11 +395,26 @@ docker build --no-cache -t thunderhead-backend ./backend
 
 ## Live reload (development)
 
-One command starts everything with live reload:
+`docker-compose.dev.yml` is symlinked as `docker-compose.override.yml`, so compose
+loads it automatically: one command starts everything with live reload and the same
+plain command stops it again.
 
 ```sh
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+docker compose up -d       # backend + frontend + docker-controller + live-build
+docker compose down        # stops and removes all of them, their networks, disposables
 ```
+
+The generated frontend/backend images are still the baked ones — the override swaps the
+frontend for the Vite dev server and adds the `live-build` service. The baked stack
+without live reload stays one explicit `-f` away:
+
+```sh
+docker compose -f docker-compose.yml up -d
+docker compose -f docker-compose.yml down
+```
+
+(`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d` still works
+and is what `./build.sh` uses.)
 
 - **Frontend**: Vite's dev server on the mounted `./frontend` (hot reload), port 3001.
 - **Backend**: the container runs the binary from `./backend/target/live-bin`
@@ -407,6 +432,20 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 On the host you can still run `./backend/live-build.sh [--watch]` yourself
 instead (same script; it publishes into the checkout it is run from).
 `./build.sh` builds the images and starts this same dev stack.
+
+### Untagged images
+
+Rebuilding an image tag (backend, KDE app image, `docker compose build`) leaves the
+previous image untagged (*dangling*) — the KDE app image is ~4 GB. Untagged images
+are not needed by anything, so they are removed automatically: the docker-controller
+prunes dangling images at startup and after every image it builds, and `./build.sh`
+runs `docker image prune -f` at the end. To reclaim manually (and see the space):
+
+```sh
+docker image prune -f      # untagged images only; tagged images are kept
+docker system df           # what is using disk (images, volumes, build cache)
+docker builder prune -f    # optional: build cache (rebuilds get slower once)
+```
 
 ### Resolvers
 

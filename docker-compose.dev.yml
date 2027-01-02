@@ -1,6 +1,17 @@
 # Development stack: everything live-reloads.
 #
-#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+# This file is symlinked as docker-compose.override.yml, so compose loads it
+# automatically for every plain `docker compose ...` command:
+#
+#   docker compose up -d      # starts backend + frontend + docker-controller + live-build
+#   docker compose down       # stops and removes all of them (and the networks)
+#
+# The baked-image stack (no live reload) is the explicit base file:
+#
+#   docker compose -f docker-compose.yml up -d
+#   docker compose -f docker-compose.yml down
+#
+# (Passing -f disables the automatic override.)
 #
 # - frontend: Vite dev server on the mounted ./frontend (hot reload), port 3001.
 # - backend:  the image's baked binary, overridden by ./backend/target/live-bin
@@ -10,7 +21,8 @@
 #             ./backend/target/live-bin. (On the host you can still run
 #             ./backend/live-build.sh --watch yourself instead — same script.)
 #
-# Plain `docker compose up -d` (without this file) runs the baked images.
+# `docker compose -f docker-compose.yml up -d` (without this file) runs the
+# baked images.
 services:
   frontend:
     build: !reset []

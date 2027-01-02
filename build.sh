@@ -20,4 +20,8 @@ docker build -t thunderhead-backend:latest ./backend
 docker build -t thunderhead-backend-dev:latest --target rustdev ./backend
 
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --no-build backend frontend docker-controller live-build
+
+# Rebuilding a tag leaves the previous image untagged (dangling) and unused:
+# remove those so repeated builds do not fill the disk (tagged images stay).
+docker image prune -f >/dev/null 2>&1 || true
 echo "done — backend on :8080, frontend on :3001, live rebuild on (docker compose logs -f live-build)"

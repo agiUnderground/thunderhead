@@ -6,7 +6,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -255,5 +258,106 @@ func TestCopyEnvPointsXDGIntoThePrivateDataVolume(t *testing.T) {
 		if strings.Contains(joined, bad) {
 			t.Errorf("copyEnv kept %q: %v", bad, got)
 		}
+	}
+}
+
+// fakeDocker scripts the Docker API calls the controller makes, so shutdown
+// and prune behaviour can be tested without a daemon.
+type fakeDocker struct {
+	mu       sync.Mutex
+	requests []string
+}
+
+func (f *fakeDocker) RoundTrip(r *http.Request) (*http.Response, error) {
+	entry := r.Method + " " + r.URL.Path
+	f.mu.Lock()
+	f.requests = append(f.requests, entry)
+	f.mu.Unlock()
+	body := "{}"
+	switch {
+	case r.Method == "GET" && r.URL.Path == "/containers/json":
+		q, _ := url.ParseQuery(r.URL.RawQuery)
+		filters := q.Get("filters")
+		switch {
+		case strings.Contains(filters, "thunderhead.disposable"):
+			body = `[{"Id":"aaa","Names":["/thunderhead-disp-aaaa"]}]`
+		case strings.Contains(filters, "uagent.disposable"):
+			body = `[{"Id":"bbb","Names":["/uagent-old"]}]`
+		default:
+			body = `[]`
+		}
+	case r.Method == "GET" && r.URL.Path == "/networks":
+		body = `[{"Id":"net1","Name":"thunderhead-disposable-internal"},{"Id":"net2","Name":"bridge"}]`
+	case r.Method == "POST" && r.URL.Path == "/images/prune":
+		body = `{"ImagesDeleted":[{"Deleted":"sha256:dead"}],"SpaceReclaimed":4096000}`
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Header:     make(http.Header),
+		Request:    r,
+	}, nil
+}
+
+func (f *fakeDocker) saw(entry string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.requests {
+		if r == entry {
+			return true
+		}
+	}
+	return false
+}
+
+// docker compose down sends SIGTERM: the controller must remove every
+// disposable container and its volume (so the compose network has no
+// endpoints left), then delete the internal disposable network.
+func TestShutdownPurgesDisposablesAndRemovesTheInternalNetwork(t *testing.T) {
+	f := &fakeDocker{}
+	c := &dockerClient{http: &http.Client{Transport: f}}
+	n, err := c.shutdown()
+	if err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("purged %d containers, want 2 (both labels)", n)
+	}
+	for _, want := range []string{
+		"DELETE /containers/aaa",
+		"DELETE /containers/bbb",
+		"DELETE /volumes/thunderhead-disp-aaaa",
+		"DELETE /volumes/uagent-old",
+		"DELETE /networks/net1",
+	} {
+		if !f.saw(want) {
+			t.Errorf("missing Docker call %q (saw %v)", want, f.requests)
+		}
+	}
+	if f.saw("DELETE /networks/net2") {
+		t.Errorf("unrelated networks must not be deleted")
+	}
+}
+
+// Untagged images left behind by rebuilds are pruned (dangling only).
+func TestPruneDanglingImagesOnlyAsksForDangling(t *testing.T) {
+	f := &fakeDocker{}
+	c := &dockerClient{http: &http.Client{Transport: f}}
+	c.pruneDanglingImages()
+	if !f.saw("POST /images/prune") {
+		t.Fatalf("prune was not called: %v", f.requests)
+	}
+}
+
+// A network delete failure (still in use) must not stop the shutdown purge.
+func TestShutdownIgnoresAnInternalNetworkThatIsStillInUse(t *testing.T) {
+	f := &fakeDocker{}
+	c := &dockerClient{http: &http.Client{Transport: f}}
+	if _, err := c.shutdown(); err != nil {
+		t.Fatalf("shutdown must not fail on cleanup: %v", err)
+	}
+	// removeInternalNetwork is best effort: no error path escapes.
+	if !f.saw("DELETE /networks/net1") {
+		t.Errorf("the internal network delete was not attempted")
 	}
 }

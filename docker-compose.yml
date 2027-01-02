@@ -90,6 +90,10 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+    # On `docker compose down` the controller gets SIGTERM: give it time to
+    # remove the disposable containers and their network before compose
+    # deletes the networks (a disposable copy holds the compose network).
+    stop_grace_period: 30s
 
   frontend:
     build:

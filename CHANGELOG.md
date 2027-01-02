@@ -2,6 +2,10 @@
 
 ### Unreleased
 
+#### Docker stack hygiene
+* **`docker compose down` stops and removes everything cleanly.** `docker-compose.dev.yml` is now symlinked as `docker-compose.override.yml`, so plain `docker compose up -d` / `docker compose down` include the `live-build` dev container (which used to keep the `thunderhead_default` network in use after a `down`). The docker-controller now handles `SIGTERM`/`SIGINT`: it removes every disposable container and private volume before exiting (compose waits up to `stop_grace_period: 30s`), then deletes the `thunderhead-disposable-internal` network, so disposable copies no longer hold the compose network either. The baked stack is `docker compose -f docker-compose.yml up -d` / `... down`.
+* **Untagged images are pruned.** docker-controller prunes dangling images at startup and after each image build (a retagged KDE app image is ~4 GB); `./build.sh` runs `docker image prune -f` at the end. Tagged images are kept.
+
 #### Config resilience
 * **Encrypted `config.json` survives disk corruption.** The encrypted config envelope is now written into a fixed 24064-byte erasure-coded container (`THCFG1`: 40 data + 6 parity 512-byte blocks, Reed–Solomon Cauchy over GF(256), per-block CRC32, duplicated header and CRC table): any 6 lost/corrupted blocks are rebuilt on read and the repaired file is written back; the AES-GCM tag still authenticates the payload. The previous good encrypted generation is kept as `config.json.prev` (plaintext is never rotated there) and a mirror copy is written on every save to `<data dir>/config.mirror`. When the main file is missing, truncated or beyond repair the backend falls back to the mirror, then `.prev`, restores `config.json` from it, and keeps the config locked until login. Legacy JSON envelopes and plaintext configs are still read. Tests cover block loss via parity, `.prev`/mirror fallback + healing, deleted-config recovery and wrong-password rejection, plus container unit tests (`th-config`, 28 tests).
 

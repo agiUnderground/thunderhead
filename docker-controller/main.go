@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -35,6 +36,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -407,6 +409,53 @@ func (c *dockerClient) purgeManaged() (int, error) {
 	return n, nil
 }
 
+// shutdown cleans up on docker compose down / docker stop: every disposable
+// container (and its private volume) is removed first, so the compose network
+// they joined has no endpoints left and can be removed, then the internal
+// disposable network is deleted when nothing is attached to it any more.
+func (c *dockerClient) shutdown() (int, error) {
+	n, err := c.purgeManaged()
+	c.removeInternalNetwork()
+	return n, err
+}
+
+// removeInternalNetwork deletes the internal disposable network (best effort:
+// it is re-created on demand by ensureInternalNetwork, and a network that is
+// still in use stays until the containers on it are gone).
+func (c *dockerClient) removeInternalNetwork() {
+	var list []networkInspect
+	if err := c.do("GET", "/networks", nil, &list); err != nil {
+		return
+	}
+	for _, n := range list {
+		if n.Name != internalNetworkName {
+			continue
+		}
+		if err := c.do("DELETE", "/networks/"+n.ID, nil, nil); err == nil {
+			log.Printf("removed the %s network", internalNetworkName)
+		}
+	}
+}
+
+// pruneDanglingImages removes untagged images that no container uses, the
+// leftovers of rebuilds (a retagged KDE app image is ~4 GB). Docker only
+// calls an image dangling when it has no tag and no child, so nothing needed
+// is ever touched; the error is only logged.
+func (c *dockerClient) pruneDanglingImages() {
+	var res struct {
+		ImagesDeleted  []map[string]string `json:"ImagesDeleted"`
+		SpaceReclaimed int64               `json:"SpaceReclaimed"`
+	}
+	filters := url.QueryEscape(`{"dangling":["true"]}`)
+	if err := c.do("POST", "/images/prune?filters="+filters, nil, &res); err != nil {
+		log.Printf("pruning dangling images: %v", err)
+		return
+	}
+	if len(res.ImagesDeleted) > 0 || res.SpaceReclaimed > 0 {
+		log.Printf("pruned %d dangling image layer(s), reclaimed %.1f MB", len(res.ImagesDeleted), float64(res.SpaceReclaimed)/(1<<20))
+	}
+}
+
 func (c *dockerClient) remove(id string) error {
 	return c.do("DELETE", "/containers/"+id+"?force=1&v=1", nil, nil)
 }
@@ -631,6 +680,9 @@ func (c *dockerClient) buildLocked(tag, dockerfile string, extra url.Values) err
 		return fmt.Errorf("build %s: the image did not appear", tag)
 	}
 	log.Printf("built image %s", tag)
+	// The tag now points at the new image; the one it replaced is untagged
+	// and unused — free it instead of leaving it dangling on disk.
+	c.pruneDanglingImages()
 	return nil
 }
 
@@ -1000,6 +1052,24 @@ func main() {
 		log.Printf("purging disposable containers (attempt %d): %v", attempt, err)
 		time.Sleep(2 * time.Second)
 	}
+	// Untagged leftovers of previous rebuilds are not needed: free the disk.
+	go d.pruneDanglingImages()
+
+	// docker compose down / docker stop sends SIGTERM: remove the disposable
+	// containers and their network before exiting, so the stack goes down
+	// cleanly (no container holding the compose network, nothing left behind).
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		sig := <-sigs
+		log.Printf("received %v: shutting down", sig)
+		if n, err := d.shutdown(); err != nil {
+			log.Printf("shutdown purge: %v", err)
+		} else if n > 0 {
+			log.Printf("purged %d disposable container(s) on shutdown", n)
+		}
+		os.Exit(0)
+	}()
 
 	mux := http.NewServeMux()
 	// The other desktop's image is built in the background at startup, so
