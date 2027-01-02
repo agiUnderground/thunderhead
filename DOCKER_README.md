@@ -115,9 +115,10 @@ a token in the config file wins over the environment. The token is never returne
 the API (only whether it is set and its last four characters).
 
 `config.json` at rest holds API keys and the bot token: it is encrypted with the
-owner account's password. After a backend restart it unlocks at the first UI login
-of that account; until then the environment / CLI overrides apply and the LLM
-providers have no keys.
+password of the account that logged in when it was plaintext (the first login
+after install encrypts it). After a backend restart it unlocks at the next UI
+login with that password; until then the environment / CLI overrides apply and the
+LLM providers have no keys.
 
 ### Persistent Storage & Config File
 
@@ -125,12 +126,14 @@ Docker Compose mounts the host's XDG base directories into the backend container
 
 | Host (`XDG_*_HOME` overrides the default) | Container | Contents |
 | --- | --- | --- |
-| `~/.config/thunderhead` | `/root/.config/thunderhead` | `config.json` |
-| `~/.local/share/thunderhead` | `/root/.local/share/thunderhead` | `thunderhead.db`, `concept-space.db`, `concept-space/`, `artifacts/`, `models/` |
-| `~/.local/state/thunderhead` | `/root/.local/state/thunderhead` | `logs/` (session logs) |
-| `~/.cache/thunderhead` | `/root/.cache/thunderhead` | regenerable caches |
+| `~/.config/thunderhead` | `/root/.config/thunderhead` | `users/<hash>/config.json` (per account) |
+| `~/.local/share/thunderhead` | `/root/.local/share/thunderhead` | `thunderhead.db` (shared accounts/workspaces DB) + `users/<hash>/{concept-space.db, concept-space/, artifacts/, models/}` |
+| `~/.local/state/thunderhead` | `/root/.local/state/thunderhead` | `users/<hash>/{logs/, telegram-owner}` |
+| `~/.cache/thunderhead` | `/root/.cache/thunderhead` | `users/<hash>/` regenerable caches |
 
-Nothing is kept inside the repository directory. The container honours `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`; `DATA_DIR` / `CONFIG_PATH` / `ARTIFACTS_DIR` still work as single-root overrides.
+**Per-account directories.** Each Thunderhead account gets its own directories under every XDG root: `<root>/users/<hash>/`, where `<hash>` is the first 16 bytes of SHA-256("thunderhead-user:<username>") as 32 lowercase hex characters (deterministic, filesystem-safe — no separators, no case folding). The account is activated at login (the last logged-in account is the active one for the single-desktop backend); its `config.json`, concept-space database, artifacts, models, session logs and Telegram owner file live there. The shared accounts database `~/.local/share/thunderhead/thunderhead.db` (users, workspaces, inventory, auth sessions) stays in the base directory. The first login after the per-account layout existed moves the pre-account config/data into that account (the config only when the password opens it).
+
+Nothing is kept inside the repository directory. The container honours `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`; `DATA_DIR` / `CONFIG_PATH` / `ARTIFACTS_DIR` still work as single-root overrides (an account's directories hang under that root too).
 
 ## Accessing the Application
 
