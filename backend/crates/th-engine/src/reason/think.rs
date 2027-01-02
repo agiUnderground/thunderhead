@@ -559,6 +559,18 @@ impl Runner {
                                 && !self.covered_by_panel(&obs_now, w.rect)
                                 && inst.rect.overlaps(&w.rect)
                             {
+                                // The window manager names the window at this
+                                // place: when it is another program's window
+                                // it is not this program's — a pixel patch of
+                                // the program (on a frame where its windows
+                                // are already gone) must not pull a neighbour
+                                // into the close ("close the terminal" closed
+                                // the calculator beside it too).
+                                if let Some(xw) = self.x11_window_for(&obs_now, &w) {
+                                    if !self.window_names_program(&xw, &program_id) {
+                                        continue;
+                                    }
+                                }
                                 targets.push(w);
                             }
                         }
