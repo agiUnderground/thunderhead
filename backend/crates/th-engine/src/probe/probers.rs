@@ -421,111 +421,229 @@ pub struct NameMatch {
     pub score: f64,
 }
 
+/// The tokens of an alias and each token's runes, cached: the concept space's
+/// aliases are the same on every label of a screen, and the same alias always
+/// tokenizes to the same words (`tokenize` is a pure function of the text).
+thread_local! {
+    static ALIAS_TOKENS: std::cell::RefCell<HashMap<String, Vec<Vec<char>>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
 /// Tells which concepts the words of a reading name: every word of one of the
 /// concept's aliases must be read in one of the label's words.
 pub fn match_names(words: &[Vec<GlyphItem>], g: &Graph) -> Vec<NameMatch> {
-    let mut out: Vec<NameMatch> = Vec::new();
-    for c in g.concepts() {
-        if c.hidden
-            || c.kind == KIND_ACTION
-            || c.kind == KIND_RELATION
-            || c.kind == KIND_TIME
-            || c.aliases.is_empty()
-        {
-            continue;
-        }
-        let (mut best, mut best_alias) = (0.0, String::new());
-        let mut text = String::new();
-        for w in words {
-            for it in w {
-                if it.s.best != '\0' {
-                    text.push(it.s.best);
-                }
+    // The label's text is the same for every concept: build it once.
+    let mut text = String::new();
+    for w in words {
+        for it in w {
+            if it.s.best != '\0' {
+                text.push(it.s.best);
             }
-            text.push(' ');
         }
-        for alias in &c.aliases {
-            let tokens = tokenize(alias);
-            if tokens.is_empty() {
-                // A symbol alias ("+", "=", "×") has no word tokens: it is
-                // the whole reading of a one-symbol label.
-                if alias.len() <= 2 && text.trim() == alias {
-                    let sc = glyph_confidence(words);
-                    if sc > best {
-                        best = sc;
-                        best_alias = alias.clone();
-                    }
-                }
+        text.push(' ');
+    }
+    let text_trim = text.trim();
+    let glyph_conf = glyph_confidence(words);
+    // Per glyph and ASCII rune the posterior `letter_score` looks up: an array
+    // read in the alignment DP instead of a HashMap probe per cell.
+    let tables: Vec<Vec<[f64; 128]>> = words.iter().map(|w| letter_tables(w)).collect();
+    let nwords = words.len();
+    // The concept space's aliases are the same on every label of a screen, and
+    // the same alias always tokenizes to the same words (`tokenize` is a pure
+    // function of the text): their tokens and runes are cached across calls.
+    ALIAS_TOKENS.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let mut out: Vec<NameMatch> = Vec::new();
+        for c in g.concepts() {
+            if c.hidden
+                || c.kind == KIND_ACTION
+                || c.kind == KIND_RELATION
+                || c.kind == KIND_TIME
+                || c.aliases.is_empty()
+            {
                 continue;
             }
-            if tokens.len() > words.len() {
-                continue;
-            }
-            let mut total = 0.0;
-            let mut ok = true;
-            for tok in &tokens {
-                let runes: Vec<char> = tok.chars().collect();
-                // The token is looked for in each word of the label and in each
-                // pair of adjacent words (a capital may be cut off its word).
-                let (mut best_tok, mut best_len) = (0.0, 0usize);
-                let mut consider = |w: &[GlyphItem]| {
-                    if ((w.len() as i32) - (runes.len() as i32)).abs() > 1 && runes.len() > 2 {
-                        return;
+            let (mut best, mut best_alias) = (0.0, String::new());
+            for alias in &c.aliases {
+                if !cache.contains_key(alias.as_str()) {
+                    if cache.len() >= 32768 {
+                        cache.clear();
                     }
-                    let sc = align_score(w, &runes);
-                    if sc > best_tok {
-                        best_tok = sc;
-                        best_len = w.len();
+                    let toks: Vec<Vec<char>> =
+                        tokenize(alias).iter().map(|t| t.chars().collect()).collect();
+                    cache.insert(alias.clone(), toks);
+                }
+                let tokens = &cache[alias.as_str()];
+                let sc = if tokens.is_empty() {
+                    // A symbol alias ("+", "=", "×") has no word tokens: it is
+                    // the whole reading of a one-symbol label.
+                    if alias.len() <= 2 && text_trim == alias {
+                        glyph_conf
+                    } else {
+                        0.0
                     }
+                } else if tokens.len() > nwords {
+                    0.0
+                } else {
+                    let mut total = 0.0;
+                    let mut ok = true;
+                    for runes in tokens.iter() {
+                        // The token is looked for in each word of the label and
+                        // in each pair of adjacent words (a capital may be cut
+                        // off its word).
+                        let (mut best_tok, mut best_len) = (0.0, 0usize);
+                        let fits = |len: usize| -> bool {
+                            !(((len as i32) - (runes.len() as i32)).abs() > 1 && runes.len() > 2)
+                        };
+                        let ascii = runes.iter().all(|r| (*r as u32) < 128);
+                        for (i, w) in words.iter().enumerate() {
+                            if fits(w.len()) {
+                                let sc = if ascii {
+                                    align_score_tables(&tables[i], &[], runes)
+                                } else {
+                                    align_score(w, runes)
+                                };
+                                if sc > best_tok {
+                                    best_tok = sc;
+                                    best_len = w.len();
+                                }
+                            }
+                            if i + 1 < nwords {
+                                // The joined pair is only scored when its
+                                // length can fit the token at all (it is cut
+                                // off at one glyph): no Vec is built for the
+                                // far longer or shorter ones.
+                                let joined_len = w.len() + words[i + 1].len();
+                                if fits(joined_len) {
+                                    let sc = if ascii {
+                                        align_score_tables(&tables[i], &tables[i + 1], runes)
+                                    } else {
+                                        let mut joined: Vec<GlyphItem> =
+                                            Vec::with_capacity(joined_len);
+                                        joined.extend_from_slice(w);
+                                        joined.extend_from_slice(&words[i + 1]);
+                                        align_score(&joined, runes)
+                                    };
+                                    if sc > best_tok {
+                                        best_tok = sc;
+                                        best_len = joined_len;
+                                    }
+                                }
+                            }
+                        }
+                        // A short word is easily read into garbage; a word read
+                        // with another length must fit all the better.
+                        let mut need: f64 = 0.64;
+                        if runes.len() > 5 {
+                            need = 0.6;
+                        }
+                        if runes.len() == 1 && !runes[0].is_alphabetic() {
+                            need = 0.5; // a digit or a sign read by its masks: a reading of one glyph is all there is
+                        }
+                        if best_len != runes.len() {
+                            need = need.max(0.68);
+                        }
+                        if best_tok < need {
+                            ok = false;
+                            break;
+                        }
+                        total += best_tok;
+                    }
+                    if ok { total / tokens.len() as f64 } else { 0.0 }
                 };
-                for (i, w) in words.iter().enumerate() {
-                    consider(w);
-                    if i + 1 < words.len() {
-                        let mut joined: Vec<GlyphItem> = w.clone();
-                        joined.extend(words[i + 1].iter().cloned());
-                        consider(&joined);
-                    }
-                }
-                // A short word is easily read into garbage; a word read with
-                // another length must fit all the better.
-                let mut need: f64 = 0.64;
-                if runes.len() > 5 {
-                    need = 0.6;
-                }
-                if runes.len() == 1 && !runes[0].is_alphabetic() {
-                    need = 0.5; // a digit or a sign read by its masks: a reading of one glyph is all there is
-                }
-                if best_len != runes.len() {
-                    need = need.max(0.68);
-                }
-                if best_tok < need {
-                    ok = false;
-                    break;
-                }
-                total += best_tok;
-            }
-            if ok {
-                let sc = total / tokens.len() as f64;
                 if sc > best {
                     best = sc;
                     best_alias = alias.clone();
                 }
             }
+            if best > 0.0 {
+                out.push(NameMatch {
+                    concept_id: c.id.clone(),
+                    alias: best_alias,
+                    score: round(best, 3.0),
+                });
+            }
         }
-        if best > 0.0 {
-            out.push(NameMatch {
-                concept_id: c.id.clone(),
-                alias: best_alias,
-                score: round(best, 3.0),
-            });
+        out.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        out
+    })
+}
+
+/// The per-glyph table of `letter_score`: for each ASCII rune the best
+/// posterior of it or its other case, copied out of the glyph's map once
+/// (the alignment DP reads an array instead of hashing into the map for
+/// every cell). Same values as `letter_score` gives for an ASCII char.
+fn letter_tables(items: &[GlyphItem]) -> Vec<[f64; 128]> {
+    let mut table: Vec<[f64; 128]> = Vec::with_capacity(items.len());
+    for it in items {
+        let mut row = [0.0f64; 128];
+        for (&r, &p) in it.s.s.iter() {
+            let c = r as u32;
+            if c >= 128 {
+                continue;
+            }
+            if p > row[c as usize] {
+                row[c as usize] = p;
+            }
+            let alt = match r {
+                'a'..='z' => (r as u8 - (b'a' - b'A')) as char,
+                'A'..='Z' => (r as u8 + (b'a' - b'A')) as char,
+                _ => r,
+            };
+            let a = alt as usize;
+            if p > row[a] {
+                row[a] = p;
+            }
         }
+        table.push(row);
     }
-    out.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    out
+    table
+}
+
+/// The alignment DP of `align_score` over two runs of precomputed glyph
+/// tables (one word, or a word followed by the next one): the same cells and
+/// the same arithmetic, with an array read per cell instead of a map probe.
+fn align_score_tables(first: &[[f64; 128]], second: &[[f64; 128]], word: &[char]) -> f64 {
+    const GAP: f64 = -0.35;
+    let n = first.len() + second.len();
+    let l = word.len();
+    const STACK_COLS: usize = 64;
+    let cols = l + 1;
+    let mut stack_prev = [0.0f64; STACK_COLS];
+    let mut stack_cur = [0.0f64; STACK_COLS];
+    let mut heap_prev = Vec::new();
+    let mut heap_cur = Vec::new();
+    let (mut prev, mut cur): (&mut [f64], &mut [f64]) = if cols <= STACK_COLS {
+        (&mut stack_prev[..cols], &mut stack_cur[..cols])
+    } else {
+        heap_prev.resize(cols, 0.0);
+        heap_cur.resize(cols, 0.0);
+        (&mut heap_prev[..], &mut heap_cur[..])
+    };
+    for j in 1..=l {
+        prev[j] = prev[j - 1] + GAP;
+    }
+    for row in first.iter().chain(second.iter()) {
+        cur[0] = prev[0] + GAP;
+        for j in 1..=l {
+            let mut best = prev[j - 1] + row[word[j - 1] as usize];
+            let v = prev[j] + GAP;
+            if v > best {
+                best = v;
+            }
+            let v = cur[j - 1] + GAP;
+            if v > best {
+                best = v;
+            }
+            cur[j] = best;
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[l] / n.max(l) as f64
 }
 
 /// Reports a label that is really window chrome: a window button's glyph
@@ -886,36 +1004,75 @@ impl Pixels {
             }
         }
         sp.bg = dominant_of(&samples, 24).color;
-        for y in r.y0..r.y1 {
-            sp.rows.push(y);
-            let mut content = 0;
-            for x in r.x0..r.x1 {
-                if !similar(self.at(x, y), sp.bg, 48) {
-                    content += 1;
+        let bulk = self.bulk_frame().map(|f| (f, self.obs.w as usize));
+        let bg = sp.bg;
+        if let Some((frame, sw)) = bulk {
+            for y in r.y0..r.y1 {
+                sp.rows.push(y);
+                let mut content = 0;
+                let row = y as usize * sw + r.x0 as usize;
+                for x in 0..r.w() as usize {
+                    if !similar(frame[row + x], bg, 48) {
+                        content += 1;
+                    }
+                }
+                if content >= r.w() * 95 / 100 && r.w() >= 8 {
+                    sp.line.insert(y);
                 }
             }
-            if content >= r.w() * 95 / 100 && r.w() >= 8 {
-                sp.line.insert(y);
+            self.add_reads((r.w() * r.h()) as usize);
+        } else {
+            for y in r.y0..r.y1 {
+                sp.rows.push(y);
+                let mut content = 0;
+                for x in r.x0..r.x1 {
+                    if !similar(self.at(x, y), bg, 48) {
+                        content += 1;
+                    }
+                }
+                if content >= r.w() * 95 / 100 && r.w() >= 8 {
+                    sp.line.insert(y);
+                }
             }
         }
         sp.count = vec![0; sp.cols as usize];
         sp.y_min = vec![-1; sp.cols as usize];
         sp.y_max = vec![0; sp.cols as usize];
-        for &y in &sp.rows {
-            if sp.line.contains(&y) {
-                continue;
-            }
-            for j in 0..sp.cols {
-                let x = r.x0 + j;
-                if similar(self.at(x, y), sp.bg, 48) {
+        if let Some((frame, sw)) = bulk {
+            let ncols = sp.cols as usize;
+            for &y in &sp.rows {
+                if sp.line.contains(&y) {
                     continue;
                 }
-                sp.count[j as usize] += 1;
-                if sp.y_min[j as usize] < 0 || y < sp.y_min[j as usize] {
-                    sp.y_min[j as usize] = y;
+                let row = y as usize * sw + r.x0 as usize;
+                for j in 0..ncols {
+                    if !similar(frame[row + j], bg, 48) {
+                        sp.count[j] += 1;
+                        if sp.y_min[j] < 0 {
+                            sp.y_min[j] = y;
+                        }
+                        sp.y_max[j] = y;
+                    }
                 }
-                if y > sp.y_max[j as usize] {
-                    sp.y_max[j as usize] = y;
+            }
+            self.add_reads(sp.rows.len() * ncols);
+        } else {
+            for &y in &sp.rows {
+                if sp.line.contains(&y) {
+                    continue;
+                }
+                for j in 0..sp.cols {
+                    let x = r.x0 + j;
+                    if similar(self.at(x, y), bg, 48) {
+                        continue;
+                    }
+                    sp.count[j as usize] += 1;
+                    if sp.y_min[j as usize] < 0 || y < sp.y_min[j as usize] {
+                        sp.y_min[j as usize] = y;
+                    }
+                    if y > sp.y_max[j as usize] {
+                        sp.y_max[j as usize] = y;
+                    }
                 }
             }
         }
@@ -955,18 +1112,38 @@ impl Pixels {
         sp.count = vec![0; sp.cols as usize];
         sp.y_min = vec![-1; sp.cols as usize];
         sp.y_max = vec![0; sp.cols as usize];
-        for j in 0..sp.cols {
-            let x = r.x0 + j * stride;
+        // Row-major (the frame is row-major): the same counts and extents per
+        // column, without walking the buffer by column.
+        if let Some(frame) = self.bulk_frame() {
+            let sw = self.obs.w as usize;
+            let ncols = sp.cols as usize;
             for &y in &sp.rows {
-                if similar(self.at(x, y), bg, tol) {
-                    continue;
+                let row = y as usize * sw;
+                let mut x = r.x0;
+                for j in 0..ncols {
+                    if !similar(frame[row + x as usize], bg, tol) {
+                        sp.count[j] += 1;
+                        if sp.y_min[j] < 0 {
+                            sp.y_min[j] = y;
+                        }
+                        sp.y_max[j] = y;
+                    }
+                    x += stride;
                 }
-                sp.count[j as usize] += 1;
-                if sp.y_min[j as usize] < 0 || y < sp.y_min[j as usize] {
-                    sp.y_min[j as usize] = y;
-                }
-                if y > sp.y_max[j as usize] {
-                    sp.y_max[j as usize] = y;
+            }
+            self.add_reads(sp.rows.len() * ncols);
+        } else {
+            for &y in &sp.rows {
+                for j in 0..sp.cols as usize {
+                    let x = r.x0 + j as i32 * stride;
+                    if similar(self.at(x, y), bg, tol) {
+                        continue;
+                    }
+                    sp.count[j] += 1;
+                    if sp.y_min[j] < 0 {
+                        sp.y_min[j] = y;
+                    }
+                    sp.y_max[j] = y;
                 }
             }
         }
@@ -1819,64 +1996,95 @@ pub fn text_bands(px: &Pixels, pr: Rect, bg: Rgb) -> Vec<Rect> {
     // the page, yet it runs through every row of the table: without catching
     // it every row of the table looks like it carries ink and the whole table
     // is read as one line (its rows lost). They are not text.
-    let mut col_ink = vec![0i32; cols as usize];
-    let mut col_rule = vec![false; cols as usize];
     let nrows = pr.h();
     // The band scan samples two pixels per column over the whole area: read
     // the frame buffer directly when no overlay or pixel recording applies.
-    let fast = px.hide.is_empty() && !obs.space().is_some_and(|s| s.record_pixels());
+    let bulk = px.bulk_frame().map(|f| (f, obs.w));
+    let fast = bulk.is_some();
     let sw = obs.w;
-    let frame = &obs.pix;
-    for i in 0..cols {
-        let x = pr.x0 + i * 2;
-        let (mut n, mut run, mut best, mut best_y) = (0i32, 0i32, 0i32, 0i32);
-        let mut y = pr.y0;
-        while y < pr.y1 {
-            let d = if fast {
-                dist(frame[(y * sw + x) as usize], bg)
-            } else {
-                dist(px.at(x, y), bg)
-            };
-            if d > 48 {
-                n += 1;
-                run += 1;
-                if run > best {
-                    best = run;
-                    best_y = y - run / 2;
+    let frame = bulk.map(|(f, _)| f).unwrap_or(&obs.pix[..]);
+    // Row-major: the frame is row-major, so a column walk misses the cache on
+    // every sample. Per column the same ink count and longest ink run as a
+    // column walk would give.
+    let ncols = cols as usize;
+    let mut col_ink = vec![0i32; ncols];
+    let mut col_run = vec![0i32; ncols];
+    let mut col_best = vec![0i32; ncols];
+    let mut col_best_y = vec![0i32; ncols];
+    if fast {
+        for y in pr.y0..pr.y1 {
+            let row = (y * sw + pr.x0) as usize;
+            let mut i = 0usize;
+            while i < ncols {
+                if dist(frame[row + i * 2], bg) > 48 {
+                    col_ink[i] += 1;
+                    col_run[i] += 1;
+                    if col_run[i] > col_best[i] {
+                        col_best[i] = col_run[i];
+                        col_best_y[i] = y - col_run[i] / 2;
+                    }
+                } else {
+                    col_run[i] = 0;
                 }
-            } else {
-                run = 0;
+                i += 1;
             }
-            y += 1;
         }
-        col_ink[i as usize] = n;
+    } else {
+        for y in pr.y0..pr.y1 {
+            let mut i = 0usize;
+            while i < ncols {
+                if dist(px.at(pr.x0 + i as i32 * 2, y), bg) > 48 {
+                    col_ink[i] += 1;
+                    col_run[i] += 1;
+                    if col_run[i] > col_best[i] {
+                        col_best[i] = col_run[i];
+                        col_best_y[i] = y - col_run[i] / 2;
+                    }
+                } else {
+                    col_run[i] = 0;
+                }
+                i += 1;
+            }
+        }
+    }
+    let mut col_rule = vec![false; ncols];
+    let mut keep: Vec<i32> = Vec::with_capacity(ncols);
+    for i in 0..ncols {
+        let x = pr.x0 + i as i32 * 2;
         // A vertical rule is a long unbroken run of ink that is narrow across
         // (a table's border, a frame) — never a filled bar or a box, whose
         // ink run is as wide as the page.
-        col_rule[i as usize] = best >= 40 && narrow_ink(px, x, best_y, bg, 48);
+        col_rule[i] = col_best[i] >= 40 && narrow_ink(px, x, col_best_y[i], bg, 48);
+        if !(col_ink[i] * 100 >= nrows * 60 || col_rule[i]) {
+            keep.push(x);
+        }
     }
-    let border = |i: usize| -> bool { col_ink[i] * 100 >= nrows * 60 || col_rule[i] };
+    let limit = cols * 92 / 100;
     let mut out: Vec<Rect> = Vec::new();
     let (mut run, mut blank) = (-1i32, 0i32);
     let mut y = pr.y0;
     while y < pr.y1 {
         let mut n = 0i32;
-        for i in 0..cols {
-            if border(i as usize) {
-                continue;
+        if fast {
+            let row = (y * sw) as usize;
+            for &x in &keep {
+                if dist(frame[row + x as usize], bg) > 48 {
+                    n += 1;
+                    if n > limit {
+                        break;
+                    }
+                }
             }
-            let d = if fast {
-                dist(frame[(y * sw + pr.x0 + i * 2) as usize], bg)
-            } else {
-                dist(px.at(pr.x0 + i * 2, y), bg)
-            };
-            if d > 48 {
-                n += 1;
+        } else {
+            for &x in &keep {
+                if dist(px.at(x, y), bg) > 48 {
+                    n += 1;
+                }
             }
         }
         // A row with a solid bar across most of the window is a rule or a
         // filled control, not text.
-        let texty = n >= 1 && n <= cols * 92 / 100;
+        let texty = n >= 1 && n <= limit;
         if texty {
             if run < 0 {
                 run = y;
@@ -7782,5 +7990,48 @@ mod text_button_tests {
         let got = four.detail_string("text");
         assert_eq!(got, "4", "4 button reads {got:?}");
         assert!(four.detail_bool("named"), "4 button not named");
+    }
+}
+
+#[cfg(test)]
+mod v1_align_equiv_tests {
+    use super::*;
+
+    #[test]
+    fn table_alignment_matches_align_score() {
+        let mut seed = 0x9e3779b9u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f64 / 16777216.0
+        };
+        let alphabet: Vec<char> = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.,".chars().collect();
+        for _ in 0..200 {
+            let n = 1 + (rnd() * 8.0) as usize;
+            let mut items: Vec<GlyphItem> = Vec::new();
+            for _ in 0..n {
+                let mut m: HashMap<char, f64> = HashMap::new();
+                for &c in &alphabet {
+                    if rnd() < 0.3 {
+                        m.insert(c, rnd());
+                    }
+                }
+                items.push(GlyphItem {
+                    s: GlyphScores { best: '\0', conf: 0.0, s: m, ..Default::default() },
+                    ..Default::default()
+                });
+            }
+            let table = letter_tables(&items);
+            let l = 1 + (rnd() * 8.0) as usize;
+            let word: Vec<char> = (0..l).map(|_| alphabet[(rnd() * alphabet.len() as f64) as usize % alphabet.len()]).collect();
+            assert_eq!(align_score_tables(&table, &[], &word), align_score(&items, &word), "single {word:?}");
+            // the joined pair path: split at a midpoint and compare with the concatenated items
+            if n >= 2 {
+                let split = n / 2;
+                let (a, b) = items.split_at(split);
+                let ta = letter_tables(a);
+                let tb = letter_tables(b);
+                assert_eq!(align_score_tables(&ta, &tb, &word), align_score(&items, &word), "pair {word:?}");
+            }
+        }
     }
 }

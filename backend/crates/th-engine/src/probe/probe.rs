@@ -32,6 +32,9 @@ pub struct Pixels {
     /// never read as the thing's.
     pub(crate) hide: Vec<Rect>,
     pub(crate) hide_rgb: Rgb,
+    /// Whether the space records individual pixel reads (debug overlay); read
+    /// once when the reader is made so `at` stays a bounds check and a load.
+    record: bool,
 }
 
 impl std::fmt::Debug for Pixels {
@@ -49,6 +52,7 @@ impl std::fmt::Debug for Pixels {
 impl Pixels {
     /// An instrumented reader over `obs` attributed to the prober `prober`.
     pub fn new(obs: Arc<Observation>, prober: impl Into<String>) -> Pixels {
+        let record = obs.space().is_some_and(|s| s.record_pixels());
         Pixels {
             obs,
             prober: prober.into(),
@@ -57,6 +61,7 @@ impl Pixels {
             digits_only: false,
             hide: Vec::new(),
             hide_rgb: Rgb::default(),
+            record,
         }
     }
 
@@ -76,6 +81,7 @@ impl Pixels {
     }
 
     /// The colour at (x, y); reads outside the frame are black.
+    #[inline]
     pub fn at(&self, x: i32, y: i32) -> Rgb {
         let obs = &self.obs;
         if x < 0 || y < 0 || x >= obs.w || y >= obs.h {
@@ -90,10 +96,22 @@ impl Pixels {
             }
         }
         self.add_reads(1);
-        if obs.space().is_some_and(|s| s.record_pixels()) {
+        if self.record {
             obs.record_read(x, y, &self.prober);
         }
         obs.pix.get((y * obs.w + x) as usize).copied().unwrap_or_default()
+    }
+
+    /// The frame's pixel buffer for bulk scans, when no overlay hides any
+    /// pixels and reads are not being recorded (debug overlay): callers read
+    /// the slice directly and add the read count with [`Pixels::add_reads`].
+    #[inline]
+    pub fn bulk_frame(&self) -> Option<&[Rgb]> {
+        if self.hide.is_empty() && !self.record {
+            Some(&self.obs.pix)
+        } else {
+            None
+        }
     }
 
     /// The number of pixels read so far.

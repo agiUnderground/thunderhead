@@ -19,11 +19,14 @@ pub fn to_rgb(img: &Frame) -> (Vec<Rgb>, i32, i32) {
     let w = img.w as i32;
     let h = img.h as i32;
     let n = (w.max(0) as usize) * (h.max(0) as usize);
-    let mut pix = Vec::with_capacity(n);
-    for c in img.data.chunks_exact(4).take(n) {
-        pix.push(Rgb::new(c[0], c[1], c[2]));
+    // The destination is filled by index (no per-pixel capacity check) and the
+    // frame read four bytes at a time, so the conversion vectorises.
+    let mut pix = vec![Rgb::default(); n];
+    let data = &img.data;
+    let m = n.min(data.len() / 4);
+    for (dst, c) in pix[..m].iter_mut().zip(data.chunks_exact(4)) {
+        *dst = Rgb::new(c[0], c[1], c[2]);
     }
-    pix.resize(n, Rgb::default());
     (pix, w, h)
 }
 
@@ -35,7 +38,20 @@ pub fn same_image(a: &Arc<Frame>, b: &Arc<Frame>) -> bool {
 
 /// Whether two pixel buffers hold the same colours.
 pub fn pix_equal(a: &[Rgb], b: &[Rgb]) -> bool {
-    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x == y)
+    if a.len() != b.len() {
+        return false;
+    }
+    if a.is_empty() {
+        return true;
+    }
+    // Rgb is three bytes with no padding (`#[repr(C)]`): compare the raw
+    // bytes so the check is a memcmp instead of a per-pixel loop.
+    debug_assert_eq!(std::mem::size_of::<Rgb>(), 3);
+    // SAFETY: Rgb is three `u8` fields and nothing else; `a.len() * 3` bytes
+    // are initialised and live for the borrow.
+    let ab = unsafe { std::slice::from_raw_parts(a.as_ptr() as *const u8, a.len() * 3) };
+    let bb = unsafe { std::slice::from_raw_parts(b.as_ptr() as *const u8, b.len() * 3) };
+    ab == bb
 }
 
 /// Whether two colours are within `tol` on every channel.

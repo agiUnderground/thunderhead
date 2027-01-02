@@ -142,8 +142,10 @@ impl Rect {
     }
 }
 
-/// An 8-bit RGB colour.
+/// An 8-bit RGB colour (three bytes, no padding: `#[repr(C)]` pins the
+/// layout so raw byte comparisons are valid).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(C)]
 pub struct Rgb {
     pub r: u8,
     pub g: u8,

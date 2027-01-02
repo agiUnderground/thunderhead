@@ -57,31 +57,102 @@ pub fn region_entropy(img: &Observation, r: Rect, step: i32) -> f64 {
     region_entropy_pix(&img.pix, img.w, img.h, r, step)
 }
 
+/// First sample >= lo on the stride grid that starts at `start` (the sampled
+/// points stay on `start + k*step`, only the out-of-frame ones are skipped).
+#[inline]
+fn first_on_grid(start: i32, step: i32, lo: i32) -> i32 {
+    if start >= lo {
+        return start;
+    }
+    start + ((lo - start + step - 1) / step) * step
+}
+
+/// A reusable 512-bucket histogram (a 9-bit colour class: 3 bits per
+/// channel) for the entropy scan: no per-tile clearing, no map hashing.
+struct EntHist {
+    counts: [i32; 512],
+    stamp: [u32; 512],
+    epoch: u32,
+    touched: Vec<u16>,
+}
+
+impl EntHist {
+    fn new() -> EntHist {
+        EntHist { counts: [0; 512], stamp: [0; 512], epoch: 0, touched: Vec::with_capacity(64) }
+    }
+    #[inline]
+    fn next_epoch(&mut self) -> u32 {
+        let e = self.epoch.wrapping_add(1);
+        if e == 0 {
+            self.stamp = [0; 512];
+            self.epoch = 1;
+            1
+        } else {
+            self.epoch = e;
+            e
+        }
+    }
+}
+
+thread_local! {
+    static ENT_HIST: std::cell::RefCell<EntHist> = std::cell::RefCell::new(EntHist::new());
+    static DOM_HIST: std::cell::RefCell<DomHist> = std::cell::RefCell::new(DomHist::new());
+}
+
 /// `region_entropy` over a raw RGB buffer.
 pub(crate) fn region_entropy_pix(pix: &[Rgb], w: i32, h: i32, r: Rect, step: i32) -> f64 {
     if r.is_empty() {
         return 0.0;
     }
     let step = if step < 1 { 1 } else { step };
-    // A 9-bit colour class (3 bits per channel) is at most 512 buckets: a
-    // fixed histogram keeps the per-pixel inner loop off the map runtime.
-    let mut hist = [0i32; 512];
-    let mut n = 0i32;
-    let mut y = r.y0;
-    while y < r.y1 {
-        let mut x = r.x0;
-        while x < r.x1 {
-            if x >= 0 && y >= 0 && x < w && y < h {
-                let c = pix[(y * w + x) as usize];
-                let k = ((c.r >> 5) as usize) << 6 | ((c.g >> 5) as usize) << 3 | ((c.b >> 5) as usize);
-                hist[k] += 1;
-                n += 1;
-            }
-            x += step;
-        }
-        y += step;
+    let x0 = first_on_grid(r.x0, step, 0);
+    let x1 = r.x1.min(w);
+    let y0 = first_on_grid(r.y0, step, 0);
+    let y1 = r.y1.min(h);
+    if x0 >= x1 || y0 >= y1 {
+        return 0.0;
     }
-    shannon(&hist, n)
+    ENT_HIST.with(|cell| {
+        let mut hist = cell.borrow_mut();
+        let epoch = hist.next_epoch();
+        let mut n = 0i32;
+        let mut y = y0;
+        while y < y1 {
+            let row = (y * w) as usize;
+            let mut x = x0;
+            while x < x1 {
+                let c = pix[row + x as usize];
+                let k = ((c.r >> 5) as usize) << 6
+                    | ((c.g >> 5) as usize) << 3
+                    | ((c.b >> 5) as usize);
+                if hist.stamp[k] == epoch {
+                    hist.counts[k] += 1;
+                } else {
+                    hist.stamp[k] = epoch;
+                    hist.counts[k] = 1;
+                    hist.touched.push(k as u16);
+                }
+                n += 1;
+                x += step;
+            }
+            y += step;
+        }
+        if n == 0 {
+            hist.touched.clear();
+            return 0.0;
+        }
+        // Summed in ascending bucket order, as `shannon` over the dense
+        // histogram does, so the floating-point result is bit-identical.
+        hist.touched.sort_unstable();
+        let nf = n as f64;
+        let mut out = 0.0;
+        for &k in &hist.touched {
+            let p = hist.counts[k as usize] as f64 / nf;
+            out -= p * p.log2();
+        }
+        hist.touched.clear();
+        round(out, 3.0)
+    })
 }
 
 /// The entropy (bits) of ink against ground in an area: the ground is the
@@ -106,17 +177,20 @@ pub(crate) fn dual_entropy_pix(
     let step = if step < 1 { 1 } else { step };
     let tol = if tol <= 0 { 48 } else { tol };
     let ground = dominant_color_pix(pix, w, h, r, step);
+    let x0 = first_on_grid(r.x0, step, 0);
+    let x1 = r.x1.min(w);
+    let y0 = first_on_grid(r.y0, step, 0);
+    let y1 = r.y1.min(h);
     let mut ink_n = 0i32;
     let mut n = 0i32;
-    let mut y = r.y0;
-    while y < r.y1 {
-        let mut x = r.x0;
-        while x < r.x1 {
-            if x >= 0 && y >= 0 && x < w && y < h {
-                n += 1;
-                if dist(pix[(y * w + x) as usize], ground) > tol {
-                    ink_n += 1;
-                }
+    let mut y = y0;
+    while y < y1 {
+        let row = (y * w) as usize;
+        let mut x = x0;
+        while x < x1 {
+            n += 1;
+            if dist(pix[row + x as usize], ground) > tol {
+                ink_n += 1;
             }
             x += step;
         }
@@ -206,47 +280,78 @@ pub fn dominant_color(img: &Observation, r: Rect, step: i32) -> Rgb {
     dominant_color_pix(&img.pix, img.w, img.h, r, step)
 }
 
+/// A reusable histogram of the 15-bit colour classes (5 bits per channel)
+/// `dominant_color_pix` counts: a fixed table instead of a SipHash map.
+struct DomHist {
+    counts: Vec<i32>,
+    stamp: Vec<u32>,
+    epoch: u32,
+}
+
+impl DomHist {
+    fn new() -> DomHist {
+        DomHist { counts: vec![0; 1 << 15], stamp: vec![0; 1 << 15], epoch: 0 }
+    }
+    #[inline]
+    fn next_epoch(&mut self) -> u32 {
+        let e = self.epoch.wrapping_add(1);
+        if e == 0 {
+            self.stamp.fill(0);
+            self.epoch = 1;
+            1
+        } else {
+            self.epoch = e;
+            e
+        }
+    }
+}
+
 /// `dominant_color` over a raw RGB buffer.
 fn dominant_color_pix(pix: &[Rgb], w: i32, h: i32, r: Rect, step: i32) -> Rgb {
     let step = if step < 1 { 1 } else { step };
     // Key: 5 bits per channel (Go's `key{c.R>>3<<3, c.G>>3<<3, c.B>>3<<3}`).
-    let mut hist: HashMap<u32, i32> = HashMap::new();
+    let x0 = first_on_grid(r.x0, step, 0);
+    let x1 = r.x1.min(w);
+    let y0 = first_on_grid(r.y0, step, 0);
+    let y1 = r.y1.min(h);
     let mut best = 0u32;
-    let mut n = 0i32;
-    let mut y = r.y0;
-    while y < r.y1 {
-        let mut x = r.x0;
-        while x < r.x1 {
-            if x >= 0 && y >= 0 && x < w && y < h {
-                let c = pix[(y * w + x) as usize];
-                let k = ((c.r >> 3) as u32) << 16 | ((c.g >> 3) as u32) << 8 | (c.b >> 3) as u32;
-                let e = hist.entry(k).or_insert(0);
-                *e += 1;
-                if *e > n {
-                    n = *e;
-                    best = k;
+    if x0 < x1 && y0 < y1 {
+        DOM_HIST.with(|cell| {
+            let mut hist = cell.borrow_mut();
+            let epoch = hist.next_epoch();
+            let mut n = 0i32;
+            let mut y = y0;
+            while y < y1 {
+                let row = (y * w) as usize;
+                let mut x = x0;
+                while x < x1 {
+                    let c = pix[row + x as usize];
+                    let k = ((c.r >> 3) as usize) << 10
+                        | ((c.g >> 3) as usize) << 5
+                        | (c.b >> 3) as usize;
+                    let cnt = if hist.stamp[k] == epoch {
+                        hist.counts[k] += 1;
+                        hist.counts[k]
+                    } else {
+                        hist.stamp[k] = epoch;
+                        hist.counts[k] = 1;
+                        1
+                    };
+                    if cnt > n {
+                        n = cnt;
+                        best = k as u32;
+                    }
+                    x += step;
                 }
+                y += step;
             }
-            x += step;
-        }
-        y += step;
+        });
     }
-    Rgb::new((((best >> 16) & 0xff) as u8) << 3, (((best >> 8) & 0xff) as u8) << 3, ((best & 0xff) as u8) << 3)
-}
-
-fn shannon(hist: &[i32], n: i32) -> f64 {
-    if n == 0 {
-        return 0.0;
-    }
-    let mut h = 0.0;
-    for c in hist {
-        if *c == 0 {
-            continue;
-        }
-        let p = *c as f64 / n as f64;
-        h -= p * p.log2();
-    }
-    round(h, 3.0)
+    Rgb::new(
+        (((best >> 10) & 0x1f) as u8) << 3,
+        (((best >> 5) & 0x1f) as u8) << 3,
+        ((best & 0x1f) as u8) << 3,
+    )
 }
 
 /// The entropy (bits) of an event with probability `p`.
@@ -873,36 +978,45 @@ fn text_like_regions(obs: &Observation, regions: &mut [HighEntropyRegion]) {
 /// same ink in every row; text: 3 and more).
 fn row_peak(obs: &Observation, r: Rect) -> f64 {
     let ground = dominant_color_pix(&obs.pix, obs.w, obs.h, r, 2);
-    let mut rows: Vec<f64> = Vec::new();
-    let mut y = r.y0;
-    while y < r.y1 {
+    let x0 = first_on_grid(r.x0, 2, 0);
+    let x1 = r.x1.min(obs.w);
+    let y0 = first_on_grid(r.y0, 2, 0);
+    let y1 = r.y1.min(obs.h);
+    if x0 >= x1 || y0 >= y1 {
+        return 1.0;
+    }
+    let w = obs.w as usize;
+    let pix = &obs.pix;
+    let mut sum: f64 = 0.0;
+    let mut max_row: f64 = 0.0;
+    let mut rows = 0usize;
+    let mut y = y0;
+    while y < y1 {
+        let row = y as usize * w;
         let mut ink = 0;
         let mut n = 0;
-        let mut x = r.x0;
-        while x < r.x1 {
-            if x >= 0 && y >= 0 && x < obs.w && y < obs.h {
-                n += 1;
-                if dist(obs.pix[(y * obs.w + x) as usize], ground) > 48 {
-                    ink += 1;
-                }
+        let mut x = x0;
+        while x < x1 {
+            n += 1;
+            if dist(pix[row + x as usize], ground) > 48 {
+                ink += 1;
             }
             x += 2;
         }
         if n > 0 {
-            rows.push(ink as f64 / n as f64);
+            let v = ink as f64 / n as f64;
+            sum += v;
+            if v > max_row {
+                max_row = v;
+            }
+            rows += 1;
         }
         y += 2;
     }
-    if rows.is_empty() {
+    if rows == 0 {
         return 1.0;
     }
-    let mut sum: f64 = 0.0;
-    let mut max_row: f64 = 0.0;
-    for v in &rows {
-        sum += *v;
-        max_row = max_row.max(*v);
-    }
-    let mean = sum / rows.len() as f64;
+    let mean = sum / rows as f64;
     if mean <= 0.0 {
         return 1.0;
     }
@@ -1070,5 +1184,125 @@ mod tests {
         // A blank screen has no high-entropy area at all.
         let blank = solid(200, 100, [255, 255, 255, 255]);
         assert!(entropy_regions(&blank, 16, 1, 1.5).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod v1_equiv_tests {
+    use super::*;
+
+    fn old_region_entropy(pix: &[Rgb], w: i32, h: i32, r: Rect, step: i32) -> f64 {
+        if r.is_empty() {
+            return 0.0;
+        }
+        let step = if step < 1 { 1 } else { step };
+        let mut hist = [0i32; 512];
+        let mut n = 0i32;
+        let mut y = r.y0;
+        while y < r.y1 {
+            let mut x = r.x0;
+            while x < r.x1 {
+                if x >= 0 && y >= 0 && x < w && y < h {
+                    let c = pix[(y * w + x) as usize];
+                    let k = ((c.r >> 5) as usize) << 6 | ((c.g >> 5) as usize) << 3 | ((c.b >> 5) as usize);
+                    hist[k] += 1;
+                    n += 1;
+                }
+                x += step;
+            }
+            y += step;
+        }
+        if n == 0 {
+            return 0.0;
+        }
+        let mut hh = 0.0;
+        for c in hist.iter() {
+            if *c == 0 { continue; }
+            let p = *c as f64 / n as f64;
+            hh -= p * p.log2();
+        }
+        round(hh, 3.0)
+    }
+
+    fn old_dominant(pix: &[Rgb], w: i32, h: i32, r: Rect, step: i32) -> Rgb {
+        let step = if step < 1 { 1 } else { step };
+        let mut hist: HashMap<u32, i32> = HashMap::new();
+        let mut best = 0u32;
+        let mut n = 0i32;
+        let mut y = r.y0;
+        while y < r.y1 {
+            let mut x = r.x0;
+            while x < r.x1 {
+                if x >= 0 && y >= 0 && x < w && y < h {
+                    let c = pix[(y * w + x) as usize];
+                    let k = ((c.r >> 3) as u32) << 16 | ((c.g >> 3) as u32) << 8 | (c.b >> 3) as u32;
+                    let e = hist.entry(k).or_insert(0);
+                    *e += 1;
+                    if *e > n { n = *e; best = k; }
+                }
+                x += step;
+            }
+            y += step;
+        }
+        Rgb::new((((best >> 16) & 0xff) as u8) << 3, (((best >> 8) & 0xff) as u8) << 3, ((best & 0xff) as u8) << 3)
+    }
+
+    fn old_dual(pix: &[Rgb], w: i32, h: i32, r: Rect, step: i32, tol: i32) -> (f64, f64) {
+        if r.is_empty() { return (0.0, 0.0); }
+        let step = if step < 1 { 1 } else { step };
+        let tol = if tol <= 0 { 48 } else { tol };
+        let ground = old_dominant(pix, w, h, r, step);
+        let mut ink_n = 0i32;
+        let mut n = 0i32;
+        let mut y = r.y0;
+        while y < r.y1 {
+            let mut x = r.x0;
+            while x < r.x1 {
+                if x >= 0 && y >= 0 && x < w && y < h {
+                    n += 1;
+                    if dist(pix[(y * w + x) as usize], ground) > tol { ink_n += 1; }
+                }
+                x += step;
+            }
+            y += step;
+        }
+        if n == 0 { return (0.0, 0.0); }
+        let p = ink_n as f64 / n as f64;
+        (binary_entropy(p), p)
+    }
+
+    #[test]
+    fn optimized_entropy_matches_reference() {
+        let (w, h) = (97i32, 63i32);
+        let mut pix = Vec::with_capacity((w * h) as usize);
+        let mut seed = 0x12345678u32;
+        for y in 0..h {
+            for x in 0..w {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                if (x / 7 + y / 5) % 3 == 0 {
+                    pix.push(Rgb::new(20, 20, 20));
+                } else if (x + y) % 11 == 0 {
+                    pix.push(Rgb::new((seed >> 16) as u8, (seed >> 8) as u8, seed as u8));
+                } else {
+                    pix.push(Rgb::new(240, 240, 240));
+                }
+            }
+        }
+        let rects = [
+            Rect::new(0, 0, w, h),
+            Rect::new(-5, -3, 40, 30),
+            Rect::new(10, 10, 60, 50),
+            Rect::new(30, 40, 200, 100),
+            Rect::new(-20, 5, 15, 60),
+            Rect::new(90, 60, 120, 70),
+        ];
+        for r in rects {
+            for step in [1, 2, 3, 4, 8] {
+                assert_eq!(region_entropy_pix(&pix, w, h, r, step), old_region_entropy(&pix, w, h, r, step), "region {r:?} step {step}");
+                assert_eq!(dominant_color_pix(&pix, w, h, r, step), old_dominant(&pix, w, h, r, step), "dom {r:?} step {step}");
+                assert_eq!(dual_entropy_pix(&pix, w, h, r, step, 0), old_dual(&pix, w, h, r, step, 0), "dual {r:?} step {step}");
+                assert_eq!(dual_entropy_pix(&pix, w, h, r, step, 20), old_dual(&pix, w, h, r, step, 20), "dual20 {r:?} step {step}");
+            }
+        }
     }
 }
