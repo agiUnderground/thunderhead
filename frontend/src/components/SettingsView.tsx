@@ -237,7 +237,7 @@ const TelegramSettings: React.FC<{ authToken: string; userId: string }> = ({ aut
                   }
                 }}
               >
-                {showOwnerId ? String(status.ownerId) : '*****'}
+                {showOwnerId ? String(status.ownerId) : '************'}
               </span>
             ) : (
               <span>not bound yet (send /start to the bot)</span>

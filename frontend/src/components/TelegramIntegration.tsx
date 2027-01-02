@@ -137,7 +137,7 @@ const TelegramIntegration: React.FC<TelegramIntegrationProps> = ({ active, targe
                   }
                 }}
               >
-                {showOwnerId ? String(status.ownerId) : '*****'}
+                {showOwnerId ? String(status.ownerId) : '************'}
               </span>
             ) : (
               <span className="telegram-value">not bound yet</span>
