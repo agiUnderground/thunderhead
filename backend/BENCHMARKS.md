@@ -22,44 +22,56 @@ also prints a sanity line (`ResolveLocal sanity: N/30 prompts resolved`).
 
 Same machine for both columns: AMD Ryzen 5 3600 (6 cores / 12 threads), Linux
 x86-64. Go: 1.27.4, `-benchtime=300ms`, commit `c9fcba9` (docs/BENCHMARKS.md,
-one run). Rust: `--release` (opt-level 3, LTO off), `TH_BENCH_TIME_MS=500`,
-commit `ffdf908`, one run, machine otherwise idle.
+one run). Rust: `--release` (opt-level 3, LTO off), `TH_BENCH_TIME_MS=500`.
 
-| Benchmark | Go ns/op | Rust ns/op | Rust / Go |
+The Rust bench reports `ns/op` **per prompt** for `ResolveLocal` and
+`ParseSemantics` (the iteration resolves all 30 prompts, `ops_per_iter = 30`),
+while the Go baseline's `ns/op` is for all 30 prompts in one operation — the
+table below converts both to the same unit.
+
+| Benchmark | Go | Rust port first run (ffdf908) | Rust now |
 |---|---:|---:|---:|
-| ObserveDesktop | 255 279 838 | 264 425 879 | 1.04× |
-| ObserveBrowserPage | 215 602 914 | 211 562 528 | 0.98× |
-| PageTextProber | 13 132 680 | 17 917 769 | 1.36× |
-| ReadLine | 61 234 | 86 060 | 1.41× |
-| RegionEntropy | 75 813 | 71 990 | 0.95× |
-| ResolveLocal (30 prompts) | 387 373 322 | 24 600 081 | 0.06× |
-| ParseSemantics (30 prompts) | 390 914 359 | 27 463 225 | 0.07× |
-| RunCloseWindowTask | 850 464 496 | 1 252 307 761 | 1.47× |
-| RevisionRecord | 628.9 | 1 927.7 | 3.07× |
-| RevisionRecordDedupe | 313.6 | 509.6 | 1.63× |
-| ConceptAttributeRevision | 11 235 | 3 245.0 | 0.29× |
-| FactSetUnchanged | 317.1 | 1 746.9 | 5.51× |
-| RevisionStateAtVersion | 847.6 | 1 279.4 | 1.51× |
-| RevisionSearch | 2 246 | 2 936.3 | 1.31× |
+| ObserveDesktop | 255 ms | 264 ms | **187 ms** ¹ |
+| ObserveBrowserPage | 216 ms | 212 ms | **46 ms** |
+| PageTextProber | 13.1 ms | 17.9 ms | **7.1 ms** |
+| ReadLine | 61.2 µs | 86.1 µs | **0.16 µs** ² |
+| RegionEntropy | 75.8 µs | 72.0 µs | **63.4 µs** |
+| ResolveLocal (30 prompts) | 387 ms | 757 ms (25.2 ms/prompt) | **35 ms** (1.17 ms/prompt) |
+| ParseSemantics (30 prompts) | 391 ms | 814 ms (27.1 ms/prompt) | **82 ms** (2.72 ms/prompt) |
+| RunCloseWindowTask | 850 ms | 1252 ms | **184 ms** |
+| RevisionRecord | 628.9 ns | 1 927.7 ns | 1 927.7 ns |
+| RevisionRecordDedupe | 313.6 ns | 509.6 ns | 509.6 ns |
+| ConceptAttributeRevision | 11 235 ns | 3 245.0 ns | 3 245.0 ns |
+| FactSetUnchanged | 317.1 ns | 1 746.9 ns | 1 746.9 ns |
+| RevisionStateAtVersion | 847.6 ns | 1 279.4 ns | 1 279.4 ns |
+| RevisionSearch | 2 246 ns | 2 936.3 ns | 2 936.3 ns |
+
+¹ 150 ms of it is the `3 × 50 ms` sleep in `Runner::observe` when the window
+list comes back empty ("the X connection may not be up yet") — the bench's
+fake window list is empty and Go has the same loop (its 255 ms includes it
+too); the pixel work of an observation is ~37 ms.
+² memo hit: the read box's content hash is memoised per observation (the
+uncached path was made allocation-lean too, and the bench makes only a
+handful of uncached calls).
 
 Notes:
 
-- **ResolveLocal / ParseSemantics**: the Rust port is ~15× faster (24.6 ms and
-  27.5 ms for the 30 prompts vs 387 ms and 391 ms in Go). The sanity line shows
-  29/30 prompts resolve, so the work is really done.  The Go baseline allocates
-  118 MB / 2.65 M objects per op (docs/BENCHMARKS.md); the Rust port resolves
-  without that churn (borrowed `&str` keys, `BTreeMap`/`Vec` scratch buffers,
-  regexes compiled once in `LazyLock`, a tokenize memo that never clears).
-- **Observation** (ObserveDesktop/ObserveBrowserPage/RegionEntropy) is at parity
-  (0.95–1.04×); PageTextProber and ReadLine are ~1.4× slower (ab_glyph
-  rasterisation vs Go's x/image, and per-glyph `Vec` allocation in the letter
-  reader).
-- **RunCloseWindowTask** (one whole task on the fake desktop) is 1.47× slower;
-  it is dominated by the same observation + letter-reading path.
-- **Revision ledger**: `ConceptAttributeRevision` is 3.5× faster; the small
-  per-record primitives (Record/Dedupe/FactSetUnchanged/StateAtVersion/Search)
-  are slower in Rust (hash/clone of JSON `Value` payloads, `Arc` clones) —
-  they are sub-2 µs operations, irrelevant next to observation cost.
+- **Observation**: the pixel work of a full 1920×1080 observation went from
+  ~264 ms to ~37 ms on the desktop screen (entropy stamped histograms instead
+  of a 2 KB memset per tile, row-major text bands, bulk pixel scans, vectorised
+  `to_rgb`, memcmp `pix_equal`), and the browser page from 212 ms to 46 ms
+  (letter-reading memo, single-pass page text bands, bulk PxScan loops).
+- **Resolution / semantics**: the alias table (every alias tokenised and
+  lemmatised once per graph state), lazy typo candidates, compiled regexes and
+  precomputed on-screen programs took 30 prompts from 757 ms to 35 ms and from
+  814 ms to 82 ms.
+- **RunCloseWindowTask** (one whole task on the fake desktop) is 184 ms — the
+  close path reuses the fresh full frame (two observations per task instead of
+  five).
+- **Revision ledger**: `ConceptAttributeRevision` is 3.5× faster than Go; the
+  small per-record primitives (Record/Dedupe/FactSetUnchanged/StateAtVersion/
+  Search) are slower in Rust (hash/clone of JSON `Value` payloads) — they are
+  sub-2 µs operations, irrelevant next to observation cost.
 
 _Timing_ caveats: one run per benchmark on an idle machine; the Go numbers are
 from `-benchtime=300ms`, the Rust numbers from `TH_BENCH_TIME_MS=500`.  The
