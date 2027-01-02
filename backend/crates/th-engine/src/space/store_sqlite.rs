@@ -194,12 +194,22 @@ impl SQLiteStore {
         }
         let conn = Connection::open(path)
             .map_err(|e| anyhow::anyhow!("open concept space db: {e}"))?;
-        for pragma in ["PRAGMA journal_mode = WAL;", "PRAGMA busy_timeout = 5000;"] {
+        for pragma in [
+            "PRAGMA journal_mode = WAL;",
+            "PRAGMA busy_timeout = 5000;",
+            // After a checkpoint the WAL is truncated instead of keeping its
+            // high-water mark (it grew to hundreds of MB without this).
+            "PRAGMA journal_size_limit = 16777216;",
+            "PRAGMA wal_autocheckpoint = 1000;",
+        ] {
             conn.execute_batch(pragma)
                 .map_err(|e| anyhow::anyhow!("exec pragma {pragma:?}: {e}"))?;
         }
         conn.execute_batch(SCHEMA)
             .map_err(|e| anyhow::anyhow!("migrate concept space db: {e}"))?;
+        // Truncate the WAL left behind by a previous run (best effort: a file
+        // still open elsewhere just keeps it).
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(SQLiteStore { db: Mutex::new(Some(conn)) })
     }
 

@@ -1563,6 +1563,26 @@ impl Runner {
         {
             return Ok(());
         }
+        // A window that disappeared since the previous frame (the engine's own
+        // close, a program exiting) changes the sentinel cells too, but nothing
+        // "appeared" there: when the changed box is the area of a window the
+        // window manager no longer lists and no new window came up on it, it is
+        // not a stranger dialog — the close that did it goes on (closing the
+        // last window leaves no window at all, which is still the close).
+        if let Some(prev) = obs.prev() {
+            let before = crate::runner::x11win::x11_windows_of(&prev);
+            let now = crate::runner::x11win::x11_windows_of(&obs);
+            let gone: Vec<_> = before.iter().filter(|w| !now.iter().any(|c| c.id == w.id)).collect();
+            let appeared = now.iter().any(|c| !before.iter().any(|p| p.id == c.id));
+            if !gone.is_empty()
+                && !appeared
+                && gone
+                    .iter()
+                    .any(|w| w.rect().intersection(&box_).area() * 2 >= box_.area().max(1))
+            {
+                return Ok(());
+            }
+        }
         if !self.plan.target.is_empty() && self.s.graph().is_a(&self.plan.target, "desktop.dialog") {
             return Ok(()); // the way acts on a dialog it opens itself
         }

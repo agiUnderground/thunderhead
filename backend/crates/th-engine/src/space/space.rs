@@ -1699,15 +1699,26 @@ impl Space {
         self.lock_state().episodes.clone()
     }
 
+    /// The newest `limit` recorded episodes (newest first), cloning only those
+    /// (each episode carries its detail JSON; `/concept-space/state` only
+    /// sends the newest 30).
+    pub fn episodes_limited(&self, limit: usize) -> Vec<EpisodeRecord> {
+        self.lock_state().episodes.iter().take(limit).cloned().collect()
+    }
+
     /// Replaces the recorded episodes (restored on open).
     pub fn set_episodes(&self, eps: Vec<EpisodeRecord>) {
         self.lock_state().episodes = eps;
     }
 
-    /// Appends a finished episode to the in-memory history (newest first).
+    /// Appends a finished episode to the in-memory history (newest first),
+    /// keeping Go's cap of the newest 50 (engine.go:7075).
     pub fn push_episode(&self, rec: EpisodeRecord) {
         let mut st = self.lock_state();
         st.episodes.insert(0, rec);
+        if st.episodes.len() > 50 {
+            st.episodes.truncate(50);
+        }
     }
 
     /// The desktop's window list is ground truth that tunes pixel detection.

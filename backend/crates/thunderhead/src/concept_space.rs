@@ -100,10 +100,9 @@ fn state_body() -> Response {
         Ok(s) => s,
         Err(resp) => return resp,
     };
-    let all_episodes = s.episodes();
-    // Only the newest 30 go out: slice after the clone instead of cloning the
-    // whole history into a second `Vec` (episodes carry their detail JSON).
-    let episodes = &all_episodes[..all_episodes.len().min(30)];
+    // Only the newest 30 are cloned and sent (episodes carry their detail JSON).
+    let episodes = s.episodes_limited(30);
+    let episodes = &episodes[..];
     // Go marshals `s.Registry().List()` — a `[]Prober` of empty structs — so
     // every element is `{}`; the prober details live in the snapshot.
     let probers: Vec<Value> = vec![json!({}); s.registry().list().len()];

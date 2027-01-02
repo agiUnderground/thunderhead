@@ -1653,10 +1653,7 @@ fn concept_summary() -> ConceptSummary {
         return ConceptSummary::default();
     };
     let graph = space.graph();
-    let mut episodes = space.episodes();
-    if episodes.len() > 8 {
-        episodes = episodes.split_off(episodes.len() - 8);
-    }
+    let mut episodes = space.episodes_limited(8);
     episodes.reverse();
     let episodes = episodes
         .into_iter()
