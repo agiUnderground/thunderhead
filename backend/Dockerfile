@@ -39,7 +39,7 @@ RUN curl -4 -fsSL --retry 8 --retry-all-errors --retry-delay 2 --connect-timeout
     && install -m 0755 /tmp/whisper.cpp/build/bin/whisper-server /usr/local/bin/whisper-server
 
 # The Rust toolchain and build dependencies alone (no source): the
-# `live-build` service of docker-compose.dev.yml runs `./live-build.sh
+# `live-build` service of docker-compose.yml runs `./live-build.sh
 # --watch` in this image with the checkout bind-mounted, so the dev stack
 # rebuilds the binary inside Docker.
 FROM ubuntu:26.04 AS rustdev

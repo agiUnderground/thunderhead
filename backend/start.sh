@@ -70,7 +70,7 @@ cleanup() {
 trap cleanup SIGTERM SIGINT
 
 # The live binary: a shared /app/bin/main (rebuilt on every source change by
-# the dev watcher, see docker-compose.dev.yml) wins over the one baked into
+# the dev watcher, see the live-build service in docker-compose.yml) wins over the one baked into
 # the image. It may not exist yet at container start (the first build takes a
 # moment): the baked one runs until it appears, and the app switches over.
 LIVE=/app/bin/main

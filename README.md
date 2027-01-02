@@ -20,7 +20,7 @@ For full documentation, see [docs/README-FULL.md](docs/README-FULL.md).
 > * The video is not compressed. If you are connected to a virtual machine in the cloud, be aware of high internet traffic.  
 > * The video stream and everything else, except the API queries, are not encrypted. If connecting to a remote machine, use an SSH tunnel with port forwarding.  
 
-**Run:** `docker compose up -d --build` (live-reload dev stack: backend on `:8080`, frontend on `:3001`; `docker compose -f docker-compose.yml up -d --build` for the baked images; `docker compose down` stops and removes everything).
+**Run:** `docker compose up -d --build` (live-reload stack: backend on `:8080`, frontend on `:3001`; `docker compose down` stops and removes everything).
 
 # Donations
 

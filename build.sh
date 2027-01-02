@@ -19,7 +19,7 @@ docker build -t thunderhead-backend:latest ./backend
 # layers of the backend build — no source), it rebuilds the binary on change.
 docker build -t thunderhead-backend-dev:latest --target rustdev ./backend
 
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --no-build backend frontend docker-controller live-build
+docker compose up -d --no-build
 
 # Rebuilding a tag leaves the previous image untagged (dangling) and unused:
 # remove those so repeated builds do not fill the disk (tagged images stay).

@@ -24,11 +24,11 @@ This document explains how to build and run Thunderhead using Docker.
 
 2. Build and run the container:
    ```bash
-   docker compose -f docker-compose.yml up -d --build
+   docker compose up -d --build
    ```
-   (Plain `docker compose up -d` loads `docker-compose.override.yml` → the live-reload
-   development stack, see "Live reload (development)" below. Passing `-f` disables
-   the automatic override.)
+   (or `./build.sh`, which builds the images without compose's bake step and starts
+   the same stack — both the frontend and the backend live-reload, see "Live reload"
+   below.)
 
 ### Option 2: Using Docker directly
 
@@ -362,12 +362,12 @@ Or with Docker Compose:
 docker compose down
 ```
 
-`docker compose down` stops and removes the whole stack and its networks — including
-the `live-build` dev container, and the disposable containers the docker-controller
-manages (the controller removes them on `SIGTERM` so the compose network is freed;
-the internal `thunderhead-disposable-internal` network is deleted too). Named
-volumes (cargo + target caches, `controller-token`, frontend `node_modules`) are
-kept. For the baked-image stack use `docker compose -f docker-compose.yml down`.
+`docker compose down` stops and removes the whole stack and its networks — the
+frontend, the backend, the `live-build` watcher and the docker-controller, plus the
+disposable containers the controller manages (it removes them on `SIGTERM` so the
+compose network is freed; the internal `thunderhead-disposable-internal` network is
+deleted too). Named volumes (cargo + target caches, `controller-token`, frontend
+`node_modules`) are kept, so the next `up` is fast.
 
 ### Rebuilding the Image
 
@@ -393,28 +393,15 @@ docker build --no-cache -t thunderhead-backend ./backend
 - The container uses a simple startup script (`start.sh`) to manage Xvfb, the desktop session (XFCE by default, KDE when `DESKTOP=kde`) and the app
 - No special privileges are required to run this container
 
-## Live reload (development)
+## Live reload
 
-`docker-compose.dev.yml` is symlinked as `docker-compose.override.yml`, so compose
-loads it automatically: one command starts everything with live reload and the same
-plain command stops it again.
+The single `docker-compose.yml` is the live-reload stack: one command starts
+everything and the same plain command stops it again.
 
 ```sh
 docker compose up -d       # backend + frontend + docker-controller + live-build
 docker compose down        # stops and removes all of them, their networks, disposables
 ```
-
-The generated frontend/backend images are still the baked ones — the override swaps the
-frontend for the Vite dev server and adds the `live-build` service. The baked stack
-without live reload stays one explicit `-f` away:
-
-```sh
-docker compose -f docker-compose.yml up -d
-docker compose -f docker-compose.yml down
-```
-
-(`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d` still works
-and is what `./build.sh` uses.)
 
 - **Frontend**: Vite's dev server on the mounted `./frontend` (hot reload), port 3001.
 - **Backend**: the container runs the binary from `./backend/target/live-bin`
@@ -462,7 +449,7 @@ can stall forever. Run builds with attestations off (it only disables build
 metadata, not the image):
 
 ```sh
-BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker compose up -d --build
 ```
 
 Never run two builds at once — a second build waits on the one holding the
