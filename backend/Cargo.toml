@@ -56,7 +56,7 @@ axum = { version = "0.8", features = ["ws", "multipart"] }
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.30"
 # WebRTC data-channel transport for the session video (/ws/webrtc).
-webrtc = "0.17.5"
+webrtc = "0.21.5"
 futures-util = "0.3"
 tower-http = { version = "0.7", features = ["fs", "cors", "compression-gzip", "compression-br", "compression-deflate"] }
 clap = { version = "4", features = ["derive"] }
