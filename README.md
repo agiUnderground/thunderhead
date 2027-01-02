@@ -7,6 +7,8 @@
   <a href="https://github.com/agiUnderground/thunderhead/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/agiUnderground/thunderhead/total.svg?style=flat-square"></a>
 </p>
 
+<p align="center">We gonna reach AGI on $100 of Chinese LLM tokens before Anthropic, buckle up.</p>
+
 ![](/assets/img/useless-agent-main-v0.4.0.png)
 
 ![](/assets/img/useless-agent-main-v0.4.0-2.png)
