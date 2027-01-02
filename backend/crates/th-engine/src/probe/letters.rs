@@ -2374,7 +2374,7 @@ pub(crate) fn decode_word_in(
         if is_ascii_case_lower(lr) {
             let up = (lr as u8 - (b'a' - b'A')) as char;
             let p = glyph_prob(&w[0], up);
-            if p > 0.0 && p >= 0.25 && p >= 0.30 * w[0].s.conf {
+            if p >= 0.25 && p >= 0.30 * w[0].s.conf {
                 raw[0] = up;
             }
         }

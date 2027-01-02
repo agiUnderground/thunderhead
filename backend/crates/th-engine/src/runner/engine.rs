@@ -10571,12 +10571,12 @@ impl Runner {
             (screen.x0 + screen.w() / 2, screen.y0 + screen.h() * 3 / 4),
         ];
         if let Some(f) = self.s.latest_frame() {
-            for tf in f.evidence("desktop.text-field") {
+            let fields = f.evidence("desktop.text-field");
+            if let Some(tf) = fields.first() {
                 spots.insert(
                     0,
                     (tf.rect.x0 + tf.rect.w() / 2, tf.rect.y0 + tf.rect.h() / 2),
                 );
-                break;
             }
         }
         for (attempt, (px, py)) in spots.iter().enumerate() {

@@ -902,10 +902,8 @@ impl Runner {
                 popup_open = true;
             }
         }
-        for clk in obs.evidence("de.panel-clock") {
-            if popup_open {
-                break;
-            }
+        let clocks = obs.evidence("de.panel-clock");
+        if !popup_open && let Some(clk) = clocks.first() {
             let (cx, cy) = clk.rect.center();
             self.event(
                 "act",
@@ -933,7 +931,6 @@ impl Runner {
                 }
                 let _ = self.act_tap_key(ctx, "esc", None);
             }
-            break;
         }
         format!(
             "The clock on the panel could not be read; the system time is {}.",
