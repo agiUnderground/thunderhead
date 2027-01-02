@@ -3027,7 +3027,7 @@ dependencies = [
 
 [[package]]
 name = "th-action"
-version = "0.5.0"
+version = "0.5.5"
 dependencies = [
  "anyhow",
  "serde",
@@ -3042,7 +3042,7 @@ dependencies = [
 
 [[package]]
 name = "th-config"
-version = "0.5.0"
+version = "0.5.5"
 dependencies = [
  "ring",
  "serde",
@@ -3053,14 +3053,14 @@ dependencies = [
 
 [[package]]
 name = "th-core"
-version = "0.5.0"
+version = "0.5.5"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "th-db"
-version = "0.5.0"
+version = "0.5.5"
 dependencies = [
  "bcrypt",
  "chrono",
@@ -3075,7 +3075,7 @@ dependencies = [
 
 [[package]]
 name = "th-engine"
-version = "0.5.0"
+version = "0.5.5"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -3098,7 +3098,7 @@ dependencies = [
 
 [[package]]
 name = "th-llm"
-version = "0.5.0"
+version = "0.5.5"
 dependencies = [
  "reqwest",
  "serde",
@@ -3110,7 +3110,7 @@ dependencies = [
 
 [[package]]
 name = "th-storage"
-version = "0.5.0"
+version = "0.5.5"
 dependencies = [
  "chrono",
  "libc",
@@ -3123,7 +3123,7 @@ dependencies = [
 
 [[package]]
 name = "th-task"
-version = "0.5.0"
+version = "0.5.5"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3140,7 +3140,7 @@ dependencies = [
 
 [[package]]
 name = "th-video"
-version = "0.5.0"
+version = "0.5.5"
 dependencies = [
  "image",
  "jpeg-encoder",
@@ -3153,7 +3153,7 @@ dependencies = [
 
 [[package]]
 name = "th-vision"
-version = "0.5.0"
+version = "0.5.5"
 dependencies = [
  "image",
  "serde",
@@ -3164,7 +3164,7 @@ dependencies = [
 
 [[package]]
 name = "th-whisper"
-version = "0.5.0"
+version = "0.5.5"
 dependencies = [
  "libc",
  "reqwest",
@@ -3177,7 +3177,7 @@ dependencies = [
 
 [[package]]
 name = "th-x11"
-version = "0.5.0"
+version = "0.5.5"
 dependencies = [
  "image",
  "serde",
@@ -3230,7 +3230,7 @@ dependencies = [
 
 [[package]]
 name = "thunderhead"
-version = "0.5.0"
+version = "0.5.5"
 dependencies = [
  "anyhow",
  "axum",

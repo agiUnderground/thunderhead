@@ -1,5 +1,12 @@
 # Changelog
 
+### 0.5.5 (2027-01-02)
+
+#### CI, release pipeline and supply-chain checks
+* **GitHub Actions.** `ci.yml` (clippy + fast Rust tests, frontend `tsc` + vitest, `cargo-audit` against RustSec, `zizmor` workflow audit, dependency review on PRs), `release.yml` (on a version tag: builds the stripped `thunderhead` binary in a clean `--locked` release build, writes its SHA-256, a CycloneDX SBOM, issues Sigstore build-provenance + SBOM attestations, publishes the GitHub Release with the non-production warning and optionally scans the binary on VirusTotal), `scorecard.yml` (weekly OpenSSF Scorecard), `dependabot.yml` (weekly cargo/npm/docker/actions updates). Every action is pinned to a commit SHA; permissions are `{}` at the top and scoped per job.
+* **Security files.** `SECURITY.md` (private vulnerability reporting) and `RELEASE-WARNING.md` (the caution block prepended to every release).
+* Fixed three deny-by-default clippy findings in `th-engine` (`redundant_comparisons`, two `never_loop`).
+
 ### Unreleased
 
 #### Integration tasks: visible in the UI, tagged with their source, run on the session's host

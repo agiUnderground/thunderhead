@@ -3,7 +3,7 @@
 //! `backend/internal/buildinfo/buildinfo.go`).
 
 /// The release number without the leading `v`.
-pub const VERSION: &str = "0.5.0";
+pub const VERSION: &str = "0.5.5";
 
 /// The UTC build time (`YYYYMMDDTHHMMSS`), stamped at compile time by
 /// `build.rs` (Go's `-ldflags -X ...BuildTime`). `"unknown"` when the stamp
@@ -13,7 +13,7 @@ pub fn build_time() -> &'static str {
     if t.is_empty() { "unknown" } else { t }
 }
 
-/// The full version: `v0.5.0.20270101T010000`.
+/// The full version: `v0.5.5.20270101T010000`.
 pub fn string() -> String {
     format!("v{VERSION}.{}", build_time())
 }
