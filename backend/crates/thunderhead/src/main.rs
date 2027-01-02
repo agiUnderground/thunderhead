@@ -5,8 +5,40 @@ use std::sync::Arc;
 
 use thunderhead::{AppState, buildinfo, serve};
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // Allocator tuning has to happen before the runtime threads exist (they
+    // take a glibc arena on their first allocation): see `tune_allocator`.
+    tune_allocator();
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("Failed to start the runtime: {e}");
+            std::process::exit(1);
+        }
+    };
+    runtime.block_on(async_main());
+}
+
+/// Bounds glibc's per-thread arena explosion.
+///
+/// glibc hands every thread that allocates its own heap arena (up to
+/// `8 * ncores` = 96 here) and does not return freed arena pages to the OS.
+/// The server allocates multi-megabyte buffers on many threads (a 1080p frame
+/// is 8 MB; the `/concept-space/state` response is built from a multi-megabyte
+/// episode history), so each thread that touched one kept a ~64 MB arena
+/// resident: the resident set reached 0.4-1.9 GB while the live working set is
+/// ~200 MB. Capping the arenas (and trimming free pages periodically, see
+/// `spawn_heap_trim`) keeps the footprint proportional to the working set.
+/// `mallopt` is a no-op on non-glibc targets.
+fn tune_allocator() {
+    // SAFETY: `mallopt` only changes allocator tuning knobs; does not return pointers.
+    unsafe {
+        // M_ARENA_MAX = -8: the maximum number of malloc arenas.
+        libc::mallopt(libc::M_ARENA_MAX, 4);
+    }
+}
+
+async fn async_main() {
     let args = match th_config::parse_args(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(e) => {
@@ -75,6 +107,9 @@ async fn main() {
 
     let state = AppState::new();
 
+    // Return freed heap pages to the OS periodically (see `spawn_heap_trim`).
+    spawn_heap_trim();
+
     // Start the private Telegram bot when a token is configured
     // (`telegram` in config.json or TELEGRAM_BOT_TOKEN). It long-polls
     // Telegram in the background; no network is not an error.
@@ -92,6 +127,35 @@ async fn main() {
     if let Err(e) = serve(&addr, Arc::clone(&state)).await {
         eprintln!("Server error: {e}");
         std::process::exit(1);
+    }
+}
+
+/// How often the heap trimmer hands free arena pages back to the OS.
+const HEAP_TRIM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Starts a background thread that calls `malloc_trim(0)` every
+/// [`HEAP_TRIM_INTERVAL`].
+///
+/// Several parts of the server allocate multi-megabyte temporary buffers on
+/// many threads (a 1080p frame is 8 MB, the `/concept-space/state` body is
+/// built from a multi-megabyte episode history). glibc serves those from
+/// per-thread arenas and keeps the freed pages mapped, so after a burst of
+/// load the resident set stayed at 0.4-1.3 GB while the live working set is
+/// ~200 MB. `malloc_trim` madvises the free pages away again without changing
+/// how the hot paths allocate (no extra mmap/page-fault churn per frame).
+fn spawn_heap_trim() {
+    let spawned = std::thread::Builder::new()
+        .name("heap-trim".to_string())
+        .spawn(|| loop {
+            std::thread::sleep(HEAP_TRIM_INTERVAL);
+            // SAFETY: `malloc_trim` only releases free heap pages; it does
+            // not free anything that is still allocated.
+            unsafe {
+                libc::malloc_trim(0);
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("Warning: could not start the heap trimmer: {e}");
     }
 }
 

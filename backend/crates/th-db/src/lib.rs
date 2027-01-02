@@ -386,6 +386,9 @@ pub fn init_db(db_path: impl AsRef<Path>) -> Result<(), DbError> {
     // global mutex above serialises access like Go's SetMaxOpenConns(1)).
     let pragmas = [
         "PRAGMA journal_mode = WAL;",
+        // After a checkpoint the WAL file is reused from the start; cap how
+        // big the file may stay (SQLite never shrinks it by itself).
+        "PRAGMA journal_size_limit = 16777216;",
         "PRAGMA foreign_keys = ON;",
         "PRAGMA busy_timeout = 5000;",
     ];
@@ -399,6 +402,10 @@ pub fn init_db(db_path: impl AsRef<Path>) -> Result<(), DbError> {
     for m in MIGRATIONS {
         let _ = conn.execute_batch(m); // ignore "duplicate column name" errors
     }
+
+    // Expired auth sessions are dead rows: reclaim them on startup so a long
+    // history of logins does not stay in the database and the WAL forever.
+    let _ = conn.execute("DELETE FROM auth_sessions WHERE expires_at <= ?1", params![now_ms()]);
 
     *guard = Some(conn);
     Ok(())
@@ -450,16 +457,19 @@ pub fn set_workspace_selection(
 /// workspace.
 pub fn register_user(username: &str, password: &str) -> Result<User, DbError> {
     let username = username.trim();
+    // Report an uninitialised database before anything else (as the single
+    // locked closure used to).
+    with_db(|_| Ok(()))?;
+    if username.len() < 2 || username.len() > 64 {
+        return Err(DbError::InvalidUsername);
+    }
+    if password.len() < 4 {
+        return Err(DbError::InvalidPassword);
+    }
+    // bcrypt (tens of milliseconds) runs outside the global connection lock:
+    // holding it would stall every other query in the process.
+    let hash = hash_password(password)?;
     with_db_mut(|conn| {
-        if username.len() < 2 || username.len() > 64 {
-            return Err(DbError::InvalidUsername);
-        }
-        if password.len() < 4 {
-            return Err(DbError::InvalidPassword);
-        }
-
-        let hash = hash_password(password)?;
-
         let now = now_ms();
         let user = User {
             id: new_id("usr"),
@@ -496,7 +506,11 @@ pub fn register_user(username: &str, password: &str) -> Result<User, DbError> {
 /// Verifies username and password against the salted bcrypt hash.
 pub fn authenticate_user(username: &str, password: &str) -> Result<User, DbError> {
     let username = username.trim();
-    with_db(|conn| {
+    // Read the row under the connection lock, verify the bcrypt hash outside
+    // it: verification takes tens of milliseconds, and the single global
+    // connection mutex would otherwise stall every other query (each
+    // authenticated request validates its token through it) for that long.
+    let row = with_db(|conn| {
         let row = conn
             .query_row(
                 "SELECT id, username, password_hash, active_workspace_id, starred_models, created_at FROM users WHERE username = ?1",
@@ -513,19 +527,20 @@ pub fn authenticate_user(username: &str, password: &str) -> Result<User, DbError
                 },
             )
             .optional()?;
-        let Some((id, username, hash, active_workspace_id, starred, created_at)) = row else {
-            return Err(DbError::InvalidCreds);
-        };
-        if !verify_password(password, &hash) {
-            return Err(DbError::InvalidCreds);
-        }
-        Ok(User {
-            id,
-            username,
-            active_workspace_id,
-            starred_models: decode_starred_models(&starred),
-            created_at,
-        })
+        Ok(row)
+    })?;
+    let Some((id, username, hash, active_workspace_id, starred, created_at)) = row else {
+        return Err(DbError::InvalidCreds);
+    };
+    if !verify_password(password, &hash) {
+        return Err(DbError::InvalidCreds);
+    }
+    Ok(User {
+        id,
+        username,
+        active_workspace_id,
+        starred_models: decode_starred_models(&starred),
+        created_at,
     })
 }
 
@@ -541,6 +556,14 @@ pub fn create_auth_session(user_id: &str, ttl: Duration) -> Result<AuthSession, 
         created_at,
     };
     with_db(|conn| {
+        // Keep the session table bounded: an expired token used to be deleted
+        // only when a request presented it, so every login left a row behind
+        // for the whole TTL (7 days) and never-presented tokens stayed
+        // forever. Drop the expired rows whenever a new session is created.
+        conn.execute(
+            "DELETE FROM auth_sessions WHERE expires_at <= ?1",
+            params![created_at],
+        )?;
         conn.execute(
             "INSERT INTO auth_sessions (token, user_id, expires_at, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![sess.token, sess.user_id, sess.expires_at, sess.created_at],
@@ -1747,6 +1770,46 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn expired_auth_sessions_are_purged_when_a_session_is_created() {
+        let _g = lock();
+        let _dir = init_temp("purge");
+        let user = register_user("grace", "secret123").unwrap();
+
+        // One live session that must survive.
+        let live = create_auth_session(&user.id, Duration::from_secs(600)).unwrap();
+        // Two sessions that are already expired (never validated again, as
+        // happens when a browser is closed after login).
+        for _ in 0..2 {
+            with_db(|conn| {
+                conn.execute(
+                    "INSERT INTO auth_sessions (token, user_id, expires_at, created_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![new_token(), user.id, now_ms() - 1000, now_ms() - 2000],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        with_db(|conn| {
+            let n: i64 = conn.query_row("SELECT COUNT(*) FROM auth_sessions", [], |r| r.get(0))?;
+            assert_eq!(n, 3, "2 expired + 1 live before the purge");
+            Ok(())
+        })
+        .unwrap();
+
+        // Creating a session reclaims the expired rows and keeps the live one.
+        let fresh = create_auth_session(&user.id, Duration::from_secs(600)).unwrap();
+        with_db(|conn| {
+            let n: i64 = conn.query_row("SELECT COUNT(*) FROM auth_sessions", [], |r| r.get(0))?;
+            assert_eq!(n, 2, "expired rows must be gone, both live sessions kept");
+            Ok(())
+        })
+        .unwrap();
+        assert!(validate_auth_session(&live.token).is_ok());
+        assert!(validate_auth_session(&fresh.token).is_ok());
     }
 
     #[test]

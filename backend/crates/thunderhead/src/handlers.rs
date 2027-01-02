@@ -18,31 +18,25 @@ use crate::websocket::parse_query;
 
 /// `GET /screenshot`: capture the screen and return it as PNG.
 pub async fn screenshot_handler() -> Response {
-    let frame = tokio::task::spawn_blocking(|| th_x11::capture_x11_frame(&th_config::display())).await;
-    let frame = match frame {
-        Ok(Ok(f)) => f,
-        Ok(Err(e)) => {
-            return with_cors(text_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("Failed to capture screenshot: {e}"),
-            ));
-        }
-        Err(e) => {
-            return with_cors(text_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("Failed to capture screenshot: {e}"),
-            ));
-        }
-    };
-    match th_x11::encode_to_png(&frame) {
-        Ok(png) => {
+    // The capture (X11 round-trip) and the PNG encode (CPU) both run on the
+    // blocking pool: doing the encode on a runtime worker stalled every other
+    // request for the encode time (tens of ms per screenshot).
+    let out = tokio::task::spawn_blocking(|| {
+        let frame = th_x11::capture_x11_frame(&th_config::display())
+            .map_err(|e| format!("Failed to capture screenshot: {e}"))?;
+        th_x11::encode_to_png(&frame).map_err(|e| format!("Failed to encode image: {e}"))
+    })
+    .await;
+    match out {
+        Ok(Ok(png)) => {
             let mut resp = png.into_response();
             resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
             with_cors(resp)
         }
+        Ok(Err(msg)) => with_cors(text_error(StatusCode::INTERNAL_SERVER_ERROR, &msg)),
         Err(e) => with_cors(text_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("Failed to encode image: {e}"),
+            &format!("Failed to capture screenshot: {e}"),
         )),
     }
 }
@@ -253,14 +247,21 @@ pub async fn artifacts_handler(
         Method::GET => {
             let query = parse_query(uri.query().unwrap_or(""));
             let task_id = query.get("taskId").cloned().unwrap_or_default();
-            match th_storage::list_artifacts(&task_id) {
-                Ok(artifacts) => {
+            // Walks the artifacts directory (file stats for every artifact):
+            // keep it off the async runtime.
+            let listed = tokio::task::spawn_blocking(move || th_storage::list_artifacts(&task_id)).await;
+            match listed {
+                Ok(Ok(artifacts)) => {
                     let payload = json!({
                         "artifactsDir": th_config::get_artifacts_dir(),
                         "artifacts": artifacts,
                     });
                     json_raw(StatusCode::OK, &payload)
                 }
+                Ok(Err(e)) => text_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("Failed to list artifacts: {e}"),
+                ),
                 Err(e) => text_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     &format!("Failed to list artifacts: {e}"),
@@ -556,68 +557,65 @@ pub async fn execution_state_handler() -> Response {
 
 /// `GET /video2`: capture, find dominant colors and draw bounding boxes.
 pub async fn video2_handler() -> Response {
-    let frame = tokio::task::spawn_blocking(|| th_x11::capture_x11_frame(&th_config::display())).await;
-    let img = match frame {
-        Ok(Ok(img)) => img,
-        Ok(Err(e)) => {
-            return text_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("Failed to capture screenshot with BB: {e}"),
-            );
+    crate::respond::blocking(move || {
+        // Already on the blocking pool: the capture (X11), the vision work and
+        // the PNG encode all run here.
+        let img = match th_x11::capture_x11_frame(&th_config::display()) {
+            Ok(img) => img,
+            Err(e) => {
+                return text_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("Failed to capture screenshot with BB: {e}"),
+                );
+            }
+        };
+        // Convert to grayscale, then back to RGBA.
+        let gray = th_x11::convert_to_grayscale(&img);
+        let mut rgba = th_core::Frame::new(img.w, img.h);
+        for y in 0..img.h as i32 {
+            for x in 0..img.w as i32 {
+                let v = gray.at(x, y);
+                rgba.set(x, y, [v, v, v, 255]);
+            }
         }
-        Err(e) => {
-            return text_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("Failed to capture screenshot with BB: {e}"),
-            );
-        }
-    };
-    // Convert to grayscale, then back to RGBA.
-    let gray = th_x11::convert_to_grayscale(&img);
-    let mut rgba = th_core::Frame::new(img.w, img.h);
-    for y in 0..img.h as i32 {
-        for x in 0..img.w as i32 {
-            let v = gray.at(x, y);
-            rgba.set(x, y, [v, v, v, 255]);
-        }
-    }
-    let mut dominant = th_vision::find_dominant_colors(&rgba);
-    dominant.truncate(20);
+        let mut dominant = th_vision::find_dominant_colors(&rgba);
+        dominant.truncate(20);
 
-    let mut draw_img = rgba.clone();
-    let mut bb_counter = 1i32;
-    for color in dominant {
-        let mask = th_vision::create_mask(&rgba, color, 0);
-        let mut components = th_vision::find_connected_components(&mask);
-        let mask2 = th_vision::create_mask(&rgba, color, 80);
-        components.extend(th_vision::find_connected_components(&mask2));
-        for component in components {
-            let percentage = th_vision::calculate_percentage(&component, &mask);
-            if percentage < 80.0 {
-                continue;
-            }
-            let (x1, y1, x2, y2) = th_vision::find_bounding_box(&component);
-            let absy = (y2 - y1).abs();
-            let absx = (x2 - x1).abs();
-            if absy < 10 || absx < 10 {
-                continue;
-            }
-            th_vision::draw_bounding_box(&mut draw_img, x1, y1, x2, y2, [255, 0, 132, 255]);
-            if absy >= 25 && absx >= 25 {
-                th_vision::draw_bounding_box(&mut draw_img, x1 + 1, y1 + 1, x1 + 15, y1 + 15, [12, 236, 28, 255]);
-                let _ = bb_counter;
-                bb_counter += 1;
+        let mut draw_img = rgba.clone();
+        let mut bb_counter = 1i32;
+        for color in dominant {
+            let mask = th_vision::create_mask(&rgba, color, 0);
+            let mut components = th_vision::find_connected_components(&mask);
+            let mask2 = th_vision::create_mask(&rgba, color, 80);
+            components.extend(th_vision::find_connected_components(&mask2));
+            for component in components {
+                let percentage = th_vision::calculate_percentage(&component, &mask);
+                if percentage < 80.0 {
+                    continue;
+                }
+                let (x1, y1, x2, y2) = th_vision::find_bounding_box(&component);
+                let absy = (y2 - y1).abs();
+                let absx = (x2 - x1).abs();
+                if absy < 10 || absx < 10 {
+                    continue;
+                }
+                th_vision::draw_bounding_box(&mut draw_img, x1, y1, x2, y2, [255, 0, 132, 255]);
+                if absy >= 25 && absx >= 25 {
+                    th_vision::draw_bounding_box(&mut draw_img, x1 + 1, y1 + 1, x1 + 15, y1 + 15, [12, 236, 28, 255]);
+                    let _ = bb_counter;
+                    bb_counter += 1;
+                }
             }
         }
-    }
-    match th_x11::encode_to_png(&draw_img) {
-        Ok(png) => {
-            let mut resp = png.into_response();
-            resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
-            resp
+        match th_x11::encode_to_png(&draw_img) {
+            Ok(png) => {
+                let mut resp = png.into_response();
+                resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+                resp
+            }
+            Err(e) => text_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed to encode image: {e}")),
         }
-        Err(e) => text_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed to encode image: {e}")),
-    }
+    }).await
 }
 
 /// Keep `write_json` reachable for the modules that only use the helpers

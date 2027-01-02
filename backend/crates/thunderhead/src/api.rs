@@ -79,86 +79,94 @@ struct Credentials {
 
 /// `POST /api/auth/register`.
 pub async fn auth_register_handler(method: Method, headers: HeaderMap, body: Bytes) -> Response {
-    if method != Method::POST {
-        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
-    }
-    let Some(req) = parse_json::<Credentials>(&body) else {
-        return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
-    };
-    let user = match th_db::register_user(&req.username, &req.password) {
-        Ok(user) => user,
-        Err(DbError::UserExists) => {
-            return write_json_error(StatusCode::CONFLICT, "Username already exists");
+    crate::respond::blocking(move || {
+        if method != Method::POST {
+            return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
         }
-        Err(e) => return write_json_error(StatusCode::BAD_REQUEST, &e.to_string()),
-    };
-    let sess = match th_db::create_auth_session(&user.id, th_db::SESSION_TTL) {
-        Ok(s) => s,
-        Err(_) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create session"),
-    };
-    let payload = json!({
-        "token": sess.token,
-        // Go's AuthSession.ExpiresAt is an int64 Unix-ms number, not a date
-        // string (the UI compares it with Date.now()).
-        "expiresAt": sess.expires_at,
-        "user": user,
-    });
-    let mut resp = write_json(StatusCode::CREATED, &payload);
-    set_auth_cookie(&mut resp, &sess.token);
-    let _ = headers;
-    resp
+        let Some(req) = parse_json::<Credentials>(&body) else {
+            return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+        };
+        let user = match th_db::register_user(&req.username, &req.password) {
+            Ok(user) => user,
+            Err(DbError::UserExists) => {
+                return write_json_error(StatusCode::CONFLICT, "Username already exists");
+            }
+            Err(e) => return write_json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+        };
+        let sess = match th_db::create_auth_session(&user.id, th_db::SESSION_TTL) {
+            Ok(s) => s,
+            Err(_) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create session"),
+        };
+        let payload = json!({
+            "token": sess.token,
+            // Go's AuthSession.ExpiresAt is an int64 Unix-ms number, not a date
+            // string (the UI compares it with Date.now()).
+            "expiresAt": sess.expires_at,
+            "user": user,
+        });
+        let mut resp = write_json(StatusCode::CREATED, &payload);
+        set_auth_cookie(&mut resp, &sess.token);
+        let _ = headers;
+        resp
+    }).await
 }
 
 /// `POST /api/auth/login`.
 pub async fn auth_login_handler(method: Method, body: Bytes) -> Response {
-    if method != Method::POST {
-        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
-    }
-    let Some(req) = parse_json::<Credentials>(&body) else {
-        return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
-    };
-    let user = match th_db::authenticate_user(&req.username, &req.password) {
-        Ok(user) => user,
-        Err(_) => return write_json_error(StatusCode::UNAUTHORIZED, "Invalid username or password"),
-    };
-    let sess = match th_db::create_auth_session(&user.id, th_db::SESSION_TTL) {
-        Ok(s) => s,
-        Err(_) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create session"),
-    };
-    let payload = json!({
-        "token": sess.token,
-        "expiresAt": sess.expires_at,
-        "user": user,
-    });
-    let mut resp = write_json(StatusCode::OK, &payload);
-    set_auth_cookie(&mut resp, &sess.token);
-    resp
+    crate::respond::blocking(move || {
+        if method != Method::POST {
+            return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+        }
+        let Some(req) = parse_json::<Credentials>(&body) else {
+            return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+        };
+        let user = match th_db::authenticate_user(&req.username, &req.password) {
+            Ok(user) => user,
+            Err(_) => return write_json_error(StatusCode::UNAUTHORIZED, "Invalid username or password"),
+        };
+        let sess = match th_db::create_auth_session(&user.id, th_db::SESSION_TTL) {
+            Ok(s) => s,
+            Err(_) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create session"),
+        };
+        let payload = json!({
+            "token": sess.token,
+            "expiresAt": sess.expires_at,
+            "user": user,
+        });
+        let mut resp = write_json(StatusCode::OK, &payload);
+        set_auth_cookie(&mut resp, &sess.token);
+        resp
+    }).await
 }
 
 /// `GET /api/auth/me`.
 pub async fn auth_me_handler(method: Method, headers: HeaderMap) -> Response {
-    if method != Method::GET {
-        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
-    }
-    let (user, sess) = match require_auth(&headers) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    json_ok(&json!({ "user": user, "expiresAt": sess.expires_at }))
+    crate::respond::blocking(move || {
+        if method != Method::GET {
+            return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+        }
+        let (user, sess) = match require_auth(&headers) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        json_ok(&json!({ "user": user, "expiresAt": sess.expires_at }))
+    }).await
 }
 
 /// `POST /api/auth/logout`.
 pub async fn auth_logout_handler(method: Method, headers: HeaderMap) -> Response {
-    if method != Method::POST {
-        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
-    }
-    let token = extract_auth_token(&headers);
-    if !token.is_empty() {
-        let _ = th_db::delete_auth_session(&token);
-    }
-    let mut resp = json_ok(&json!({ "result": "logged out" }));
-    clear_auth_cookie(&mut resp);
-    resp
+    crate::respond::blocking(move || {
+        if method != Method::POST {
+            return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+        }
+        let token = extract_auth_token(&headers);
+        if !token.is_empty() {
+            let _ = th_db::delete_auth_session(&token);
+        }
+        let mut resp = json_ok(&json!({ "result": "logged out" }));
+        clear_auth_cookie(&mut resp);
+        resp
+    }).await
 }
 
 #[derive(Deserialize)]
@@ -171,36 +179,38 @@ struct PreferencesRequest {
 
 /// `PUT /api/user/preferences`.
 pub async fn user_preferences_handler(method: Method, headers: HeaderMap, body: Bytes) -> Response {
-    if method != Method::PUT {
-        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
-    }
-    let (user, _) = match require_auth(&headers) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let Some(req) = parse_json::<PreferencesRequest>(&body) else {
-        return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
-    };
-    if req.active_workspace_id.is_none() && req.starred_models.is_none() {
-        return write_json_error(
-            StatusCode::BAD_REQUEST,
-            "Nothing to update: expected activeWorkspaceId or starredModels",
-        );
-    }
-    let mut resp = json!({ "result": "saved" });
-    if let Some(ws) = &req.active_workspace_id
-        && let Err(e) = th_db::set_active_workspace(&user.id, ws)
-    {
-        return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
-    if let Some(models) = &req.starred_models {
-        let starred = th_db::normalize_starred_models(models);
-        if let Err(e) = th_db::set_starred_models(&user.id, &starred) {
+    crate::respond::blocking(move || {
+        if method != Method::PUT {
+            return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+        }
+        let (user, _) = match require_auth(&headers) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let Some(req) = parse_json::<PreferencesRequest>(&body) else {
+            return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+        };
+        if req.active_workspace_id.is_none() && req.starred_models.is_none() {
+            return write_json_error(
+                StatusCode::BAD_REQUEST,
+                "Nothing to update: expected activeWorkspaceId or starredModels",
+            );
+        }
+        let mut resp = json!({ "result": "saved" });
+        if let Some(ws) = &req.active_workspace_id
+            && let Err(e) = th_db::set_active_workspace(&user.id, ws)
+        {
             return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
         }
-        resp["starredModels"] = json!(starred);
-    }
-    json_ok(&resp)
+        if let Some(models) = &req.starred_models {
+            let starred = th_db::normalize_starred_models(models);
+            if let Err(e) = th_db::set_starred_models(&user.id, &starred) {
+                return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+            }
+            resp["starredModels"] = json!(starred);
+        }
+        json_ok(&resp)
+    }).await
 }
 
 /// `GET` and `POST /api/workspaces`.
@@ -209,26 +219,28 @@ pub async fn workspaces_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (user, _) = match require_auth(&headers) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    match method {
-        Method::GET => match th_db::list_workspaces(&user.id) {
-            Ok(workspaces) => json_ok(&json!({ "workspaces": workspaces })),
-            Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        },
-        Method::POST => {
-            let Some(req) = parse_json::<WorkspaceName>(&body) else {
-                return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
-            };
-            match th_db::create_workspace(&user.id, &req.name) {
-                Ok(ws) => write_json(StatusCode::CREATED, &ws),
-                Err(e) => write_json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+    crate::respond::blocking(move || {
+        let (user, _) = match require_auth(&headers) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        match method {
+            Method::GET => match th_db::list_workspaces(&user.id) {
+                Ok(workspaces) => json_ok(&json!({ "workspaces": workspaces })),
+                Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            },
+            Method::POST => {
+                let Some(req) = parse_json::<WorkspaceName>(&body) else {
+                    return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+                };
+                match th_db::create_workspace(&user.id, &req.name) {
+                    Ok(ws) => write_json(StatusCode::CREATED, &ws),
+                    Err(e) => write_json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+                }
             }
+            _ => write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"),
         }
-        _ => write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"),
-    }
+    }).await
 }
 
 #[derive(Deserialize)]
@@ -246,80 +258,82 @@ pub async fn workspace_by_id_handler(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Response {
-    let (user, _) = match require_auth(&headers) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let path = uri.path();
-    let rest = path.strip_prefix("/api/workspaces/").unwrap_or("");
-    let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
-    if parts.is_empty() || parts[0].is_empty() {
-        return write_json_error(StatusCode::NOT_FOUND, "Workspace ID required");
-    }
-    let ws_id = parts[0];
-
-    // /api/workspaces/{id}/selection
-    if parts.len() == 2 && parts[1] == "selection" {
-        if method != Method::PUT {
-            return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    crate::respond::blocking(move || {
+        let (user, _) = match require_auth(&headers) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let path = uri.path();
+        let rest = path.strip_prefix("/api/workspaces/").unwrap_or("");
+        let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
+        if parts.is_empty() || parts[0].is_empty() {
+            return write_json_error(StatusCode::NOT_FOUND, "Workspace ID required");
         }
-        let Some(sel) = parse_json::<th_db::WorkspaceSelection>(&body) else {
-            return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
-        };
-        return match th_db::set_workspace_selection(&user.id, ws_id, &sel) {
-            Ok(()) => json_ok(&json!({ "result": "saved" })),
-            Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        };
-    }
+        let ws_id = parts[0];
 
-    // /api/workspaces/{id}/state
-    if parts.len() == 2 && parts[1] == "state" {
-        if method != Method::PUT {
-            return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
-        }
-        let Some(req) = parse_json::<WorkspaceStateRequest>(&body) else {
-            return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
-        };
-        return match th_db::save_workspace_state(
-            &user.id,
-            ws_id,
-            &req.sessions,
-            &req.tasks,
-            req.fps,
-            req.token_usage,
-            req.network_usage,
-        ) {
-            Ok(()) => json_ok(&json!({ "result": "saved" })),
-            Err(DbError::NotFound) => write_json_error(StatusCode::NOT_FOUND, "Workspace not found"),
-            Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        };
-    }
-
-    if parts.len() != 1 {
-        return write_json_error(StatusCode::NOT_FOUND, "Not found");
-    }
-
-    match method {
-        Method::PATCH => {
-            let Some(req) = parse_json::<WorkspaceName>(&body) else {
+        // /api/workspaces/{id}/selection
+        if parts.len() == 2 && parts[1] == "selection" {
+            if method != Method::PUT {
+                return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+            }
+            let Some(sel) = parse_json::<th_db::WorkspaceSelection>(&body) else {
                 return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
             };
-            match th_db::rename_workspace(&user.id, ws_id, &req.name) {
-                Ok(()) => json_ok(&json!({ "result": "updated" })),
-                Err(DbError::NotFound) => write_json_error(StatusCode::NOT_FOUND, "Workspace not found"),
-                Err(e) => write_json_error(StatusCode::BAD_REQUEST, &e.to_string()),
-            }
+            return match th_db::set_workspace_selection(&user.id, ws_id, &sel) {
+                Ok(()) => json_ok(&json!({ "result": "saved" })),
+                Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            };
         }
-        Method::DELETE => match th_db::delete_workspace(&user.id, ws_id) {
-            Ok(()) => json_ok(&json!({ "result": "deleted" })),
-            Err(DbError::NotFound) => write_json_error(StatusCode::NOT_FOUND, "Workspace not found"),
-            Err(DbError::CannotDeleteLast) => {
-                write_json_error(StatusCode::BAD_REQUEST, &DbError::CannotDeleteLast.to_string())
+
+        // /api/workspaces/{id}/state
+        if parts.len() == 2 && parts[1] == "state" {
+            if method != Method::PUT {
+                return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
             }
-            Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        },
-        _ => write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"),
-    }
+            let Some(req) = parse_json::<WorkspaceStateRequest>(&body) else {
+                return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+            };
+            return match th_db::save_workspace_state(
+                &user.id,
+                ws_id,
+                &req.sessions,
+                &req.tasks,
+                req.fps,
+                req.token_usage,
+                req.network_usage,
+            ) {
+                Ok(()) => json_ok(&json!({ "result": "saved" })),
+                Err(DbError::NotFound) => write_json_error(StatusCode::NOT_FOUND, "Workspace not found"),
+                Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            };
+        }
+
+        if parts.len() != 1 {
+            return write_json_error(StatusCode::NOT_FOUND, "Not found");
+        }
+
+        match method {
+            Method::PATCH => {
+                let Some(req) = parse_json::<WorkspaceName>(&body) else {
+                    return write_json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload");
+                };
+                match th_db::rename_workspace(&user.id, ws_id, &req.name) {
+                    Ok(()) => json_ok(&json!({ "result": "updated" })),
+                    Err(DbError::NotFound) => write_json_error(StatusCode::NOT_FOUND, "Workspace not found"),
+                    Err(e) => write_json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+                }
+            }
+            Method::DELETE => match th_db::delete_workspace(&user.id, ws_id) {
+                Ok(()) => json_ok(&json!({ "result": "deleted" })),
+                Err(DbError::NotFound) => write_json_error(StatusCode::NOT_FOUND, "Workspace not found"),
+                Err(DbError::CannotDeleteLast) => {
+                    write_json_error(StatusCode::BAD_REQUEST, &DbError::CannotDeleteLast.to_string())
+                }
+                Err(e) => write_json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            },
+            _ => write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"),
+        }
+    }).await
 }
 
 #[derive(Deserialize, Default)]

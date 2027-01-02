@@ -2,6 +2,7 @@
 
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -64,4 +65,21 @@ pub fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Option<T> {
 /// A JSON value from a slice (`Value` for generic payloads).
 pub fn json_value(body: &[u8]) -> Value {
     serde_json::from_slice(body).unwrap_or(Value::Null)
+}
+
+/// Runs blocking work (CPU-bound engine calls, X11 round-trips, SQLite, file
+/// system) on tokio's blocking pool so it cannot stall the async workers that
+/// also serve `/ws`, `/ws/video` and the lightweight API endpoints. A panic
+/// inside the closure becomes a 500 instead of killing the connection.
+pub async fn blocking<F>(f: F) -> Response
+where
+    F: FnOnce() -> Response + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(resp) => resp,
+        Err(e) => text_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("request handler failed: {e}"),
+        ),
+    }
 }

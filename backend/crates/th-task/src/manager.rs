@@ -117,6 +117,40 @@ pub fn is_valid_transition(from: &str, to: &str) -> bool {
     true
 }
 
+/// Completed/canceled tasks kept in memory (what `/execution-state` still
+/// shows after they finish). Older terminal tasks — with their subtask
+/// snapshots — are dropped when a task completes, so a long-running server
+/// does not keep every task it ever ran. Running and queued tasks are never
+/// pruned.
+pub const MAX_TERMINAL_TASKS: usize = 200;
+
+/// Drops the oldest terminal tasks beyond `MAX_TERMINAL_TASKS`. The caller
+/// must hold the state lock (only `st.tasks` / `st.subtasks` are touched, so
+/// there is no lock-order interaction with `USER_ASSIST`).
+fn prune_terminal_tasks_locked(st: &mut ManagerState) {
+    let counter_of = |id: &str| -> i64 {
+        id.strip_prefix("task-")
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|c| c.parse::<i64>().ok())
+            .unwrap_or(0)
+    };
+    let mut terminal: Vec<(chrono::DateTime<Utc>, i64, String)> = st
+        .tasks
+        .values()
+        .filter(|t| is_terminal_status(&t.status))
+        .map(|t| (t.created_at, counter_of(&t.id), t.id.clone()))
+        .collect();
+    if terminal.len() <= MAX_TERMINAL_TASKS {
+        return;
+    }
+    terminal.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let drop_n = terminal.len() - MAX_TERMINAL_TASKS;
+    for (_, _, id) in terminal.into_iter().take(drop_n) {
+        st.tasks.remove(&id);
+        st.subtasks.remove(&id);
+    }
+}
+
 /// The `taskUpdate` broadcast that carries the engine selection (the
 /// `taskUpdate` map every create/start transition sends).
 fn engine_update_payload(snapshot: &Task) -> Value {
@@ -257,7 +291,11 @@ pub fn update_task_status(task_id: &str, status: &str, message: &str) {
                 task.message = message.to_string();
             }
         }
-        task.clone()
+        let snapshot = task.clone();
+        if is_terminal_status(status) {
+            prune_terminal_tasks_locked(&mut st);
+        }
+        snapshot
     };
 
     broadcast::send_task_update(&snapshot);
@@ -298,6 +336,7 @@ pub fn cancel_task(task_id: &str) -> bool {
         if was_queued {
             st.task_queue.retain(|id| id != task_id);
         }
+        prune_terminal_tasks_locked(&mut st);
         (snapshot, ctx)
     };
 
@@ -1364,6 +1403,65 @@ mod tests {
         let got = get_task(&other.id).expect("task missing");
         assert_eq!(got.message, "open applications menu");
         assert_eq!(got.detail, "");
+
+        reset_manager_for_test();
+    }
+
+    /// The in-memory task history is bounded: completing more than
+    /// `MAX_TERMINAL_TASKS` tasks drops the oldest terminal ones (and their
+    /// subtask snapshots) instead of keeping every task the server ever ran.
+    #[test]
+    fn terminal_task_history_is_bounded() {
+        let _guard = lock();
+        reset_manager_for_test();
+
+        let total = MAX_TERMINAL_TASKS + 5;
+        let mut ids = Vec::with_capacity(total);
+        for i in 0..total {
+            let t = create_task(&format!("task {i}"), "", "", "", "sess-cap");
+            // Force distinct, increasing creation times so "oldest" is well
+            // defined even if the loop runs within one clock tick.
+            {
+                let mut st = lock_state();
+                if let Some(tt) = st.tasks.get_mut(&t.id) {
+                    tt.created_at = t.created_at + chrono::Duration::milliseconds(i as i64);
+                }
+            }
+            update_task_status(&t.id, STATUS_IN_PROGRESS, "");
+            update_subtask(&t.id, 1, "step", true, &[]);
+            update_task_status(&t.id, STATUS_COMPLETED, "done");
+            ids.push(t.id);
+        }
+
+        let state = get_execution_state();
+        assert_eq!(
+            state.tasks.len(),
+            MAX_TERMINAL_TASKS,
+            "terminal history must be capped at {MAX_TERMINAL_TASKS}"
+        );
+        for gone in &ids[..5] {
+            assert!(get_task(gone).is_none(), "oldest task {gone} should have been pruned");
+            assert!(!state.subtasks.contains_key(gone), "subtasks of {gone} should be pruned");
+        }
+        for kept in &ids[5..] {
+            assert!(get_task(kept).is_some(), "recent task {kept} must be kept");
+        }
+
+        // A running task is never pruned, however old it is.
+        let running = create_task("long running", "", "", "", "sess-cap");
+        {
+            let mut st = lock_state();
+            if let Some(tt) = st.tasks.get_mut(&running.id) {
+                tt.created_at = running.created_at - chrono::Duration::days(1);
+            }
+        }
+        update_task_status(&running.id, STATUS_IN_PROGRESS, "");
+        for i in 0..3 {
+            let t = create_task(&format!("extra {i}"), "", "", "", "sess-cap");
+            update_task_status(&t.id, STATUS_IN_PROGRESS, "");
+            update_task_status(&t.id, STATUS_COMPLETED, "done");
+        }
+        assert!(get_task(&running.id).is_some(), "an in-progress task must never be pruned");
 
         reset_manager_for_test();
     }

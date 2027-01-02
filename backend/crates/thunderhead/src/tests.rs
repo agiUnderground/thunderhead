@@ -1091,3 +1091,67 @@ async fn concept_space_goroutines_dumps_threads() {
     assert!(text.contains("(this thread) stack:"), "{text}");
     assert!(text.contains("concept_space_goroutines_handler"), "stack not symbolized: {text}");
 }
+
+/// Closing a `/ws` client must drop its hub subscription: a client that
+/// reconnects (a browser tab reloaded, a network blip) used to leave nothing
+/// behind, and this pins it down — after every disconnect the hub has no
+/// receivers left, so reconnecting cannot accumulate subscribers or the
+/// broadcast ring behind them.
+#[tokio::test]
+async fn ws_disconnect_drops_the_hub_subscriber() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let env = setup("ws-reconnect");
+    let app = crate::build_router(Arc::clone(&env.state));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+
+    async fn wait_for(cond: impl Fn() -> bool) -> bool {
+        for _ in 0..200 {
+            if cond() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        cond()
+    }
+
+    assert_eq!(env.state.hub.receiver_count(), 0);
+    for i in 0..5 {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        // RFC 6455 handshake (the key is the example from the RFC).
+        stream
+            .write_all(
+                b"GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\
+                  Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+                  Sec-WebSocket-Version: 13\r\n\r\n",
+            )
+            .await
+            .expect("write handshake");
+        let mut buf = [0u8; 512];
+        let n = stream.read(&mut buf).await.expect("read handshake");
+        let head = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert!(head.starts_with("HTTP/1.1 101"), "handshake failed: {head:?}");
+        assert!(
+            wait_for(|| env.state.hub.receiver_count() == 1).await,
+            "iteration {i}: /ws handler did not subscribe (count {})",
+            env.state.hub.receiver_count()
+        );
+
+        // Abrupt disconnect (drop the socket without a close frame).
+        drop(stream);
+        assert!(
+            wait_for(|| env.state.hub.receiver_count() == 0).await,
+            "iteration {i}: subscriber not dropped after disconnect (count {})",
+            env.state.hub.receiver_count()
+        );
+    }
+    server.abort();
+}
