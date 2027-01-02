@@ -1672,11 +1672,39 @@ impl ShapeScale {
     /// The shape distance between an observed glyph feature and one reference
     /// feature: ink distribution plus size/class/height priors that stop a
     /// same-shaped glyph at another font size or case winning a tie.
+    /// The observed glyph's height ratios against the line scale.
+    fn observed_ratios(&self, f: &GlyphFeatures) -> (f64, f64) {
+        if self.has_xh {
+            (
+                f.h as f64 / f64::from(1.max(self.xh)),
+                f.h as f64 / f64::from(1.max(self.line_h)),
+            )
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
     pub(crate) fn shape_distance(
         &self,
         f: &GlyphFeatures,
         ref_: &MaskRef,
         rf: &GlyphFeatures,
+    ) -> f64 {
+        // The observed side of the class ratios is the same for every
+        // reference: compute it once per call.
+        let (ratio_xh, ratio_line) = self.observed_ratios(f);
+        self.shape_distance_ratios(f, ref_, rf, ratio_xh, ratio_line)
+    }
+
+    /// The distance with the observed glyph's height ratios already computed
+    /// (`shape_distance`'s ratio_xh / ratio_line).
+    fn shape_distance_ratios(
+        &self,
+        f: &GlyphFeatures,
+        ref_: &MaskRef,
+        rf: &GlyphFeatures,
+        ratio_xh: f64,
+        ratio_line: f64,
     ) -> f64 {
         let mut d = mask_distance(f, rf) + 0.005 * abs64(f.h - rf.h) as f64;
         if self.has_xh {
@@ -1693,8 +1721,6 @@ impl ShapeScale {
             // and signs are exempt: their glyphs are often one pixel taller than
             // the font's cap-height, and a numeric line has no lowercase band.
             if is_letter_rune(ref_.r) {
-                let ratio_xh = f.h as f64 / f64::from(1.max(self.xh));
-                let ratio_line = f.h as f64 / f64::from(1.max(self.line_h));
                 let ref_xh = rf.h as f64 / f64::from(1.max(ref_.xh));
                 let ref_cap = rf.h as f64 / f64::from(1.max(ref_.cap_h));
                 let class_delta = (ratio_xh - ref_xh).abs().min((ratio_line - ref_cap).abs());
@@ -1711,7 +1737,7 @@ impl ShapeScale {
 
 /// The key is everything `classify_ref_set` depends on; the memo is bounded
 /// so a long run cannot grow without limit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ClassifyKey {
     set: u8,
     use_size: bool,
@@ -1722,6 +1748,33 @@ struct ClassifyKey {
     ink: u64,
     aspect: u64,
     dense: [u8; GLYPH_GRID_N],
+}
+
+/// The key is hashed by folding its 12x16 grid into one word first: the map's
+/// hasher would otherwise mix all 192 bytes one at a time on every lookup.
+impl std::hash::Hash for ClassifyKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.set.hash(state);
+        self.use_size.hash(state);
+        self.w.hash(state);
+        self.h.hash(state);
+        self.xh.hash(state);
+        self.line_h.hash(state);
+        self.ink.hash(state);
+        self.aspect.hash(state);
+        let mut g: u64 = 0x9e37_79b9_7f4a_7c15;
+        for c in self.dense.chunks_exact(8) {
+            let v = u64::from_le_bytes(c.try_into().unwrap());
+            g = (g ^ v).wrapping_mul(0x100_0000_01b3);
+        }
+        let rest = self.dense.chunks_exact(8).remainder();
+        let mut t: u64 = rest.len() as u64;
+        for &b in rest {
+            t = (t << 8) | b as u64;
+        }
+        g = (g ^ t).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        g.hash(state);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1829,6 +1882,7 @@ fn match_refs(
         by_font[i].clear();
     }
     let mut dist = f64::INFINITY;
+    let (ratio_xh, ratio_line) = scale.observed_ratios(f);
     for ii in idxs {
         let ref_ = &refs[*ii as usize];
         if apply_size && !ref_size_fits(ref_, g) {
@@ -1839,7 +1893,7 @@ fn match_refs(
         if !apply_size && use_size && est_px > 0 && abs64(ref_.px - est_px) > 4 {
             continue;
         }
-        let d = scale.shape_distance(f, ref_, &ref_.f);
+        let d = scale.shape_distance_ratios(f, ref_, &ref_.f, ratio_xh, ratio_line);
         let sl = rune_slot(ref_.r);
         if !seen_rune[sl] || d < best_by_rune[sl] {
             best_by_rune[sl] = d;
@@ -2052,6 +2106,7 @@ pub(crate) fn classify_ref_set(
             groups.truncate(20);
         }
         let mut best_refined = best_by_rune[sl];
+        let (ratio_xh, ratio_line) = scale.observed_ratios(&f);
         for grp in &groups {
             for k in 0..grp.n {
                 let ref_ = &refs[grp.list[k].idx as usize];
@@ -2061,7 +2116,7 @@ pub(crate) fn classify_ref_set(
                     if !rf.valid {
                         continue;
                     }
-                    let dd = scale.shape_distance(&f, ref_, rf);
+                    let dd = scale.shape_distance_ratios(&f, ref_, rf, ratio_xh, ratio_line);
                     if dd < best_refined {
                         best_refined = dd;
                     }

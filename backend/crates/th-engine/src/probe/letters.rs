@@ -12,7 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::*;
 
@@ -1466,7 +1466,8 @@ impl Glyph {
         let w = self.rect.w() as f64;
         let narrow = w <= 0.45 * xh;
         let wide = w >= 1.2 * xh;
-        let mut gs = GlyphScores { best: '?', s: HashMap::new(), ..GlyphScores::default() };
+        let mut gs =
+            GlyphScores { best: '?', s: HashMap::with_capacity(64), ..GlyphScores::default() };
         let score_table = |table: &BTreeMap<char, Vec<FormProbe>>,
                                gs: &mut GlyphScores,
                                filter: Option<&dyn Fn(char) -> bool>| {
@@ -2516,22 +2517,34 @@ pub(crate) fn decode_word_in(
             }
             let mut best = String::new();
             let mut best_score = raw_conf - 0.16;
-            for word in vocab.keys() {
-                let runes: Vec<char> = word.chars().collect();
-                if runes.is_empty()
-                    || word.contains(' ')
-                    || abs64(runes.len() as i32 - core_items.len() as i32) > 1
-                {
-                    continue;
-                }
-                let sc = align_score(core_items, &runes);
+            let table = align_table(core_items);
+            let mut consider = |word: &str, runes: &[char]| {
+                let sc = align_score_table(core_items, &table, runes);
                 if sc >= best_score && sc >= 0.45 {
-                    if sc > best_score || best.is_empty() || *word < best {
-                        best = word.clone();
+                    if sc > best_score || best.is_empty() || word < best.as_str() {
+                        best.clear();
+                        best.push_str(word);
                         best_score = sc;
                     }
                 }
+            };
+            if let Some(ix) = vocab_words(vocab) {
+                for (word, runes) in ix.around(core_items.len()) {
+                    consider(word, runes);
+                }
+            } else {
+                for word in vocab.keys() {
+                    let runes: Vec<char> = word.chars().collect();
+                    if runes.is_empty()
+                        || word.contains(' ')
+                        || abs64(runes.len() as i32 - core_items.len() as i32) > 1
+                    {
+                        continue;
+                    }
+                    consider(word, &runes);
+                }
             }
+            drop(consider);
             if !best.is_empty() {
                 let out = match_word_case(&best, &core);
                 return (format!("{prefix}{out}{suffix}"), best_score + 0.05, true);
@@ -2606,6 +2619,93 @@ fn match_word_case(word: &str, raw: &str) -> String {
 
 /// A glyph's score for a letter either way round: a label's "Failed" and the
 /// vocabulary's "failed" are one word.
+/// The per-glyph probability of each ASCII rune, precomputed once for the
+/// vocabulary alignment: `letter_score` for every ASCII rune of every glyph
+/// box, so scoring a candidate word reads an array instead of hashing into
+/// the posterior map per DP cell (a hundred candidate words times the cells).
+fn align_table(items: &[GlyphItem]) -> Vec<[f64; 128]> {
+    let mut table: Vec<[f64; 128]> = Vec::with_capacity(items.len());
+    for it in items {
+        let mut row = [0.0f64; 128];
+        for (&r, &p) in it.s.s.iter() {
+            let c = r as u32;
+            if c >= 128 {
+                continue;
+            }
+            if p > row[c as usize] {
+                row[c as usize] = p;
+            }
+            let alt = match r {
+                'a'..='z' => (r as u8 - (b'a' - b'A')) as char,
+                'A'..='Z' => (r as u8 + (b'a' - b'A')) as char,
+                _ => r,
+            };
+            let a = alt as usize;
+            if p > row[a] {
+                row[a] = p;
+            }
+        }
+        table.push(row);
+    }
+    table
+}
+
+#[inline]
+fn table_score(row: &[f64; 128], sc: &HashMap<char, f64>, r: char) -> f64 {
+    let c = r as u32;
+    if c < 128 {
+        row[c as usize]
+    } else {
+        letter_score(sc, r)
+    }
+}
+
+/// `align_score` over precomputed per-glyph score rows (exact same DP).
+fn align_score_table(
+    items: &[GlyphItem],
+    table: &[[f64; 128]],
+    word: &[char],
+) -> f64 {
+    const GAP: f64 = -0.35;
+    let n = items.len();
+    let l = word.len();
+    const STACK_COLS: usize = 64;
+    let cols = l + 1;
+    let mut stack_prev = [0.0f64; STACK_COLS];
+    let mut stack_cur = [0.0f64; STACK_COLS];
+    let mut heap_prev = Vec::new();
+    let mut heap_cur = Vec::new();
+    let (mut prev, mut cur): (&mut [f64], &mut [f64]) = if cols <= STACK_COLS {
+        (&mut stack_prev[..cols], &mut stack_cur[..cols])
+    } else {
+        heap_prev.resize(cols, 0.0);
+        heap_cur.resize(cols, 0.0);
+        (&mut heap_prev[..], &mut heap_cur[..])
+    };
+    for j in 1..=l {
+        prev[j] = prev[j - 1] + GAP;
+    }
+    for i in 1..=n {
+        cur[0] = prev[0] + GAP;
+        let item = &items[i - 1];
+        let row = &table[i - 1];
+        for j in 1..=l {
+            let mut best = prev[j - 1] + table_score(row, &item.s.s, word[j - 1]);
+            let v = prev[j] + GAP;
+            if v > best {
+                best = v;
+            }
+            let v = cur[j - 1] + GAP;
+            if v > best {
+                best = v;
+            }
+            cur[j] = best;
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[l] / n.max(l) as f64
+}
+
 fn letter_score(sc: &HashMap<char, f64>, r: char) -> f64 {
     // A vocabulary token is lowercase ("File" is the word "file"): compare
     // the glyph against either case and take the better reading. Both cases
@@ -2639,28 +2739,43 @@ pub(crate) fn align_score(items: &[GlyphItem], word: &[char]) -> f64 {
     const GAP: f64 = -0.35;
     let n = items.len();
     let l = word.len();
-    let mut dp = vec![vec![0.0f64; l + 1]; n + 1];
-    for i in 1..=n {
-        dp[i][0] = dp[i - 1][0] + GAP;
-    }
+    // The alignment is a two-row DP (row i only reads row i-1 and itself);
+    // both rows live on the stack for any ordinary word, so scoring a
+    // candidate costs no allocation.
+    const STACK_COLS: usize = 64;
+    let cols = l + 1;
+    let mut stack_prev = [0.0f64; STACK_COLS];
+    let mut stack_cur = [0.0f64; STACK_COLS];
+    let mut heap_prev = Vec::new();
+    let mut heap_cur = Vec::new();
+    let (mut prev, mut cur): (&mut [f64], &mut [f64]) = if cols <= STACK_COLS {
+        (&mut stack_prev[..cols], &mut stack_cur[..cols])
+    } else {
+        heap_prev.resize(cols, 0.0);
+        heap_cur.resize(cols, 0.0);
+        (&mut heap_prev[..], &mut heap_cur[..])
+    };
     for j in 1..=l {
-        dp[0][j] = dp[0][j - 1] + GAP;
+        prev[j] = prev[j - 1] + GAP;
     }
     for i in 1..=n {
+        cur[0] = prev[0] + GAP;
+        let item = &items[i - 1];
         for j in 1..=l {
-            let mut best = dp[i - 1][j - 1] + letter_score(&items[i - 1].s.s, word[j - 1]);
-            let v = dp[i - 1][j] + GAP;
+            let mut best = prev[j - 1] + letter_score(&item.s.s, word[j - 1]);
+            let v = prev[j] + GAP;
             if v > best {
                 best = v;
             }
-            let v = dp[i][j - 1] + GAP;
+            let v = cur[j - 1] + GAP;
             if v > best {
                 best = v;
             }
-            dp[i][j] = best;
+            cur[j] = best;
         }
+        std::mem::swap(&mut prev, &mut cur);
     }
-    dp[n][l] / n.max(l) as f64
+    prev[l] / n.max(l) as f64
 }
 
 /// The digit a letter's shape stands in for on a key: the oval of an o/O is
@@ -2679,13 +2794,158 @@ pub(crate) fn lookalike_digit(r: char) -> char {
 
 // ---- Reading a line -----------------------------------------------------------------
 
+/// The words of a reading. The glyph list is shared (`Arc`) so that a memo
+/// hit hands out the same words without cloning a posterior map per letter;
+/// it derefs to the word list and iterates by reference like the vector it
+/// wraps.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WordList(Arc<Vec<Vec<GlyphItem>>>);
+
+impl WordList {
+    fn new(w: Vec<Vec<GlyphItem>>) -> WordList {
+        WordList(Arc::new(w))
+    }
+
+    fn make_mut(&mut self) -> &mut Vec<Vec<GlyphItem>> {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl std::ops::Deref for WordList {
+    type Target = Vec<Vec<GlyphItem>>;
+    fn deref(&self) -> &Vec<Vec<GlyphItem>> {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a WordList {
+    type Item = &'a Vec<GlyphItem>;
+    type IntoIter = std::slice::Iter<'a, Vec<GlyphItem>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 /// What a text line turned out to be: its words, and the letter boxes of each
 /// word with their letter scores.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Reading {
     pub text: String,
     pub score: f64,
-    pub words: Vec<Vec<GlyphItem>>,
+    pub words: WordList,
+}
+
+/// A remembered vocabulary: the hash of its words and a strong reference to
+/// the map itself. Holding the map keeps its allocation alive, so an address
+/// matched in the memo is the very same map and not a new one that happens to
+/// reuse a freed address. The space's vocabulary is built once and never
+/// mutated, so its hash cannot go stale while it is kept.
+struct VocabId {
+    ptr: usize,
+    len: usize,
+    hash: u64,
+    keep: Arc<Vocab>,
+    /// The vocabulary's words bucketed by rune count (built on first use).
+    words: Option<Arc<VocabWords>>,
+}
+
+/// A vocabulary's words by rune length, with their runes precomputed: word
+/// disambiguation scores the candidate words whose length is within one of
+/// the read word, so it only needs those buckets instead of every word of the
+/// vocabulary. Word keys with a space (or none) never align with a read word
+/// and are left out.
+struct VocabWords {
+    by_len: Vec<Vec<(String, Vec<char>)>>,
+}
+
+impl VocabWords {
+    fn build(vocab: &Vocab) -> VocabWords {
+        let mut max_len = 0usize;
+        for w in vocab.keys() {
+            let n = w.chars().count();
+            if n == 0 || w.contains(' ') {
+                continue;
+            }
+            max_len = max_len.max(n);
+        }
+        let mut by_len: Vec<Vec<(String, Vec<char>)>> = vec![Vec::new(); max_len + 1];
+        for w in vocab.keys() {
+            if w.contains(' ') {
+                continue;
+            }
+            let runes: Vec<char> = w.chars().collect();
+            if runes.is_empty() {
+                continue;
+            }
+            by_len[runes.len()].push((w.clone(), runes));
+        }
+        VocabWords { by_len }
+    }
+
+    /// Every stored word whose rune count is within one of `len`.
+    fn around(&self, len: usize) -> impl Iterator<Item = &(String, Vec<char>)> {
+        let lo = len.saturating_sub(1).max(1);
+        let hi = (len + 1).min(self.by_len.len().saturating_sub(1));
+        (lo..=hi).filter_map(move |l| self.by_len.get(l)).flatten()
+    }
+}
+
+/// The stored words of a vocabulary that has been registered by pointer (the
+/// space's own vocabulary). Returns `None` for any other map, which is then
+/// scanned directly.
+fn vocab_words(vocab: &Vocab) -> Option<Arc<VocabWords>> {
+    let ptr = vocab as *const Vocab as usize;
+    let len = vocab.len();
+    let mut guard = vocab_ids().lock().ok()?;
+    let e = guard.iter_mut().find(|e| e.ptr == ptr && e.len == len)?;
+    if let Some(w) = &e.words {
+        return Some(w.clone());
+    }
+    let w = Arc::new(VocabWords::build(vocab));
+    e.words = Some(w.clone());
+    Some(w)
+}
+
+const VOCAB_ID_LIMIT: usize = 4;
+
+static VOCAB_IDS: OnceLock<Mutex<Vec<VocabId>>> = OnceLock::new();
+
+fn vocab_ids() -> &'static Mutex<Vec<VocabId>> {
+    VOCAB_IDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// The vocabulary fingerprint of a `read_line` call. A vocabulary the space
+/// holds (the normal case: `Space::words`) is remembered by identity, so the
+/// memo key costs a pointer comparison instead of hashing every word; any
+/// other map is hashed by content.
+fn vocab_fingerprint(px: &Pixels, vocab: Option<&Vocab>) -> u64 {
+    let Some(vocab) = vocab else {
+        return 0;
+    };
+    if vocab.is_empty() {
+        return 0;
+    }
+    let ptr = vocab as *const Vocab as usize;
+    let len = vocab.len();
+    if let Ok(guard) = vocab_ids().lock() {
+        for e in guard.iter() {
+            if e.ptr == ptr && e.len == len {
+                return e.hash;
+            }
+        }
+    }
+    let hash = vocab_hash(Some(vocab));
+    let keep = px.obs.space().map(|s| s.words()).filter(|w| std::ptr::eq(w.as_ref(), vocab));
+    if let Some(arc) = keep {
+        if let Ok(mut guard) = vocab_ids().lock() {
+            guard.retain(|e| e.ptr != ptr);
+            if guard.len() >= VOCAB_ID_LIMIT {
+                guard.remove(0);
+            }
+            guard.push(VocabId { ptr, len, hash, keep: arc, words: None });
+        }
+    }
+    hash
 }
 
 /// Identifies one `read_line` call by what it reads: the line box, the
@@ -2728,9 +2988,15 @@ fn vocab_hash(vocab: Option<&Vocab>) -> u64 {
     let mut a = FNV_OFF;
     let mut b = FNV_PRIME;
     for w in vocab.keys() {
-        let mut h = FNV_OFF;
-        for byte in w.as_bytes() {
-            h = (h ^ *byte as u64).wrapping_mul(FNV_PRIME);
+        let mut h = (FNV_OFF ^ w.len() as u64).wrapping_mul(FNV_PRIME);
+        let bytes = w.as_bytes();
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            let v = u64::from_le_bytes(c.try_into().unwrap());
+            h = (h ^ v).wrapping_mul(FNV_PRIME);
+        }
+        for &byte in chunks.remainder() {
+            h = (h ^ byte as u64).wrapping_mul(FNV_PRIME);
         }
         a = a.wrapping_add(h);
         b ^= h.wrapping_mul(0x9e3779b97f4a7c15) ^ (h >> 29);
@@ -2792,24 +3058,20 @@ fn read_line_key_for(px: &Pixels, line: Rect, vocab: Option<&Vocab>) -> Option<R
         rect: cl,
         digits: px.digits.get(),
         digits_only: px.digits_only,
-        vocab: vocab_hash(vocab),
+        vocab: vocab_fingerprint(px, vocab),
         pixels: 0,
     };
-    const OFF: u64 = 1469598103934665603;
     const PRIME: u64 = 1099511628211;
-    let mut hsh = OFF;
-    let mix = |hsh: &mut u64, v: u8| {
-        *hsh = (*hsh ^ v as u64).wrapping_mul(PRIME);
-    };
+    let mut hsh: u64 = 1469598103934665603;
     for hr in &px.hide {
         hsh = (hsh ^ hr.x0 as u64).wrapping_mul(PRIME);
         hsh = (hsh ^ hr.y0 as u64).wrapping_mul(PRIME);
         hsh = (hsh ^ hr.x1 as u64).wrapping_mul(PRIME);
         hsh = (hsh ^ hr.y1 as u64).wrapping_mul(PRIME);
     }
-    mix(&mut hsh, px.hide_rgb.r);
-    mix(&mut hsh, px.hide_rgb.g);
-    mix(&mut hsh, px.hide_rgb.b);
+    hsh = mix_byte(hsh, px.hide_rgb.r);
+    hsh = mix_byte(hsh, px.hide_rgb.g);
+    hsh = mix_byte(hsh, px.hide_rgb.b);
     let grown = Rect::new(
         cl.x0 - LINE_INK_PAD_X,
         cl.y0 - LINE_INK_PAD_Y,
@@ -2817,25 +3079,167 @@ fn read_line_key_for(px: &Pixels, line: Rect, vocab: Option<&Vocab>) -> Option<R
         cl.y1 + LINE_INK_PAD_Y,
     )
     .clamp(w, h);
-    for y in grown.y0..grown.y1 {
-        let row = y * w;
-        for x in grown.x0..grown.x1 {
-            let mut c = px.obs.pix[(row + x) as usize];
-            if !px.hide.is_empty() {
+    // The same live observation reads the same box with the same overlays
+    // again and again (a prober reading one band, a line read twice); its
+    // pixel buffer is immutable once captured, so the box's content hash is
+    // remembered against the observation (through a `Weak`, so no frame is
+    // kept alive) instead of re-reading the pixels.
+    if let Some(h) = cached_pixel_hash(px, cl) {
+        k.pixels = h;
+        return Some(k);
+    }
+    let h = if px.hide.is_empty() {
+        // The common case: hash the box's pixels straight from the buffer,
+        // eight pixels per step with independent accumulators.
+        hash_pixels(&px.obs.pix, w, grown, hsh)
+    } else {
+        for y in grown.y0..grown.y1 {
+            let row = y * w;
+            for x in grown.x0..grown.x1 {
+                let mut c = px.obs.pix[(row + x) as usize];
                 for hr in &px.hide {
                     if x >= hr.x0 && x < hr.x1 && y >= hr.y0 && y < hr.y1 {
                         c = px.hide_rgb;
                         break;
                     }
                 }
+                hsh = mix_byte(hsh, c.r);
+                hsh = mix_byte(hsh, c.g);
+                hsh = mix_byte(hsh, c.b);
             }
-            mix(&mut hsh, c.r);
-            mix(&mut hsh, c.g);
-            mix(&mut hsh, c.b);
+        }
+        hsh
+    };
+    remember_pixel_hash(px, cl, h);
+    k.pixels = h;
+    Some(k)
+}
+
+/// One remembered pixel-content hash: the observation (weakly, so the memo
+/// never keeps a frame alive), the clamped read box and the reader's overlays.
+struct PixelHashEntry {
+    obs: Weak<Observation>,
+    rect: Rect,
+    digits: bool,
+    digits_only: bool,
+    hide: Vec<Rect>,
+    hide_rgb: Rgb,
+    hash: u64,
+}
+
+const PIXEL_HASH_LIMIT: usize = 64;
+
+static PIXEL_HASHES: OnceLock<Mutex<Vec<PixelHashEntry>>> = OnceLock::new();
+
+fn pixel_hashes() -> &'static Mutex<Vec<PixelHashEntry>> {
+    PIXEL_HASHES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// The remembered hash of this reader's box when the observation is still
+/// alive (a live `Arc` cannot share its address with another observation, and
+/// a dead one is refused by the strong count).
+fn cached_pixel_hash(px: &Pixels, cl: Rect) -> Option<u64> {
+    let ptr = Arc::as_ptr(&px.obs);
+    let digits = px.digits.get();
+    let guard = pixel_hashes().lock().ok()?;
+    for e in guard.iter() {
+        if e.rect == cl
+            && e.digits == digits
+            && e.digits_only == px.digits_only
+            && e.hide == px.hide
+            && e.hide_rgb == px.hide_rgb
+            && std::ptr::eq(e.obs.as_ptr(), ptr)
+            && e.obs.strong_count() > 0
+        {
+            return Some(e.hash);
         }
     }
-    k.pixels = hsh;
-    Some(k)
+    None
+}
+
+fn remember_pixel_hash(px: &Pixels, cl: Rect, hash: u64) {
+    let Ok(mut guard) = pixel_hashes().lock() else {
+        return;
+    };
+    // Forget entries whose observation has been dropped.
+    guard.retain(|e| e.obs.strong_count() > 0);
+    if guard.len() >= PIXEL_HASH_LIMIT {
+        guard.remove(0);
+    }
+    guard.push(PixelHashEntry {
+        obs: Arc::downgrade(&px.obs),
+        rect: cl,
+        digits: px.digits.get(),
+        digits_only: px.digits_only,
+        hide: px.hide.clone(),
+        hide_rgb: px.hide_rgb,
+        hash,
+    });
+}
+
+#[inline]
+fn mix_byte(h: u64, v: u8) -> u64 {
+    (h ^ v as u64).wrapping_mul(1099511628211)
+}
+
+/// Packs two pixels into one 48-bit mix word.
+#[inline]
+fn pack_pixels(a: Rgb, b: Rgb) -> u64 {
+    (a.r as u64)
+        | ((a.g as u64) << 8)
+        | ((a.b as u64) << 16)
+        | ((b.r as u64) << 24)
+        | ((b.g as u64) << 32)
+        | ((b.b as u64) << 40)
+}
+
+#[inline]
+fn pack_pixel(a: Rgb) -> u64 {
+    (a.r as u64) | ((a.g as u64) << 8) | ((a.b as u64) << 16)
+}
+
+/// Content hash of a rectangle of the pixel buffer: eight pixels per step over
+/// four independent multiply-mix lanes, so a line box hashes at well under a
+/// cycle per pixel instead of a serial FNV multiply per channel byte.
+fn hash_pixels(pix: &[Rgb], w: i32, r: Rect, seed: u64) -> u64 {
+    const M1: u64 = 0x9e37_79b9_7f4a_7c15;
+    const M2: u64 = 0xbf58_476d_1ce4_e5b9;
+    const M3: u64 = 0x94d0_49bb_1331_11eb;
+    const M4: u64 = 0xd6e8_feb8_6659_fd93;
+    let mut h = seed;
+    for y in r.y0..r.y1 {
+        let row = &pix[(y * w + r.x0) as usize..(y * w + r.x1) as usize];
+        let mut a = h ^ 0x243f_6a88_85a3_08d3;
+        let mut b = h.wrapping_mul(M1) ^ 0x1319_8a2e_0370_7344;
+        let mut c = h ^ 0xa409_3822_299f_31d0;
+        let mut d = h.wrapping_mul(M2) ^ 0x082e_fa98_ec4e_6c89;
+        let mut chunks = row.chunks_exact(8);
+        for q in &mut chunks {
+            a = (a ^ pack_pixels(q[0], q[1])).wrapping_mul(M1);
+            b = (b ^ pack_pixels(q[2], q[3])).wrapping_mul(M2);
+            c = (c ^ pack_pixels(q[4], q[5])).wrapping_mul(M3);
+            d = (d ^ pack_pixels(q[6], q[7])).wrapping_mul(M4);
+        }
+        for (i, p) in chunks.remainder().iter().enumerate() {
+            let v = pack_pixel(*p);
+            match i {
+                0 => a = (a ^ v).wrapping_mul(M1),
+                1 => b = (b ^ v).wrapping_mul(M2),
+                2 => c = (c ^ v).wrapping_mul(M3),
+                3 => d = (d ^ v).wrapping_mul(M4),
+                4 => a = (a ^ v.wrapping_add(0x9e37)).wrapping_mul(M1),
+                5 => b = (b ^ v.wrapping_add(0xbf58)).wrapping_mul(M2),
+                6 => c = (c ^ v.wrapping_add(0x94d0)).wrapping_mul(M3),
+                _ => d = (d ^ v.wrapping_add(0xd6e8)).wrapping_mul(M4),
+            }
+        }
+        h = (a ^ b.rotate_left(23))
+            .wrapping_mul(M1)
+            .wrapping_add((c ^ d.rotate_left(41)).wrapping_mul(M3))
+            ^ (b.rotate_left(11)).wrapping_mul(M2);
+        h ^= (y as u64).wrapping_mul(M4);
+    }
+    h
 }
 
 pub(crate) fn read_line_uncached(px: &Pixels, line: Rect, vocab: Option<&Vocab>) -> Reading {
@@ -2861,7 +3265,7 @@ pub(crate) fn read_line_uncached(px: &Pixels, line: Rect, vocab: Option<&Vocab>)
     }
     lr.pitch = line_pitch(&segs_boxes, m);
     lr.numeric = lr.numeric_line(&segs_boxes, m);
-    let mut best = Reading { text: String::new(), score: -1.0, words: Vec::new() };
+    let mut best = Reading { text: String::new(), score: -1.0, words: WordList::default() };
     let mut best_ll = f64::NEG_INFINITY;
     for boxes in lr.alternatives(&segs_boxes) {
         let items = lr.items(&boxes);
@@ -2948,7 +3352,7 @@ pub(crate) fn read_line_uncached(px: &Pixels, line: Rect, vocab: Option<&Vocab>)
         }
         if ll > best_ll || best_ll == f64::NEG_INFINITY {
             best_ll = ll;
-            best = Reading { text, score, words: group_words(&items, m) };
+            best = Reading { text, score, words: WordList::new(group_words(&items, m)) };
         }
     }
     best.score = best.score.max(0.0);
@@ -2957,7 +3361,7 @@ pub(crate) fn read_line_uncached(px: &Pixels, line: Rect, vocab: Option<&Vocab>)
     // alive. Nothing past read_line looks at them; the posteriors (s.s), which
     // name matching (align_score) does read after the line is returned, are
     // kept.
-    for word in best.words.iter_mut() {
+    for word in best.words.make_mut().iter_mut() {
         for it in word.iter_mut() {
             it.g.bmp = Vec::new();
             it.g.mask = Vec::new();

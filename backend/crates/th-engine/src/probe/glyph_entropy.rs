@@ -87,15 +87,19 @@ impl Glyph {
         }
         let grid = self.ink_grid(VALIDATOR_COLS, VALIDATOR_ROWS);
         let mut cands: Vec<(char, f64, f64)> = Vec::new();
-        let font_px = self.m.font_px();
-        for (&r, &sc) in s.s.iter() {
-            let Some(ref_grid) = reference_grid(r, font_px) else {
-                continue;
-            };
-            if ref_grid.len() != grid.len() {
-                continue;
+        // The reference table (and its rune index) is fetched once for all of
+        // the candidates, not once per candidate form.
+        let table = glyph_reference_at(self.m.font_px()).ok();
+        if let Some(t) = table.as_deref() {
+            for (&r, &sc) in s.s.iter() {
+                let Some(g) = t.by_rune.get(&r).and_then(|i| t.glyphs.get(*i)) else {
+                    continue;
+                };
+                if g.grid.len() != grid.len() {
+                    continue;
+                }
+                cands.push((r, sc, grid_distance(&grid, &g.grid)));
             }
-            cands.push((r, sc, grid_distance(&grid, &ref_grid)));
         }
         if cands.is_empty() {
             return s;
@@ -145,14 +149,10 @@ impl LineMetrics {
 
 /// The reference ink grid of a glyph, taken at the reference font size nearest
 /// to the one the reading implies.
+#[allow(dead_code)]
 fn reference_grid(r: char, font_px: i32) -> Option<Vec<f64>> {
     let t = glyph_reference_at(font_px).ok()?;
-    for g in &t.glyphs {
-        if g.rune == r {
-            return Some(g.grid.clone());
-        }
-    }
-    None
+    t.by_rune.get(&r).and_then(|i| t.glyphs.get(*i)).map(|g| g.grid.clone())
 }
 
 #[cfg(test)]

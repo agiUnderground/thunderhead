@@ -39,6 +39,10 @@ pub struct ReferenceTable {
     #[serde(rename = "fontPx")]
     pub font_px: i32,
     pub glyphs: Vec<ReferenceGlyph>,
+    /// glyphs index by rune (filled when the table is built; not part of the
+    /// serialized study).
+    #[serde(skip)]
+    pub by_rune: std::collections::HashMap<char, usize>,
     #[serde(rename = "bucketStep")]
     pub bucket_step: f64,
     /// Distinct entropy values after rounding.
@@ -113,6 +117,9 @@ fn build_glyph_reference(font_px: i32) -> anyhow::Result<ReferenceTable> {
         let k = format!("{:.2}", g.entropy);
         by_entropy.entry(k).or_default().push(r);
         t.glyphs.push(g);
+    }
+    for (i, g) in t.glyphs.iter().enumerate() {
+        t.by_rune.insert(g.rune, i);
     }
     for (k, rs) in &by_entropy {
         if rs.chars().count() > 1 {
