@@ -10,6 +10,7 @@
 //! (the active tab's page title) names it.
 
 use crate::*;
+use crate::apps::pagebar::PxScan;
 use chrono::Utc;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -78,6 +79,7 @@ pub fn tab_face_light(px: &Pixels, r: Rect, wr: Rect) -> (i32, bool) {
         r.x0 + 3 * r.w() / 4,
         r.x1 - 3,
     ];
+    let scan = PxScan::new(px);
     for y in [y0, y1, (r.y0 + r.y1) / 2] {
         if y < 0 {
             continue;
@@ -86,7 +88,7 @@ pub fn tab_face_light(px: &Pixels, r: Rect, wr: Rect) -> (i32, bool) {
             if !wr.contains_point(x, y) {
                 continue;
             }
-            let c = px.at(x, y);
+            let c = scan.at(x, y);
             let l = (c.r as i32 + c.g as i32 + c.b as i32) / 3;
             if l > best {
                 best = l;
@@ -380,7 +382,7 @@ impl Runner {
             };
             for ev in o2.evidence("web.site") {
                 let site = ev.detail_string("site");
-                if !site.is_empty() && site_shown_matches(&site, sel) {
+                if !site.is_empty() && site_matches_selector(&site, sel) {
                     self.event(
                         "met",
                         "browser.tab",
@@ -2270,11 +2272,12 @@ pub fn menu_text_lines(px: &Pixels, r: Rect) -> Vec<Rect> {
     let bg = px.rect_estimate(r, 32, 24).color;
     let n = 24;
     let mut ink = vec![0.0f64; r.h() as usize];
+    let scan = PxScan::new(px);
     for y in r.y0..r.y1 {
         let mut hits = 0;
         for i in 0..n {
             let x = r.x0 + (2 * i + 1) * r.w() / (2 * n);
-            if dist(px.at(x, y), bg) > 48 {
+            if dist(scan.at(x, y), bg) > 48 {
                 hits += 1;
             }
         }

@@ -1310,10 +1310,16 @@ pub fn read_address_bar_text(obs: &Observation, px: &Pixels, r: Rect, vocab: &Vo
         return String::new();
     }
     let mut bg = line_background(px, r);
-    let read_ink = |ink: Rect| -> String {
+    let read_ink = |ink: Rect, bg: Rgb| -> String {
         if ink.w() < 8 || ink.h() < 4 {
             return String::new();
         }
+        // A run taller than one line of text is a field, not the text: a
+        // focused omnibox is a filled pill whose fill is a tone off the
+        // toolbar's, so the whole pill (its border, its focus ring) is one
+        // ink run 30 px tall — read at 11 px it is nonsense ("53 fmebsd.om").
+        // The address is the text band inside it, read at double size.
+        let ink = if ink.h() > 16 { address_text_band(px, ink, bg) } else { ink };
         if ink.h() <= 16
             && let Some(sub) = scaled_observation(obs, ink.pad(3), 2)
         {
@@ -1348,18 +1354,73 @@ pub fn read_address_bar_text(obs: &Observation, px: &Pixels, r: Rect, vocab: &Vo
     // address is what has a host in it; a placeholder ("Search with
     // DuckDuckGo...") is one run of words, read whole by the wider run.
     let ink_t = ink_run_tight(px, r, bg);
-    if !host_in_reading(&read_ink(ink_t)).is_empty() {
-        return read_ink(ink_t);
+    if !host_in_reading(&read_ink(ink_t, bg)).is_empty() {
+        return read_ink(ink_t, bg);
     }
-    let t = read_ink(ink);
+    let t = read_ink(ink, bg);
     if !t.is_empty() {
         return t;
     }
-    let t = read_ink(ink_run(px, r, bg));
+    let t = read_ink(ink_run(px, r, bg), bg);
     if !t.is_empty() {
         return t;
     }
     read_line(px, r.pad(2), Some(vocab)).text.trim().to_string()
+}
+
+/// Cuts a tall address-bar label down to its line of text: the rows that
+/// carry ink without being a solid border (a field's edge, a focus ring
+/// across the width), the tallest run of them, and the widest tight run of
+/// ink columns on those rows (the address, without the tune icon beside it).
+/// A label whose rows hold no single line (or too little ink) comes back
+/// unchanged.
+pub fn address_text_band(px: &Pixels, r: Rect, bg: Rgb) -> Rect {
+    let r = r.clamp(px.obs().w, px.obs().h);
+    if r.w() < 8 || r.h() < 8 {
+        return r;
+    }
+    let scan = PxScan::new(px);
+    let solid = (r.w() as f64 * 0.8) as i32;
+    let mut rows: Vec<i32> = Vec::new();
+    for y in r.y0..r.y1 {
+        let mut n = 0;
+        for x in r.x0..r.x1 {
+            if dist(scan.at(x, y), bg) > 24 {
+                n += 1;
+            }
+        }
+        if n > 0 && n <= solid {
+            rows.push(y);
+        }
+    }
+    if rows.len() < 6 {
+        return r;
+    }
+    let mut best = (rows[0], rows[0] + 1);
+    let mut g0 = rows[0];
+    let mut prev = rows[0];
+    for &y in &rows[1..] {
+        if y - prev > 3 {
+            if prev + 1 - g0 > best.1 - best.0 {
+                best = (g0, prev + 1);
+            }
+            g0 = y;
+        }
+        prev = y;
+    }
+    if prev + 1 - g0 > best.1 - best.0 {
+        best = (g0, prev + 1);
+    }
+    if best.1 - best.0 < 6 {
+        return r;
+    }
+    let band = Rect::new(r.x0, best.0, r.x1, best.1);
+    let tight = ink_run_tight(px, band, bg);
+    if tight.w() >= 8 && tight.h() >= 4 && tight.h() <= 16 {
+        tight
+    } else {
+        band
+    }
 }
 
 /// The label of the text prober that already read a label of the strip band:
@@ -1610,10 +1671,19 @@ pub fn read_ink_spans(obs: &Observation, px: &Pixels, r: Rect, vocab: &Vocab) ->
     if r.w() < 8 || r.h() < 5 {
         return Vec::new();
     }
-    let bg = line_background(px, r);
+    let mut bg = line_background(px, r);
     let mut ink = ink_run(px, r, bg);
+    // A focused address bar is a filled pill of its own tone (a tone off the
+    // toolbar's): its own fill is the paper, and its text band is the line.
+    if ink.w() >= r.w() * 9 / 10 && ink.h() >= r.h() - 4 && let Some(fb) = field_fill(px, r) {
+        bg = fb;
+        ink = ink_run(px, r, bg);
+    }
     if ink.w() < 8 || ink.h() < 4 {
         ink = r;
+    }
+    if ink.h() > 16 {
+        ink = address_text_band(px, ink, bg);
     }
     if ink.h() <= 16 {
         let src = ink.pad(3).clamp(obs.w, obs.h);
@@ -5160,6 +5230,96 @@ mod search_results_tests {
         assert!(
             site_shown_matches(&host, "duckduckgo.com"),
             "read_address_bar_text(pill) = {txt:?} (host {host:?}), want duckduckgo.com"
+        );
+    }
+
+    /// BUG 7 (r6): a live run's focused omnibox is a pill filled
+    /// [225,230,237] — 30 tones off the white toolbar — so the whole pill was
+    /// one ink run 30 px tall and the address was read at 11 px ("53 fmebsd.om"
+    /// for "freebsd.org"), and "go to freebsd.org" never confirmed. The
+    /// address is the text band of the tall run, read at double size.
+    #[test]
+    fn focused_address_pill_in_live_focus_tone_reads_the_site() {
+        let mut img = new_synth_screen(1920, 1080).img;
+        let raw = wide_page_font();
+        let draw =
+            |img: &mut Frame, text: &str, size: f32, color: [u8; 4], x: i32, y: i32| -> Rect {
+                match &raw {
+                    Some(r) => draw_page_text_font(img, r, text, size, color, x, y),
+                    None => draw_page_text_embedded(img, text, size, color, x, y),
+                }
+            };
+        fill(&mut img, Rect::new(0, 0, 1920, 1080), [255, 255, 255, 255]);
+        fill(&mut img, Rect::new(0, 27, 1920, 61), [211, 227, 253, 255]); // the tab strip
+        let _ = draw(
+            &mut img,
+            "The FreeBSD Project",
+            12.0,
+            [40, 40, 40, 255],
+            52,
+            39,
+        );
+        // the focused omnibox pill: the live focus tone (30 tones off white),
+        // the toolbar's white rows around it inside the bar's label
+        fill(&mut img, Rect::new(134, 74, 1822, 107), [225, 230, 237, 255]);
+        let _ = draw(&mut img, "freebsd.org", 12.0, [32, 33, 36, 255], 170, 82);
+        let s = new_test_space();
+        let wr = Rect::new(0, 27, 1920, 1080);
+        let wj = browser_x11_json(
+            3,
+            "The FreeBSD Project - Chromium",
+            "Chromium-browser",
+            true,
+            wr,
+        );
+        let obs = s.new_observation(
+            Some(Arc::new(img)),
+            &wj,
+            Point::new(960, 540),
+            true,
+            Duration::ZERO,
+        );
+        let ctx = Ctx::background();
+        s.ensure_evidence(&ctx, &obs, "web.site", 0)
+            .expect("ensure web.site");
+        let sites: Vec<String> = obs
+            .evidence("web.site")
+            .iter()
+            .map(|e| format!("{} ({})", e.detail_string("site"), e.detail_string("url")))
+            .collect();
+        assert!(
+            obs.evidence("web.site")
+                .iter()
+                .any(|e| site_shown_matches(&e.detail_string("site"), "freebsd.org")),
+            "site read from the focused address pill = {sites:?}, want freebsd.org"
+        );
+        let px = Pixels::new(obs.clone(), "pixel.page-text");
+        let bar = Rect::new(134, 73, 1822, 108);
+        // the pill is one ink run 30+ px tall against the white toolbar; its
+        // own fill is the paper, and its text band is the address line (a
+        // small text, doubled when read)
+        let bg = line_background(&px, bar);
+        let ink = ink_run(&px, bar, bg);
+        assert!(ink.h() > 16, "the focused pill's ink run = {ink:?}, want a tall run");
+        let fill = field_fill(&px, bar).unwrap_or(bg);
+        let band = address_text_band(&px, ink_run(&px, bar, fill), fill);
+        assert!(
+            band.h() <= 16,
+            "address_text_band of the focused pill = {band:?} (ink {ink:?}), want one line of text"
+        );
+        let sub = scaled_observation(&obs, band.pad(3), 2).expect("scale the text band");
+        let sp = Pixels::new(sub.clone(), "pixel.page-text");
+        let read = read_line(&sp, Rect::new(0, 0, sub.w, sub.h), Some(&s.words())).text;
+        let host = host_in_reading(&read);
+        assert!(
+            site_shown_matches(&host, "freebsd.org"),
+            "the text band of the focused pill reads {read:?} (host {host:?}), want freebsd.org"
+        );
+        let txt = read_address_bar_text(&obs, &px, bar, &s.words());
+        let host = host_in_reading(&txt);
+        assert!(
+            site_shown_matches(&host, "freebsd.org"),
+            "read_address_bar_text(pill) = {txt:?} (host {host:?}), want freebsd.org"
         );
     }
 

@@ -211,12 +211,12 @@
         {
           "kind": "window_count",
           "class": "xfce4-terminal",
-          "count": 0
+          "count": 1
         },
         {
           "kind": "window_count",
           "class": "Thunar",
-          "count": 1
+          "count": 0
         }
       ]
     },

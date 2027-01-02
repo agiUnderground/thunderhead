@@ -15,6 +15,7 @@
 //! for — and it is confirmed by the site its address bar shows once shown.
 
 use crate::*;
+use crate::apps::pagebar::PxScan;
 use chrono::Utc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -119,29 +120,109 @@ pub fn site_matches_selector(shown: &str, sel: &str) -> bool {
     if site_shown_matches(shown, sel) {
         return true;
     }
-    let mut host = shown.trim().to_lowercase();
-    if let Some(i) = host.find("://") {
-        host = host[i + 3..].to_string();
-    }
-    if let Some(i) = host.find(|c: char| c == '/' || c == '?' || c == '#') {
-        host = host[..i].to_string();
-    }
-    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
-    for w in sel.to_lowercase().split_whitespace() {
-        let w = w.trim_matches(|c| ".,;:!?\"'()[]".contains(c));
-        if w.chars().count() < 3 || w.contains('.') {
-            continue; // a host name is matched as a host, above
+    // The reading may be the address bar's text rather than its host: a
+    // stray word before the address ("ts fHmbsd.ow"), the scheme, a path, or
+    // the marks a misread small glyph left in it ("ker!nel.of;g"). The
+    // candidate hosts of the reading are tried in turn.
+    let hosts = reading_hosts(shown);
+    let words: Vec<String> = sel
+        .to_lowercase()
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| ".,;:!?\"'()[]".contains(c)).to_string())
+        .filter(|w| w.chars().count() >= 3)
+        .collect();
+    for h in &hosts {
+        if site_shown_matches(h, sel) {
+            return true;
         }
-        for label in host.split('.') {
-            if label.is_empty() {
+    }
+    for h in &hosts {
+        for w in &words {
+            if w.contains('.') {
+                continue; // a host name is matched as a host, above
+            }
+            for label in h.split('.') {
+                if label.is_empty() {
+                    continue;
+                }
+                if label == w || label.starts_with(w.as_str()) || word_read_as(w, label) {
+                    return true;
+                }
+            }
+        }
+    }
+    // Beyond a letter or two the reader garbles a small address bar
+    // ("fhmbsd" for "freebsd"): a reading whose last label is no TLD anyone
+    // uses is known to be a misread, so its site label is compared loosely.
+    // A reading that ends in a real TLD is a real host name and has to match
+    // closely (above): "freedos.org" is not "freebsd.org".
+    for h in &hosts {
+        let Some(dot) = h.find('.') else {
+            continue;
+        };
+        if known_tld(h.rsplit('.').next().unwrap_or("")) {
+            continue;
+        }
+        let label = &h[..dot];
+        for w in &words {
+            let mut want = w.as_str();
+            if let Some(i) = want.find("://") {
+                want = &want[i + 3..];
+            }
+            let want = want.strip_prefix("www.").unwrap_or(want);
+            let want = want.split('.').next().unwrap_or("");
+            if want.chars().count() < 4 {
                 continue;
             }
-            if label == w || label.starts_with(w) || word_read_as(w, label) {
+            let lo = label.chars().count().min(want.chars().count());
+            let hi = label.chars().count().max(want.chars().count());
+            if lo >= 4 && hi - lo <= 2 && edit_distance(label, want) <= (lo as i32) / 2 {
                 return true;
             }
         }
     }
     false
+}
+
+/// The host candidates a reading of the address bar names: lower-cased,
+/// without scheme or path, with a leading "www." dropped, without a stray
+/// word beside the address ("ts fHmbsd.ow" → "fhmbsd.ow") and both with and
+/// without the marks a misread glyph left in it ("ker!nel.of;g" →
+/// "ker" (cut at the mark) and "kernel.ofg" (the marks dropped)).
+fn reading_hosts(shown: &str) -> Vec<String> {
+    let mut base = shown.trim().to_lowercase();
+    if let Some(i) = base.find("://") {
+        base = base[i + 3..].to_string();
+    }
+    if let Some(i) = base.find(|c: char| c == '/' || c == '?' || c == '#') {
+        base = base[..i].to_string();
+    }
+    let mut toks: Vec<&str> = base.split_whitespace().collect();
+    if toks.len() > 1 {
+        // A reading may carry a stray word beside the address: the token with
+        // a dot in it is the address (else the longest token).
+        let dotted: Vec<&str> = toks.iter().copied().filter(|t| t.contains('.')).collect();
+        if !dotted.is_empty() {
+            toks = dotted;
+        } else {
+            toks.sort_by_key(|t| std::cmp::Reverse(t.len()));
+            toks.truncate(1);
+        }
+    }
+    let is_host = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' || c == ':';
+    let mut out: Vec<String> = Vec::new();
+    for t in toks {
+        let t = t.trim_matches(|c: char| "()[]{}<>\"'.,;:!?|\\".contains(c));
+        let cut: String = t.chars().take_while(|c| is_host(*c)).collect();
+        let dropped: String = t.chars().filter(|c| is_host(*c)).collect();
+        for c in [cut, dropped] {
+            let c = c.strip_prefix("www.").unwrap_or(&c).trim_matches('.').to_string();
+            if !c.is_empty() && !out.contains(&c) {
+                out.push(c);
+            }
+        }
+    }
+    out
 }
 
 /// Reports whether two readings of a tab's label name the same tab (the
@@ -1089,6 +1170,7 @@ pub fn active_tab_block_from_pixels(obs: &Arc<Observation>, wr: Rect, tabs: &[Re
         return None;
     }
     let px = Pixels::new(Arc::clone(obs), "pixel.browser");
+    let scan = PxScan::new(&px);
     let x0 = wr.x0 + 2;
     let mut x1 = wr.x0 + wr.w() * 85 / 100;
     if x1 > wr.x1 - 2 {
@@ -1106,7 +1188,7 @@ pub fn active_tab_block_from_pixels(obs: &Arc<Observation>, wr: Rect, tabs: &[Re
         let n = (x1 - x0) as usize;
         let mut vals: Vec<i32> = Vec::with_capacity(n);
         for i in 0..n {
-            let c = px.at(x0 + i as i32, y);
+            let c = scan.at(x0 + i as i32, y);
             vals.push((c.r as i32 + c.g as i32 + c.b as i32) / 3);
         }
         let mut sorted = vals.clone();
@@ -1284,6 +1366,48 @@ mod tests {
         ] {
             assert_eq!(site_matches_selector(shown, sel), want, "site_matches_selector({shown:?}, {sel:?})");
         }
+    }
+
+    /// BUG 7 (r6): the browser chrome's small-font misreads seen on a live
+    /// run — "https://www.freebsd.org" read "ts fHmbsd.ow" / "fhmbsd.ow",
+    /// "kernel.org" read "ker!nel.of;g" / "kernel.ofg", the tab title "The
+    /// FreeBSD Project" read "The FreeBSD Pn:)ject". The site match accepts
+    /// them for the site asked for and still refuses another site.
+    #[test]
+    fn r6_site_matches_misread_address_bar() {
+        for (shown, sel, want) in [
+            ("fhmbsd.ow", "freebsd.org", true),
+            ("ts fHmbsd.ow", "freebsd.org", true),
+            ("fmebsd.org", "freebsd.org", true),
+            ("ker!nel.of;g", "kernel.org", true),
+            ("kernel.ofg", "kernel.org", true),
+            ("kernel.orj", "kernel.org", true),
+            ("ts fHmbsd.ow", "https://www.freebsd.org", true),
+            ("fhmbsd.ow", "the freebsd site", true),
+            ("fhmbsd.ow", "freebsd", true),
+            ("https://www.freebsd.org", "freebsd.org", true),
+            ("www.freebsd.org/", "freebsd.org", true),
+            // another site is never matched, however close its name reads
+            ("freebsd.org", "freedos.org", false),
+            ("freebsd.org", "kernel.org", false),
+            ("kernel.org", "freebsd.org", false),
+            ("freedos.org", "freebsd.org", false),
+            ("fhmbsd.ow", "freedos.org", false),
+            ("fhmbsd.ow", "kernel.org", false),
+            ("ker!nel.of;g", "freebsd.org", false),
+            ("example.com", "freebsd.org", false),
+        ] {
+            assert_eq!(
+                site_matches_selector(shown, sel),
+                want,
+                "site_matches_selector({shown:?}, {sel:?})"
+            );
+        }
+        // the garbled tab titles still name the same tab
+        assert!(tab_labels_match("The FreeBSD Pn:)ject", "The FreeBSD Project"));
+        assert!(tab_labels_match("Pn:)ject", "Project"));
+        assert!(tab_labels_match("The Linu+$;ernel Archives", "The Linux Kernel Archives"));
+        assert!(!tab_labels_match("The FreeBSD Pn:)ject", "The Linux Kernel Archives"));
     }
 
     #[test]
