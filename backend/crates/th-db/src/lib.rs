@@ -654,6 +654,36 @@ pub fn first_user() -> Result<Option<User>, DbError> {
     })
 }
 
+/// Returns the account of the most recent UI login (the newest auth session):
+/// the account the person last used in the UI — the Telegram bot acts as it
+/// when no account is configured.
+pub fn latest_login_user() -> Result<Option<User>, DbError> {
+    with_db(|conn| {
+        let row = conn
+            .query_row(
+                "SELECT u.id, u.username, u.active_workspace_id, u.starred_models, u.created_at                  FROM auth_sessions a JOIN users u ON u.id = a.user_id                  ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.map(|(id, username, active_workspace_id, starred, created_at)| User {
+            id,
+            username,
+            active_workspace_id,
+            starred_models: decode_starred_models(&starred),
+            created_at,
+        }))
+    })
+}
+
 /// Returns one account by id (the Telegram bot's configured account, or the
 /// owner of a settings change).
 pub fn get_user_by_id(user_id: &str) -> Result<Option<User>, DbError> {

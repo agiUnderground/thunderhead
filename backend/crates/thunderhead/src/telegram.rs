@@ -1138,12 +1138,17 @@ impl Bot {
     }
 
     /// The Thunderhead account the bot acts as: the account saved in the
-    /// settings (`telegram.userId`), else the first registered user.
+    /// settings (`telegram.userId`); otherwise the account that last logged in
+    /// to the UI (the person using Thunderhead); else the first registered
+    /// user.
     fn owner_user(&self) -> Option<th_db::User> {
         let id = self.config.user_id.trim();
         if !id.is_empty()
             && let Ok(Some(u)) = th_db::get_user_by_id(id)
         {
+            return Some(u);
+        }
+        if let Ok(Some(u)) = th_db::latest_login_user() {
             return Some(u);
         }
         th_db::first_user().ok().flatten()
