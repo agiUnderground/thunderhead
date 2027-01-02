@@ -73,6 +73,30 @@ Notes:
   Search) are slower in Rust (hash/clone of JSON `Value` payloads) — they are
   sub-2 µs operations, irrelevant next to observation cost.
 
+### Debug bookkeeping and the engine-view snapshot
+
+`Space::debug_active()` turns the engine's debug data collection off unless a UI
+is looking at the engine's internals (a `/concept-space/state` or
+`/concept-space/debug` request in the last 15 s, or the probed-pixels overlay).
+The bench opens an in-memory test space, which keeps the recording **on** (like
+a watching UI) — this is the "debug on" column below.
+
+A/B run with the recording forced off (`Space::stop_debug()`, temporary switch),
+3 rounds each, same machine:
+
+| workload | debug on | debug off | delta |
+|---|---:|---:|---:|
+| RunCloseWindowTask (whole loop) | 186 ms | **160 ms** | ~−26 ms (~−14%) |
+| ObserveDesktop (150 ms of it is the window-list retry sleep) | 184 ms | 176 ms | ~−7 ms (~−4%) |
+| ObserveBrowserPage | 48 ms | 47.6 ms | within noise |
+
+Most of the full-loop gap is `Runner::emit()`: it used to build the whole
+`Snapshot` (on-screen instances with chains, episode, beliefs, memory view,
+prober table) and serialise it on every observation/verify/finish, and broadcast
+it to every `/ws` client (~253 KB each) — it is now built and sent only while
+the UI is looking. **These numbers are dirty**: measured on a VM that shares the
+host with other VMs and had the live stack running during the runs.
+
 _Timing_ caveats: one run per benchmark on an idle machine; the Go numbers are
 from `-benchtime=300ms`, the Rust numbers from `TH_BENCH_TIME_MS=500`.  The
 observation workloads run only 1–3 ops per sample.
