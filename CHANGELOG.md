@@ -9,6 +9,10 @@
 
 ### Unreleased
 
+#### Dependency updates
+* Rust: `cargo update` (thiserror 2.0.32, cc 1.17, …), `tower-http` 0.6 → 0.7.1, `dirs` 6 → 7. `webrtc` stays 0.17.5: 0.21 is a full API rewrite (driver/handler model) and needs a dedicated port of `webrtc_link.rs` plus a live browser test — the Dependabot PR #2 does not compile as-is.
+* Frontend: all packages updated — jsdom 29 → 31.3.0, vite 8.4.6, typescript 7.1.2, @vitejs/plugin-react 6.4.0, ajv 8.21.0, nth-check 3.0.2 (`npm outdated` empty).
+
 #### Integration tasks: visible in the UI, tagged with their source, run on the session's host
 * **Tasks carry a `source`** (`"web"` from the UI, `"telegram"` from the bot; empty when unknown): on the task (th-task), in `/execution-state`, in the `taskUpdate` / `executionEngineUpdate` WebSocket messages (with the task's `sessionId`), and persisted in `workspace_tasks.source` (th-db migration `ALTER TABLE ... ADD COLUMN source`). The task card shows a **via telegram** tag for integration-created tasks (web tasks stay untagged).
 * **Telegram submits to the session's own backend.** `submit_task` now posts the same request as the web UI (`POST /llm-input` with the workspace's model/engine selection and `source: "telegram"`) to the backend that serves the chosen session (`http://<session.ip>:8080`) instead of queueing locally — a disposable copy runs its own backend, so the task used to run on the main backend's (default) desktop. `watch_task` polls that host for the final status and the result screenshot comes from that host's `/screenshot`; `/status`, workspace/session views and cancel read the live state of each session's host too.

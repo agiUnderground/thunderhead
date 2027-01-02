@@ -58,13 +58,13 @@ tokio-tungstenite = "0.30"
 # WebRTC data-channel transport for the session video (/ws/webrtc).
 webrtc = "0.17.5"
 futures-util = "0.3"
-tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip", "compression-br", "compression-deflate"] }
+tower-http = { version = "0.7", features = ["fs", "cors", "compression-gzip", "compression-br", "compression-deflate"] }
 clap = { version = "4", features = ["derive"] }
 base64 = "0.23"
 bytes = "1"
 sha2 = "0.11"
 hex = "0.4"
-dirs = "6"
+dirs = "7"
 libc = "0.2"
 
 # Tests: the engine test suite renders thousands of frames and reads text pixel
