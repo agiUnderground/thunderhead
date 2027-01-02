@@ -1078,7 +1078,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
 
           <div className={`settings-tab-content ${activeTab === 'debug' ? 'active' : ''}`} id="debug-tab">
-            <EngineDebugPanel targetHost={selectedSessionIp || selectedSessionId} snapshot={conceptSnapshot} />
+            <EngineDebugPanel targetHost={selectedSessionIp || selectedSessionId} snapshot={conceptSnapshot} active={isOpen && activeTab === 'debug'} />
           </div>
 
           <div className={`settings-tab-content ${activeTab === 'logs' ? 'active' : ''}`} id="logs-tab">

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CONFIG } from '../config';
 import { CSSnapshot, CSMemoryView, CSStepView, fmtMs, normalizeSnapshot, shortConcept } from '../conceptSpace';
 import { isEngineView, isShowProbedPixels, setEngineView, setShowProbedPixels } from '../engineView';
@@ -55,9 +55,12 @@ const Toggle: React.FC<{ label: string; hint?: string; on: boolean; onChange: (o
 interface Props {
   targetHost: string | null;
   snapshot: CSSnapshot | null;
+  /** The debug tab is actually visible (settings open on the debug tab): only
+   *  then does the panel poll — hidden tabs make no requests at all. */
+  active: boolean;
 }
 
-const EngineDebugPanel: React.FC<Props> = ({ targetHost, snapshot }) => {
+const EngineDebugPanel: React.FC<Props> = ({ targetHost, snapshot, active }) => {
   const [dbg, setDbg] = useState<DebugView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -82,36 +85,64 @@ const EngineDebugPanel: React.FC<Props> = ({ targetHost, snapshot }) => {
     }
   }, [url]);
 
-  // Poll the debugging view; the engine's own state comes from the snapshot.
+  // The Tunables form is seeded from the first response only; later polls
+  // must not overwrite what the user is editing (and `tun` is deliberately
+  // NOT an effect dependency: a fresh object identity per poll re-ran this
+  // effect immediately and turned the 1 s poll into a tight request loop).
+  const tunSeeded = useRef(false);
+
+  // Poll the debugging view only while the debug tab is visible and the page
+  // is in the foreground; the engine's own state comes from the snapshot.
   useEffect(() => {
-    if (!targetHost) return;
+    if (!targetHost || !active) return;
     let alive = true;
-    const load = () =>
+    let id: ReturnType<typeof setInterval> | null = null;
+    const load = () => {
       fetch(url('concept-space/debug'))
         .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
         .then((d: any) => {
           if (!alive) return;
           const v = normalizeDebug(d);
-          setDbg(prev => {
-            if (!prev || !tun || JSON.stringify(prev.tunables) === JSON.stringify(tun)) setTun(v.tunables);
-            return v;
-          });
+          if (!tunSeeded.current) {
+            tunSeeded.current = true;
+            setTun(v.tunables);
+          }
+          setDbg(v);
           setError(null);
         })
         .catch((e: unknown) => alive && setError((e as Error)?.message ?? 'debug view unavailable'));
-    load();
-    const id = setInterval(load, 1000);
+    };
+    const start = () => {
+      if (id != null || !alive) return;
+      load();
+      id = setInterval(load, 1000);
+    };
+    const stop = () => {
+      if (id != null) {
+        clearInterval(id);
+        id = null;
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') start();
+      else stop();
+    };
+    onVisibility();
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       alive = false;
-      clearInterval(id);
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [targetHost, url, tun]);
+  }, [targetHost, url, active]);
 
-  // The prober overlay image: the engine's frame with evidence areas.
+  // The prober overlay image (the engine's frame with evidence areas) ticks
+  // once a second, only while the tab is visible.
   useEffect(() => {
+    if (!active) return;
     const id = setInterval(() => setFrameTick(t => t + 1), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [active]);
 
   const step = dbg?.step ?? snapshot?.step;
   const task = snapshot?.task;
@@ -221,7 +252,7 @@ const EngineDebugPanel: React.FC<Props> = ({ targetHost, snapshot }) => {
         {liveProbers.length === 0 ? <div className="cs-muted">No prober ran on the latest frame yet.</div> : (
           <div className="dbg-probers">
             <div className="dbg-overlay-wrap">
-              <img className="dbg-overlay-img" src={url(`concept-space/frame?overlay=1${isShowProbedPixels() ? '&pixels=1' : ''}&live=1&t=${frameTick}`)} alt="engine frame" />
+              {active && <img className="dbg-overlay-img" src={url(`concept-space/frame?overlay=1${isShowProbedPixels() ? '&pixels=1' : ''}&live=1&t=${frameTick}`)} alt="engine frame" />}
               {frame && frame.width > 0 && liveProbers.filter(p => !selectedProber || p.id === selectedProber).map(p => p.rects.slice(0, 60).map((r, i) => (
                 <div key={`${p.id}:${i}`} className="dbg-rect" title={p.id} style={{ left: `${(r.x0 / frame.width) * 100}%`, top: `${(r.y0 / frame.height) * 100}%`, width: `${((r.x1 - r.x0) / frame.width) * 100}%`, height: `${((r.y1 - r.y0) / frame.height) * 100}%`, borderColor: p.color }} />
               )))}
