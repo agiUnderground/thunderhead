@@ -1750,6 +1750,7 @@ pub fn unlock_config(password: &str) -> Result<bool, ConfigError> {
         match parse_config_file(&data) {
             Some(LoadedConfigFile::Encrypted(_)) => match decrypt_file_config(&data, password) {
                 Ok((fc, crypto)) => {
+                    let was_container = container::looks_like_container(&data);
                     if i > 0 {
                         // A backup opened the config: heal the main file with
                         // the copy that worked.
@@ -1758,6 +1759,12 @@ pub fn unlock_config(password: &str) -> Result<bool, ConfigError> {
                     }
                     heal_container_bytes(&path, &data);
                     apply_unlocked_config(fc, crypto);
+                    if i == 0 && !was_container {
+                        // A legacy JSON envelope: rewrite it into the
+                        // erasure-coded container (and its mirror) now that
+                        // the key is loaded.
+                        let _ = save_config();
+                    }
                     return Ok(true);
                 }
                 Err(e) => {
@@ -2437,6 +2444,29 @@ mod tests {
         reload_state(&p, &d);
         assert!(unlock_config("s3cret-pw").unwrap());
         assert_eq!(get_telegram_config().user_id, "usr-second", "the freshest backup is used");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_legacy_json_envelope_is_upgraded_to_the_container_on_unlock() {
+        let _g = lock();
+        let mut env = EnvGuard::new();
+        env.set("TELEGRAM_BOT_TOKEN", "");
+        let dir = temp_dir("upgrade");
+        let (path, data_dir) = encrypted_fixture(&dir);
+        // Put the pre-container format back: the bare envelope JSON.
+        let envelope = container::decode(&std::fs::read(&path).unwrap()).unwrap();
+        std::fs::write(&path, &envelope).unwrap();
+        let _ = std::fs::remove_file(std::path::Path::new(&data_dir).join("config.mirror"));
+        let _ = std::fs::remove_file(format!("{path}.prev"));
+        assert!(is_config_file_encrypted(&envelope), "a legacy envelope still counts as encrypted");
+        reload_state(&path, &data_dir);
+        assert!(unlock_config("s3cret-pw").unwrap(), "a legacy envelope still unlocks");
+        assert_eq!(get_provider_config("deepseek").unwrap().api_key, "sk-resilient");
+        let main = std::fs::read(&path).unwrap();
+        assert_eq!(main.len(), container::CONTAINER_SIZE, "upgraded to the container");
+        assert_eq!(&main[..8], b"THCFG1\0\0");
+        assert!(std::path::Path::new(&data_dir).join("config.mirror").exists(), "mirror written");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
