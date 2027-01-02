@@ -56,6 +56,7 @@ fn setup(tag: &str) -> TestEnv {
         config_path: dir.path().join("config.json").to_string_lossy().into_owned(),
         ..th_config::CliArgs::default()
     };
+    let _ = th_config::activate_user("");
     let _ = th_config::load_config_with(&args);
     let _ = th_storage::init_storage();
     th_db::init_db(dir.path().join("test.db")).expect("init db");
@@ -87,6 +88,15 @@ async fn body_json(resp: Response) -> (StatusCode, Value) {
 
 fn bad_request() -> HeaderValue {
     HeaderValue::from_static("application/json")
+}
+
+/// A test-account name: never an ordinary username, so a test that ever ran
+/// against a real database could not collide with (or take over the
+/// per-account directories of) a real account.
+fn test_user(tag: &str) -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    format!("zz-th-test-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst))
 }
 
 /// Register a user and return (token, user id).
@@ -154,7 +164,7 @@ async fn execution_engines_handler_lists_default_engine() {
 #[tokio::test]
 async fn disposable_create_passes_network_choice() {
     let env = setup("disposable");
-    let token = register_user("alice").await;
+    let token = register_user(&test_user("alice")).await;
 
     // A mock docker-controller that records the `network` flag it was sent.
     let seen: Arc<Mutex<Vec<Option<bool>>>> = Arc::new(Mutex::new(Vec::new()));
@@ -231,7 +241,7 @@ async fn whisper_status_requires_auth() {
 #[tokio::test]
 async fn whisper_status_and_selection() {
     let env = setup("whisper-select");
-    let token = register_user("alice").await;
+    let token = register_user(&test_user("alice")).await;
     let dir = TempDir::new("whisper-models");
     env.state
         .set_whisper_manager(Arc::new(th_whisper::Manager::new(dir.path(), "no-such-whisper-server")));
@@ -275,7 +285,7 @@ async fn whisper_status_and_selection() {
 #[tokio::test]
 async fn whisper_model_routes_validate() {
     let env = setup("whisper-models");
-    let token = register_user("alice").await;
+    let token = register_user(&test_user("alice")).await;
     let dir = TempDir::new("whisper-models2");
     env.state
         .set_whisper_manager(Arc::new(th_whisper::Manager::new(dir.path(), "no-such-whisper-server")));
@@ -315,7 +325,7 @@ async fn whisper_model_routes_validate() {
 #[tokio::test]
 async fn transcribe_requires_audio() {
     let env = setup("transcribe");
-    let token = register_user("alice").await;
+    let token = register_user(&test_user("alice")).await;
     let dir = TempDir::new("whisper-tr");
     env.state
         .set_whisper_manager(Arc::new(th_whisper::Manager::new(dir.path(), "no-such-whisper-server")));
@@ -341,12 +351,13 @@ async fn transcribe_requires_audio() {
 #[tokio::test]
 async fn auth_preferences_and_workspaces_roundtrip() {
     let env = setup("auth");
-    let token = register_user("bob").await;
+    let bob = test_user("bob");
+    let token = register_user(&bob).await;
 
     let resp = crate::api::auth_me_handler(Method::GET, bearer(&token)).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let (_, me) = body_json(resp).await;
-    assert_eq!(me["user"]["username"], "bob");
+    assert_eq!(me["user"]["username"], bob.as_str());
     // Go's db.AuthSession.ExpiresAt is a Unix-ms number (the UI compares it
     // with Date.now()), not an RFC 3339 string.
     assert!(
@@ -355,12 +366,12 @@ async fn auth_preferences_and_workspaces_roundtrip() {
     );
 
     // Registering the same user again conflicts.
-    let payload = serde_json::to_vec(&json!({"username": "bob", "password": "secret123"})).expect("json");
+    let payload = serde_json::to_vec(&json!({"username": bob, "password": "secret123"})).expect("json");
     let resp = crate::api::auth_register_handler(Method::POST, HeaderMap::new(), Bytes::from(payload)).await;
     assert_eq!(resp.status(), StatusCode::CONFLICT);
 
     // Logging in works and returns a fresh session.
-    let payload = serde_json::to_vec(&json!({"username": "bob", "password": "secret123"})).expect("json");
+    let payload = serde_json::to_vec(&json!({"username": bob, "password": "secret123"})).expect("json");
     let resp = crate::api::auth_login_handler(Method::POST, Bytes::from(payload)).await;
     assert_eq!(resp.status(), StatusCode::OK);
 

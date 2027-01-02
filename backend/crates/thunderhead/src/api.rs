@@ -101,7 +101,8 @@ pub async fn auth_register_handler(method: Method, headers: HeaderMap, body: Byt
         // under `<root>/users/<hash-of-username>/` for the account that is
         // logged in. Switch to this account, reopen the concept space in its
         // data dir, then encrypt / unlock its config with the password.
-        if let Err(e) = th_config::activate_user(&user.username) {
+        if let Err(e) = th_config::activate_user_with_password(&user.username, Some(&req.password))
+        {
             eprintln!("activate account directories failed: {e}");
         }
         th_engine::set_default(None);
@@ -150,7 +151,8 @@ pub async fn auth_login_handler(method: Method, body: Bytes) -> Response {
         // Per-account XDG directories (config, data, state, cache under
         // `<root>/users/<hash-of-username>/`): switch to this account and
         // reopen the concept space in its data dir.
-        if let Err(e) = th_config::activate_user(&user.username) {
+        if let Err(e) = th_config::activate_user_with_password(&user.username, Some(&req.password))
+        {
             eprintln!("activate account directories failed: {e}");
         }
         th_engine::set_default(None);

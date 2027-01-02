@@ -564,7 +564,7 @@ impl Config {
         //            session logs, history, state
         //   cache  : $XDG_CACHE_HOME/thunderhead                (default ~/.cache/thunderhead)
         //            regenerable caches
-        let (base_config_dir, base_data_dir, base_state_dir, base_cache_dir) = xdg_base_dirs();
+        let (xdg_config, xdg_data, xdg_state, xdg_cache) = xdg_base_dirs();
         // Per-account layout: <root>/users/<hash-of-username>/... for the
         // account that is logged in (empty account = the system roots).
         let account = active_account();
@@ -580,19 +580,25 @@ impl Config {
                 join_paths(&[base, &sub])
             }
         };
-        let config_dir = with_account(&base_config_dir);
-        let data_home_dir = with_account(&base_data_dir);
-        let state_dir = with_account(&base_state_dir);
-        let cache_dir = with_account(&base_cache_dir);
+        let config_dir = with_account(&xdg_config);
+        let data_home_dir = with_account(&xdg_data);
+        let state_dir = with_account(&xdg_state);
+        let cache_dir = with_account(&xdg_cache);
 
         let mut data_dir = data_home_dir.clone();
         let mut logs_dir = join_paths(&[&state_dir, "logs"]);
         let mut artifacts_dir = join_paths(&[&data_home_dir, "artifacts"]);
         let mut default_cfg_path = join_paths(&[&config_dir, "config.json"]);
+        // The roots the per-account directories hang under (the migration of
+        // a pre-account installation reads them).
+        let mut base_config_dir = xdg_config.clone();
+        let mut base_data_dir = xdg_data.clone();
+        let mut base_state_dir = xdg_state.clone();
+        let mut base_cache_dir = xdg_cache.clone();
 
         // An explicit single root (-data-dir / DATA_DIR) keeps config.json,
         // logs/ and artifacts/ under that one directory (tests, custom
-        // deployments).
+        // deployments); an account's directories hang under it too.
         let explicit_data_dir = {
             let from_arg = args.data_dir.trim();
             if !from_arg.is_empty() {
@@ -602,7 +608,11 @@ impl Config {
             }
         };
         if let Some(dir) = explicit_data_dir {
-            data_dir = dir;
+            base_config_dir = dir.clone();
+            base_data_dir = dir.clone();
+            base_state_dir = dir.clone();
+            base_cache_dir = dir.clone();
+            data_dir = with_account(&dir);
             logs_dir = join_paths(&[&data_dir, "logs"]);
             artifacts_dir = join_paths(&[&data_dir, "artifacts"]);
             default_cfg_path = join_paths(&[&data_dir, "config.json"]);
@@ -1130,6 +1140,9 @@ pub fn load_config() -> Result<(), ConfigError> {
 
 /// Load the config from `args` and publish it globally.
 pub fn load_config_with(args: &CliArgs) -> Result<(), ConfigError> {
+    // Remembered: a later `activate_user` reloads the config with the same
+    // arguments (the same --data-dir / --config overrides).
+    set_cli_args(args.clone());
     let cfg = Config::load(args)?;
     write_state(|s| *s = cfg);
     Ok(())
@@ -1429,17 +1442,63 @@ fn apply_file_config_values(cfg: &mut Config, fc: &FileConfig) {
     }
 }
 
-/// Moves the pre-account (global) config and runtime data into the account's
-/// own directories the first time that account is activated: config.json, the
-/// concept-space database / samples, artifacts, models, the session logs and
-/// the Telegram owner file. The shared accounts database (`thunderhead.db`)
-/// stays in the base data directory — it holds the accounts themselves.
+/// Adopts the pre-account (global) `config.json` into the account `sub`: the
+/// file is moved only when it is plaintext (the `unlock_config` that follows
+/// encrypts it) or when it decrypts with `password` — an encrypted config
+/// another account's password does not open is left where it is for its owner.
+fn adopt_legacy_into(sub: &str, password: &str) {
+    if sub.is_empty() {
+        return;
+    }
+    let bcfg = read_state(|c| c.base_config_dir.clone());
+    if bcfg.is_empty() {
+        return;
+    }
+    let legacy = join_paths(&[&bcfg, "config.json"]);
+    let target = join_paths(&[&bcfg, sub, "config.json"]);
+    if std::path::Path::new(&target).exists() || !std::path::Path::new(&legacy).exists() {
+        return;
+    }
+    let data = match std::fs::read(&legacy) {
+        Ok(d) => d,
+        Err(_) => return,
+    };
+    if serde_json::from_slice::<EncryptedConfigFile>(&data).is_ok() {
+        if decrypt_file_config(&data, password).is_err() {
+            return; // not this account's config
+        }
+    } else if serde_json::from_slice::<FileConfig>(&data).is_err() {
+        return;
+    }
+    if let Some(dir) = std::path::Path::new(&target).parent() {
+        let _ = mkdir_all_755(&dir.to_string_lossy());
+    }
+    match std::fs::rename(&legacy, &target) {
+        Ok(()) => eprintln!("Adopted the pre-account config into {target}"),
+        Err(e) => eprintln!("adopt config {legacy} -> {target}: {e}"),
+    }
+}
+
+/// Moves the pre-account (global) runtime data into the account's own
+/// directories the first time that account is activated: the concept-space
+/// database / samples, artifacts, models, the session logs and the Telegram
+/// owner file. `config.json` is adopted by [`adopt_legacy_config`] (it needs
+/// the password). The shared accounts database (`thunderhead.db`) stays in
+/// the base data directory — it holds the accounts themselves.
 fn migrate_legacy_into(sub: &str) {
-    let (bcfg, bdata, bstate, _bcache) = xdg_base_dirs();
+    let (bcfg, bdata, bstate) = read_state(|c| {
+        (
+            c.base_config_dir.clone(),
+            c.base_data_dir.clone(),
+            c.base_state_dir.clone(),
+        )
+    });
+    if bcfg.is_empty() && bdata.is_empty() {
+        return;
+    }
     let exists = |p: &str| std::path::Path::new(p).exists();
     let mut moved_any = false;
     for (base, names) in [
-        (bcfg.as_str(), &["config.json"][..]),
         (
             bdata.as_str(),
             &[
@@ -1479,12 +1538,30 @@ fn migrate_legacy_into(sub: &str) {
 /// crypto state: the caller unlocks the account's config with its password.
 /// Returns whether the active account changed.
 pub fn activate_user(username: &str) -> Result<bool, ConfigError> {
+    activate_user_with_password(username, None)
+}
+
+/// [`activate_user`] with the account's login password: the pre-account
+/// (global) `config.json` is adopted into this account when the password
+/// opens it (or the file is plaintext).
+pub fn activate_user_with_password(
+    username: &str,
+    password: Option<&str>,
+) -> Result<bool, ConfigError> {
     let username = username.trim().to_string();
     if active_account() == username {
         return Ok(false);
     }
+    let sub = if username.is_empty() {
+        String::new()
+    } else {
+        join_paths(&["users", &user_hash(&username)])
+    };
     if !username.is_empty() {
-        migrate_legacy_into(&join_paths(&["users", &user_hash(&username)]));
+        migrate_legacy_into(&sub);
+        if let Some(pw) = password {
+            adopt_legacy_into(&sub, pw);
+        }
     }
     *account_slot().write().unwrap_or_else(|e| e.into_inner()) = username;
     *crypto_slot().write().unwrap_or_else(|e| e.into_inner()) = None;
@@ -1967,17 +2044,17 @@ mod tests {
 
         // The hash is deterministic, 32 lowercase hex chars (filesystem-safe:
         // no separators, no case folding, no length limits anywhere).
-        let h = user_hash("alice");
+        let h = user_hash("zz-th-test-alice");
         assert_eq!(h.len(), 32, "hash = {h}");
         assert!(h.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)), "hash = {h}");
-        assert_eq!(h, user_hash(" alice "));
-        assert_ne!(h, user_hash("bob"));
-        assert_eq!(h, user_hash("alice"), "stable across calls");
+        assert_eq!(h, user_hash(" zz-th-test-alice "));
+        assert_ne!(h, user_hash("zz-th-test-bob"));
+        assert_eq!(h, user_hash("zz-th-test-alice"), "stable across calls");
 
         set_cli_args(CliArgs::default());
-        assert!(activate_user("alice").unwrap());
+        assert!(activate_user("zz-th-test-alice").unwrap());
         let (cfg, data, state, cache) = xdg_base_dirs();
-        let sub = format!("users/{}", user_hash("alice"));
+        let sub = format!("users/{}", user_hash("zz-th-test-alice"));
         assert_eq!(get_config_dir(), format!("{cfg}/{sub}"));
         assert_eq!(get_data_dir(), format!("{data}/{sub}"));
         assert_eq!(get_state_dir(), format!("{state}/{sub}"));
@@ -1985,14 +2062,54 @@ mod tests {
         assert_eq!(get_config_path(), format!("{cfg}/{sub}/config.json"));
         assert!(std::path::Path::new(&get_config_path()).exists(), "starter config in the account dir");
         // Another account gets its own directories and config file.
-        assert!(activate_user("bob").unwrap());
-        assert_eq!(get_data_dir(), format!("{data}/users/{}", user_hash("bob")));
+        assert!(activate_user("zz-th-test-bob").unwrap());
+        assert_eq!(get_data_dir(), format!("{data}/users/{}", user_hash("zz-th-test-bob")));
         assert_ne!(get_config_path(), format!("{cfg}/{sub}/config.json"));
         // Same account again: nothing to do.
-        assert!(!activate_user("bob").unwrap());
+        assert!(!activate_user("zz-th-test-bob").unwrap());
         // Back to the system roots for the tests that follow.
         assert!(activate_user("").unwrap());
         assert_eq!(get_data_dir(), data);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_config_is_adopted_only_by_the_account_whose_password_opens_it() {
+        let _g = lock();
+        let mut env = EnvGuard::new();
+        let root = temp_dir("adopt");
+        let r = root.to_string_lossy().to_string();
+        env.set("XDG_CONFIG_HOME", &format!("{r}/config"));
+        env.set("XDG_DATA_HOME", &format!("{r}/data"));
+        env.set("XDG_STATE_HOME", &format!("{r}/state"));
+        env.set("XDG_CACHE_HOME", &format!("{r}/cache"));
+        env.set("HOME", &r);
+        env.set("TELEGRAM_BOT_TOKEN", "");
+        env.set("DATA_DIR", "");
+        set_cli_args(CliArgs::default());
+        let _ = activate_user("");
+        load_config_with(&CliArgs::default()).unwrap();
+        // A plaintext pre-account config with a key.
+        let legacy = get_config_path();
+        std::fs::write(&legacy, r#"{"providers":{"deepseek":{"apiKey":"sk-legacy"}}}"#).unwrap();
+        // Another account's login: plaintext is adoptable and gets encrypted.
+        assert!(activate_user_with_password("zz-th-test-one", Some("pw-one")).unwrap());
+        assert!(unlock_config("pw-one").unwrap());
+        assert_eq!(get_provider_config("deepseek").unwrap().api_key, "sk-legacy");
+        assert!(!std::path::Path::new(&legacy).exists(), "legacy config moved into the account");
+        // Put an encrypted legacy config back (encrypted with pw-one): a
+        // second account whose password does not open it must leave it alone.
+        let one_cfg = get_config_path();
+        let enc = std::fs::read(&one_cfg).unwrap();
+        std::fs::write(&legacy, &enc).unwrap();
+        assert!(activate_user_with_password("zz-th-test-two", Some("pw-two")).unwrap());
+        assert!(std::path::Path::new(&legacy).exists(), "a wrong password must not adopt the config");
+        assert!(get_provider_config("deepseek").is_some() && get_provider_config("deepseek").unwrap().api_key.is_empty(), "two must not see one's key");
+        // The right password adopts it.
+        assert!(activate_user_with_password("zz-th-test-three", Some("pw-one")).unwrap());
+        assert!(unlock_config("pw-one").unwrap());
+        assert_eq!(get_provider_config("deepseek").unwrap().api_key, "sk-legacy");
+        let _ = activate_user("");
         let _ = std::fs::remove_dir_all(&root);
     }
 
