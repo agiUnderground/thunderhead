@@ -15,6 +15,8 @@ const TelegramIntegration: React.FC<TelegramIntegrationProps> = ({ active, targe
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The owner Telegram id is private: shown masked, revealed by clicking it.
+  const [showOwnerId, setShowOwnerId] = useState(false);
 
   // The session's own backend when it answers with our login; the main
   // backend otherwise (a disposable/remote backend has its own accounts).
@@ -121,9 +123,25 @@ const TelegramIntegration: React.FC<TelegramIntegrationProps> = ({ active, targe
           </div>
           <div className="telegram-status-row">
             <span className="telegram-label">Owner id</span>
-            <span className="telegram-value">
-              {status.ownerId !== null && status.ownerId !== undefined ? String(status.ownerId) : 'not bound yet'}
-            </span>
+            {status.ownerId !== null && status.ownerId !== undefined ? (
+              <span
+                className="telegram-value telegram-reveal"
+                role="button"
+                tabIndex={0}
+                title={showOwnerId ? 'Click to hide' : 'Click to reveal'}
+                onClick={() => setShowOwnerId(v => !v)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setShowOwnerId(v => !v);
+                  }
+                }}
+              >
+                {showOwnerId ? String(status.ownerId) : '*****'}
+              </span>
+            ) : (
+              <span className="telegram-value">not bound yet</span>
+            )}
           </div>
         </div>
       ) : (

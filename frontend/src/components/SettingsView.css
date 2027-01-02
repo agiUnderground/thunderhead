@@ -276,3 +276,14 @@
   background: rgba(255, 255, 255, 0.05);
   color: #9ca3af;
 }
+
+.settings-view-reveal {
+  cursor: pointer;
+  user-select: none;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.settings-view-reveal:hover {
+  color: #fff;
+}

@@ -86,3 +86,10 @@
 .settings-content .telegram-integration .telegram-value.off {
   color: #7d8591;
 }
+
+.telegram-reveal {
+  cursor: pointer;
+  user-select: none;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}

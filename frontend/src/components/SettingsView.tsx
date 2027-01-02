@@ -81,6 +81,8 @@ const TelegramSettings: React.FC<{ authToken: string; userId: string }> = ({ aut
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The owner Telegram id is private: shown masked, revealed by clicking it.
+  const [showOwnerId, setShowOwnerId] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -221,7 +223,25 @@ const TelegramSettings: React.FC<{ authToken: string; userId: string }> = ({ aut
           </div>
           <div className="settings-view-status-row">
             <span>Owner Telegram id</span>
-            <span>{status.ownerId != null ? String(status.ownerId) : 'not bound yet (send /start to the bot)'}</span>
+            {status.ownerId != null ? (
+              <span
+                className="settings-view-reveal"
+                role="button"
+                tabIndex={0}
+                title={showOwnerId ? 'Click to hide' : 'Click to reveal'}
+                onClick={() => setShowOwnerId(v => !v)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setShowOwnerId(v => !v);
+                  }
+                }}
+              >
+                {showOwnerId ? String(status.ownerId) : '*****'}
+              </span>
+            ) : (
+              <span>not bound yet (send /start to the bot)</span>
+            )}
           </div>
           <div className="settings-view-status-row">
             <span>Acts as Thunderhead account</span>
