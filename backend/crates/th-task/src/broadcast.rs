@@ -51,6 +51,8 @@ pub fn task_update_json(
     thinking_level: &str,
     execution_engine: &str,
     execution_engine_version: &str,
+    session_id: &str,
+    source: &str,
 ) -> Value {
     let mut update = Map::new();
     update.insert("type".to_string(), json!("taskUpdate"));
@@ -68,6 +70,15 @@ pub fn task_update_json(
     if !thinking_level.is_empty() {
         update.insert("thinkingLevel".to_string(), json!(thinking_level));
     }
+    // The session the task belongs to and what created it (the UI, an
+    // integration such as Telegram): clients attribute a task they did not
+    // create themselves.
+    if !session_id.is_empty() {
+        update.insert("sessionId".to_string(), json!(session_id));
+    }
+    if !source.is_empty() {
+        update.insert("source".to_string(), json!(source));
+    }
     Value::Object(update)
 }
 
@@ -82,6 +93,8 @@ pub fn send_task_update(task: &Task) {
         &task.thinking_level,
         &task.execution_engine,
         &task.execution_engine_version,
+        &task.session_id,
+        &task.source,
     ));
 }
 

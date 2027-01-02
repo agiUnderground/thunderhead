@@ -63,6 +63,10 @@ pub struct LlmInputRequest {
     pub execution_engine: String,
     #[serde(rename = "executionEngineVersion", default)]
     pub execution_engine_version: String,
+    /// What created the task: the web UI leaves it empty ("web"); an
+    /// integration sends its id (e.g. "telegram").
+    #[serde(default)]
+    pub source: String,
 }
 
 /// The core of `POST /llm-input`: validate the model/engine selection, create
@@ -77,6 +81,10 @@ pub fn submit_llm_input(
     received: &LlmInputRequest,
     client_ip: &str,
 ) -> Result<Value, (StatusCode, String)> {
+    let source = match received.source.trim() {
+        "" => "web",
+        s => s,
+    };
     // Resolve provider and model.
     let mut provider_name = received.provider.clone();
     let mut model_name = received.model.clone();
@@ -178,10 +186,11 @@ pub fn submit_llm_input(
         &session_id,
         &engine_name,
         &engine_version,
+        source,
     );
     eprintln!(
-        "Created task {} with message: {} (provider: {}, model: {}, engine: {}/{})",
-        new_task.id, received.text, provider_name, model_name, engine_name, engine_version
+        "Created task {} with message: {} (provider: {}, model: {}, engine: {}/{}, source: {})",
+        new_task.id, received.text, provider_name, model_name, engine_name, engine_version, source
     );
     th_task::enqueue_task(&new_task);
 
@@ -454,25 +463,44 @@ fn content_type_for(path: &str) -> Option<&'static str> {
 pub fn cancel_task_by_id(task_id: &str) -> bool {
     let success = th_task::cancel_task(task_id);
     if success {
-        let (message, detail, model, thinking_level, engine_name, engine_version) =
-            match th_task::get_task(task_id) {
-                Some(t) => {
-                    let detail = if t.detail.is_empty() {
-                        "Task canceled by user".to_string()
-                    } else {
-                        t.detail.clone()
-                    };
-                    (t.message, detail, t.model, t.thinking_level, t.execution_engine, t.execution_engine_version)
-                }
-                None => (
-                    String::new(),
-                    "Task canceled by user".to_string(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                ),
-            };
+        let (
+            message,
+            detail,
+            model,
+            thinking_level,
+            engine_name,
+            engine_version,
+            session_id,
+            source,
+        ) = match th_task::get_task(task_id) {
+            Some(t) => {
+                let detail = if t.detail.is_empty() {
+                    "Task canceled by user".to_string()
+                } else {
+                    t.detail.clone()
+                };
+                (
+                    t.message,
+                    detail,
+                    t.model,
+                    t.thinking_level,
+                    t.execution_engine,
+                    t.execution_engine_version,
+                    t.session_id,
+                    t.source,
+                )
+            }
+            None => (
+                String::new(),
+                "Task canceled by user".to_string(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
+        };
         th_task::broadcast(th_task::task_update_json(
             task_id,
             "canceled",
@@ -482,6 +510,8 @@ pub fn cancel_task_by_id(task_id: &str) -> bool {
             &thinking_level,
             &engine_name,
             &engine_version,
+            &session_id,
+            &source,
         ));
     }
     success

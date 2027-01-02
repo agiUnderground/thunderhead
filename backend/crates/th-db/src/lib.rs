@@ -114,6 +114,10 @@ pub struct WorkspaceTask {
     pub session_id: String,
     #[serde(rename = "sessionIp", default, skip_serializing_if = "String::is_empty")]
     pub session_ip: String,
+    /// What created the task: "web" (the web UI) or an integration id
+    /// ("telegram"); empty when unknown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
     pub status: String,
     pub message: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -328,6 +332,7 @@ const SCHEMA: &str = r#"
 		thinking_level TEXT NOT NULL DEFAULT '',
 		execution_engine TEXT NOT NULL DEFAULT '',
 		execution_engine_version TEXT NOT NULL DEFAULT '',
+		source TEXT NOT NULL DEFAULT '',
 		sequence_number INTEGER NOT NULL DEFAULT 0,
 		created_at INTEGER NOT NULL DEFAULT 0,
 		completed_at INTEGER NOT NULL DEFAULT 0,
@@ -366,6 +371,7 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE workspace_tasks ADD COLUMN feedback TEXT NOT NULL DEFAULT '';",
     "ALTER TABLE workspace_tasks ADD COLUMN execution_engine TEXT NOT NULL DEFAULT '';",
     "ALTER TABLE workspace_tasks ADD COLUMN execution_engine_version TEXT NOT NULL DEFAULT '';",
+    "ALTER TABLE workspace_tasks ADD COLUMN source TEXT NOT NULL DEFAULT '';",
 ];
 
 /// Opens the SQLite database at `db_path` and ensures all tables exist.
@@ -813,6 +819,7 @@ fn scan_task(row: &Row<'_>) -> rusqlite::Result<WorkspaceTask> {
         created_at: row.get(10)?,
         completed_at: row.get(11)?,
         feedback: row.get(12)?,
+        source: row.get(13)?,
     })
 }
 
@@ -911,7 +918,7 @@ pub fn list_workspaces(user_id: &str) -> Result<Vec<WorkspaceWithState>, DbError
             }
             {
                 let mut stmt = conn.prepare(
-                    "SELECT id, session_id, session_ip, status, message, model, thinking_level, execution_engine, execution_engine_version, sequence_number, created_at, completed_at, feedback
+                    "SELECT id, session_id, session_ip, status, message, model, thinking_level, execution_engine, execution_engine_version, sequence_number, created_at, completed_at, feedback, source
                      FROM workspace_tasks
                      WHERE workspace_id = ?1
                      ORDER BY sequence_number ASC, created_at ASC",
@@ -1045,8 +1052,8 @@ pub fn save_workspace_state(
         for t in tasks {
             tx.execute(
                 "INSERT OR REPLACE INTO workspace_tasks
-                 (id, workspace_id, session_id, session_ip, status, message, model, thinking_level, execution_engine, execution_engine_version, sequence_number, created_at, completed_at, feedback)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                 (id, workspace_id, session_id, session_ip, status, message, model, thinking_level, execution_engine, execution_engine_version, sequence_number, created_at, completed_at, feedback, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     t.id,
                     workspace_id,
@@ -1061,7 +1068,8 @@ pub fn save_workspace_state(
                     t.sequence_number,
                     t.created_at,
                     t.completed_at,
-                    t.feedback
+                    t.feedback,
+                    t.source
                 ],
             )?;
         }
@@ -1409,6 +1417,7 @@ mod tests {
                 id: "t1".to_string(),
                 session_id: "s1".to_string(),
                 session_ip: "127.0.0.1".to_string(),
+                source: "telegram".to_string(),
                 status: "in-progress".to_string(),
                 message: "do stuff".to_string(),
                 sequence_number: 1,
@@ -1431,6 +1440,7 @@ mod tests {
         assert!(ws.sessions[0].selected);
         assert_eq!(ws.tasks[0].message, "do stuff");
         assert_eq!(ws.tasks[0].session_id, "s1");
+        assert_eq!(ws.tasks[0].source, "telegram", "the task's source round-trips");
 
         // active_workspace_id is persisted and returned by AuthenticateUser.
         let authed = authenticate_user("alice", "secret123").unwrap();

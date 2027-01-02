@@ -246,13 +246,20 @@ const App: React.FC = () => {
               for (const upd of wsUpdates) {
                 for (const st of upd.serverTasks) {
                   if (!st?.id) continue;
+                  // A task belongs to the session it names.
+                  if (st.sessionId && st.sessionId !== upd.sessionId) continue;
                   const idx = mergedTasks.findIndex((t) => t.id === st.id);
                   const isTerminal = st.status === 'completed' || st.status === 'canceled' || st.status === 'broken';
+                  // Tasks created by an integration (Telegram…) are shown even
+                  // when they already finished: the integration never wrote them
+                  // into the workspace's own task list.
+                  const integration = typeof st.source === 'string' && st.source !== '' && st.source !== 'web';
                   if (idx >= 0) {
                     if (
                       mergedTasks[idx].status !== st.status ||
                       (st.executionEngine && mergedTasks[idx].executionEngine !== st.executionEngine) ||
-                      (st.executionEngineVersion && mergedTasks[idx].executionEngineVersion !== st.executionEngineVersion)
+                      (st.executionEngineVersion && mergedTasks[idx].executionEngineVersion !== st.executionEngineVersion) ||
+                      (st.source && mergedTasks[idx].source !== st.source)
                     ) {
                       mergedTasks[idx] = {
                         ...mergedTasks[idx],
@@ -260,6 +267,7 @@ const App: React.FC = () => {
                         model: st.model || mergedTasks[idx].model,
                         executionEngine: st.executionEngine || mergedTasks[idx].executionEngine,
                         executionEngineVersion: st.executionEngineVersion || mergedTasks[idx].executionEngineVersion,
+                        source: st.source || mergedTasks[idx].source,
                         completedAt: isTerminal ? mergedTasks[idx].completedAt || Date.now() : undefined,
                       };
                       changed = true;
@@ -267,7 +275,7 @@ const App: React.FC = () => {
                   } else {
                     // Do not resurrect finished tasks that were cleared from
                     // the workspace (the Default workspace drops them on login).
-                    if (isTerminal) continue;
+                    if (isTerminal && !integration) continue;
                     maxSeq += 1;
                     mergedTasks.push({
                       id: st.id,
@@ -279,6 +287,7 @@ const App: React.FC = () => {
                       thinkingLevel: st.thinkingLevel,
                       executionEngine: st.executionEngine,
                       executionEngineVersion: st.executionEngineVersion,
+                      source: st.source,
                       sequenceNumber: maxSeq,
                       createdAt: typeof st.createdAt === 'number' ? st.createdAt : Date.now(),
                       completedAt: isTerminal ? Date.now() : undefined,

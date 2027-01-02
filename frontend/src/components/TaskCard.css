@@ -303,3 +303,18 @@
 .task-feedback-btn.down.active {
   color: #e0524f;
 }
+
+/* Tag on tasks created by an integration (e.g. "via telegram"). */
+.task-source-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+  font-size: 10px;
+  line-height: 14px;
+  vertical-align: middle;
+  text-transform: lowercase;
+}

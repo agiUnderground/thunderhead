@@ -40,6 +40,8 @@ interface Task {
   id: string;
   status: string;
   message: string;
+  /** What created the task: "web" (the UI) or an integration id ("telegram"). */
+  source?: string;
   detail?: string; // terminal status reason/summary; the message stays the user's prompt
   model?: string;
   thinkingLevel?: string;
@@ -180,6 +182,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
       sequenceNumber: t.sequenceNumber,
       createdAt: t.createdAt,
       completedAt: t.completedAt || undefined,
+      source: t.source,
     }))
   );
 
@@ -304,6 +307,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
         executionEngine?: string;
         executionEngineVersion?: string;
         sessionId?: string;
+        source?: string;
         createdAt?: string | number;
       }> = Array.isArray(state?.tasks) ? state.tasks : [];
 
@@ -316,6 +320,9 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
 
         for (const st of serverTasks) {
           if (!st?.id) continue;
+          // A task belongs to the session it names; the backend's state may
+          // carry tasks of other sessions.
+          if (st.sessionId && st.sessionId !== sessionId) continue;
           const idx = next.findIndex((t) => t.id === st.id);
           const isTerminal = st.status === 'completed' || st.status === 'canceled' || st.status === 'broken';
           const parsedCreated =
@@ -332,7 +339,8 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
               (st.model && existing.model !== st.model) ||
               (st.thinkingLevel && existing.thinkingLevel !== st.thinkingLevel) ||
               (st.executionEngine && existing.executionEngine !== st.executionEngine) ||
-              (st.executionEngineVersion && existing.executionEngineVersion !== st.executionEngineVersion)
+              (st.executionEngineVersion && existing.executionEngineVersion !== st.executionEngineVersion) ||
+              (st.source && existing.source !== st.source)
             ) {
               next[idx] = {
                 ...existing,
@@ -341,6 +349,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
                 thinkingLevel: st.thinkingLevel || existing.thinkingLevel,
                 executionEngine: st.executionEngine || existing.executionEngine,
                 executionEngineVersion: st.executionEngineVersion || existing.executionEngineVersion,
+                source: st.source || existing.source,
                 completedAt: isTerminal ? existing.completedAt || Date.now() : undefined,
               };
               changed = true;
@@ -357,6 +366,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
               executionEngineVersion: st.executionEngineVersion,
               sessionId: sessionId,
               sessionIp: sessionIp,
+              source: st.source,
               sequenceNumber: maxSeq,
               createdAt: parsedCreated,
               completedAt: isTerminal ? Date.now() : undefined,
@@ -431,6 +441,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
         sequenceNumber: t.sequenceNumber,
         createdAt: t.createdAt,
         completedAt: t.completedAt,
+        source: t.source,
       }));
     persistPayloadRef.current = {
       sessions: serializedSessions,
@@ -1252,6 +1263,11 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
           const taskThinkingLevel = taskData.thinkingLevel || data.thinkingLevel;
           const taskExecutionEngine = taskData.executionEngine || data.executionEngine;
           const taskExecutionEngineVersion = taskData.executionEngineVersion || data.executionEngineVersion;
+          // Which session the task belongs to, and what created it (the UI or
+          // an integration such as Telegram): a task this session did not
+          // create itself (no placeholder) is attributed by these.
+          const taskSessionId = taskData.sessionId || data.sessionId;
+          const taskSource = taskData.source || data.source;
           
           if (!taskId || !taskStatus) {
             console.error('Invalid task update received:', data);
@@ -1293,6 +1309,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
                       thinkingLevel: taskThinkingLevel || t.thinkingLevel,
                       executionEngine: taskExecutionEngine || t.executionEngine,
                       executionEngineVersion: taskExecutionEngineVersion || t.executionEngineVersion,
+                      source: taskSource || t.source,
                     }
                   : t
               );
@@ -1324,11 +1341,15 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
                         thinkingLevel: taskThinkingLevel || t.thinkingLevel,
                         executionEngine: taskExecutionEngine || t.executionEngine,
                         executionEngineVersion: taskExecutionEngineVersion || t.executionEngineVersion,
+                        source: taskSource || t.source,
                         isPlaceholder: false,
                       }
                     : t
                 );
               } else {
+                // A task of another session (e.g. queued from an integration):
+                // that session's own view shows it.
+                if (taskSessionId && taskSessionId !== session.id) return prevTasks;
                 // New task - assign next sequence number
                 console.log(`Creating new task ${taskId} with status: ${taskStatus}`);
                 const newTask: Task = {
@@ -1339,6 +1360,7 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
                   thinkingLevel: taskThinkingLevel,
                   executionEngine: taskExecutionEngine,
                   executionEngineVersion: taskExecutionEngineVersion,
+                  source: taskSource,
                   sessionId: session.id,
                   sessionIp: session.ip, // Store the IP directly
                   createdAt: Date.now(),
@@ -1567,6 +1589,8 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
             const taskStatus = taskData.status || data.status;
             const taskMessage = taskData.message || data.message;
           const taskDetail = taskData.detail || data.detail;
+          const taskSessionId = taskData.sessionId || data.sessionId;
+          const taskSource = taskData.source || data.source;
 
           if (!taskId || !taskStatus) {
               console.error('Invalid task update received:', data);
@@ -1599,7 +1623,13 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
                 
                 const updatedTasks = prevTasks.map(t =>
                   t.id === taskId
-                    ? { ...t, status: taskStatus, completedAt: completionTime, detail: taskDetail || t.detail }
+                    ? {
+                        ...t,
+                        status: taskStatus,
+                        completedAt: completionTime,
+                        detail: taskDetail || t.detail,
+                        source: taskSource || t.source,
+                      }
                     : t
                 );
                 
@@ -1622,16 +1652,26 @@ const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
                   console.log(`Updating placeholder task ${placeholderTask.id} to real ID ${taskId}`);
                   return prevTasks.map(t =>
                     t.id === placeholderTask.id
-                      ? { ...t, id: taskId, status: taskStatus, isPlaceholder: false }
+                      ? {
+                          ...t,
+                          id: taskId,
+                          status: taskStatus,
+                          source: taskSource || t.source,
+                          isPlaceholder: false,
+                        }
                       : t
                   );
                 } else {
+                  // A task of another session (e.g. queued from an integration):
+                  // that session's own view shows it.
+                  if (taskSessionId && taskSessionId !== sessionId) return prevTasks;
                   // New task - assign next sequence number
                   console.log(`Creating new task ${taskId} with status: ${taskStatus}`);
                   const newTask: Task = {
                     id: taskId,
                     status: taskStatus,
                     message: taskMessage,
+                    source: taskSource,
                     sessionId: sessionId,
                     sessionIp: sessionIp, // Store the IP directly
                     createdAt: Date.now(),

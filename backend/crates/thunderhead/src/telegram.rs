@@ -1107,6 +1107,11 @@ impl Bot {
         state.awaiting = None;
     }
 
+    fn view(&self, chat_id: i64) -> View {
+        let chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        chats.get(&chat_id).map(|st| st.view.clone()).unwrap_or_default()
+    }
+
     fn clear_awaiting(&self, chat_id: i64) {
         let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(state) = chats.get_mut(&chat_id) {
@@ -1233,7 +1238,7 @@ impl Bot {
             self.show_workspaces(chat_id, message_id, "That workspace no longer exists.").await;
             return;
         };
-        let tasks = merge_task_rows(&ws, None);
+        let tasks = merged_task_rows(&ws, None).await;
         let mut text = String::new();
         if !note.is_empty() {
             text.push_str(note);
@@ -1252,7 +1257,7 @@ impl Bot {
             self.show_workspace(chat_id, message_id, ws_id, "That session no longer exists.").await;
             return;
         };
-        let tasks = merge_task_rows(&ws, Some(session_id));
+        let tasks = merged_task_rows(&ws, Some(session_id)).await;
         let text = format_session(&ws.name, &session, &tasks);
         self.show(chat_id, message_id, &text, session_keyboard(ws_id, session_id)).await;
     }
@@ -1315,7 +1320,15 @@ impl Bot {
                     self.show_concepts(chat_id, None).await;
                 }
                 "status" => self.cmd_status(chat_id).await,
-                "screenshot" => self.send_screenshot(chat_id, "Thunderhead screen").await,
+                "screenshot" => {
+                    let ip = match self.view(chat_id) {
+                        View::Session { workspace_id, session_id } => {
+                            self.session_ip(&workspace_id, &session_id)
+                        }
+                        _ => String::new(),
+                    };
+                    self.send_screenshot(chat_id, "Thunderhead screen", &ip).await
+                }
                 _ => {
                     self.send_text(chat_id, "Unknown command. Send /help for the list.").await;
                 }
@@ -1367,25 +1380,47 @@ impl Bot {
     }
 
     async fn submit_task(&self, chat_id: i64, workspace_id: &str, session_id: &str, text: &str) {
-        // The same path as POST /llm-input (default provider/model/engine).
-        let req = LlmInputRequest {
-            text: text.to_string(),
-            session_id: session_id.to_string(),
-            ..LlmInputRequest::default()
-        };
-        match submit_llm_input(&req, "telegram") {
-            Ok(value) => {
-                let task_id = value
-                    .get(0)
-                    .and_then(|t| t.get("taskId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let session = self
-                    .workspaces()
-                    .into_iter()
-                    .find(|w| w.id == workspace_id)
-                    .and_then(|w| w.sessions.into_iter().find(|s| s.id == session_id));
+        // The same request the web UI sends (POST /llm-input), sent to the
+        // backend that serves the session — the session's IP, since a
+        // disposable copy runs its own backend and desktop. The task is then
+        // visible in that session's task list (the web UI shows it, tagged as
+        // created by the Telegram integration).
+        let ws = self.workspaces().into_iter().find(|w| w.id == workspace_id);
+        let session = ws
+            .as_ref()
+            .and_then(|w| w.sessions.iter().find(|s| s.id == session_id))
+            .cloned();
+        let ip = session.as_ref().map(|s| s.ip.clone()).unwrap_or_default();
+        let mut body = json!({
+            "text": text,
+            "sessionId": session_id,
+            "source": "telegram",
+        });
+        // The workspace's picker selection (model / engine) applies, like the
+        // web UI; anything left out falls back to the backend's defaults.
+        if let Some(sel) = ws.as_ref().and_then(|w| w.selection.as_ref()) {
+            if let Some(m) = &sel.model {
+                if !m.model_id.is_empty() {
+                    body["model"] = json!(m.model_id);
+                }
+                if !m.provider.is_empty() {
+                    body["provider"] = json!(m.provider);
+                }
+                if !m.thinking_level.is_empty() {
+                    body["thinkingLevel"] = json!(m.thinking_level);
+                }
+            }
+            if let Some(e) = &sel.engine {
+                if !e.name.is_empty() {
+                    body["executionEngine"] = json!(e.name);
+                }
+                if !e.version.is_empty() {
+                    body["executionEngineVersion"] = json!(e.version);
+                }
+            }
+        }
+        match queue_task_at(&ip, &body).await {
+            Ok(task_id) => {
                 let text = match &session {
                     Some(s) => format!(
                         "✅ Task {} queued for {}.\nSend /status for the task list — a screenshot follows when it finishes.",
@@ -1398,9 +1433,9 @@ impl Bot {
                 // When the task finishes (completed, failed or canceled),
                 // send this chat a screenshot with the task id, its short
                 // text and the outcome.
-                self.watch_task(chat_id, task_id);
+                self.watch_task(chat_id, task_id, ip);
             }
-            Err((_, msg)) => {
+            Err(msg) => {
                 self.send_text(chat_id, &format!("❌ Could not queue the task: {msg}")).await;
             }
         }
@@ -1410,8 +1445,9 @@ impl Bot {
     /// status (completed / failed / canceled) send the chat a screenshot of
     /// the screen as a photo whose caption names the task id, its short text
     /// and the outcome. Gives up after ~30 s of the task not being in the
-    /// live state (pruned or unknown) or after 6 hours.
-    fn watch_task(&self, chat_id: i64, task_id: String) {
+    /// live state (pruned or unknown) or after 6 hours. The task lives on the
+    /// session's backend (`ip`), which may be this process or another host.
+    fn watch_task(&self, chat_id: i64, task_id: String, ip: String) {
         if task_id.is_empty() {
             return;
         }
@@ -1424,16 +1460,12 @@ impl Bot {
                 if tokio::time::Instant::now() >= deadline {
                     return;
                 }
-                match th_task::get_task(&task_id) {
-                    Some(task) => {
+                match live_task_at(&ip, &task_id).await {
+                    Some((status, message, detail)) => {
                         missing = 0;
-                        if th_task::is_terminal_status(&task.status) {
+                        if th_task::is_terminal_status(&status) {
                             bot.notify_task_result(
-                                chat_id,
-                                &task_id,
-                                &task.status,
-                                &task.message,
-                                &task.detail,
+                                chat_id, &task_id, &status, &message, &detail, &ip,
                             )
                             .await;
                             return;
@@ -1452,7 +1484,8 @@ impl Bot {
         });
     }
 
-    /// Send the screenshot of the finished task with its outcome caption.
+    /// Send the screenshot of the finished task with its outcome caption
+    /// (captured from the session's own desktop).
     async fn notify_task_result(
         &self,
         chat_id: i64,
@@ -1460,9 +1493,20 @@ impl Bot {
         status: &str,
         message: &str,
         detail: &str,
+        ip: &str,
     ) {
         let caption = task_result_caption(task_id, status, message, detail);
-        self.send_screenshot(chat_id, &caption).await;
+        self.send_screenshot(chat_id, &caption, ip).await;
+    }
+
+    /// The IP of a session in a workspace ("" when unknown / local).
+    fn session_ip(&self, workspace_id: &str, session_id: &str) -> String {
+        self.workspaces()
+            .into_iter()
+            .find(|w| w.id == workspace_id)
+            .and_then(|w| w.sessions.into_iter().find(|s| s.id == session_id))
+            .map(|s| s.ip)
+            .unwrap_or_default()
     }
 
     async fn create_workspace_from_text(&self, chat_id: i64, name: &str) {
@@ -1510,8 +1554,8 @@ impl Bot {
         }
     }
 
-    async fn send_screenshot(&self, chat_id: i64, caption: &str) {
-        match capture_screen_png().await {
+    async fn send_screenshot(&self, chat_id: i64, caption: &str, ip: &str) {
+        match screenshot_png(ip).await {
             Ok(png) => {
                 if let Err(e) = self.api.send_photo(chat_id, &png, caption).await {
                     self.send_text(chat_id, &format!("❌ Could not send the screenshot: {e}"))
@@ -1524,20 +1568,20 @@ impl Bot {
         }
     }
 
-    fn cancel_session_task(&self, workspace_id: &str, session_id: &str) -> String {
+    async fn cancel_session_task(&self, workspace_id: &str, session_id: &str) -> String {
         let Some(ws) = self.workspaces().into_iter().find(|w| w.id == workspace_id) else {
             return "❌ Workspace not found.".to_string();
         };
-        let tasks = merge_task_rows(&ws, Some(session_id));
-        cancel_live_task(&tasks)
+        let tasks = merged_task_rows(&ws, Some(session_id)).await;
+        cancel_live_task(&ws, &tasks).await
     }
 
-    fn cancel_workspace_task(&self, workspace_id: &str) -> String {
+    async fn cancel_workspace_task(&self, workspace_id: &str) -> String {
         let Some(ws) = self.workspaces().into_iter().find(|w| w.id == workspace_id) else {
             return "❌ Workspace not found.".to_string();
         };
-        let tasks = merge_task_rows(&ws, None);
-        cancel_live_task(&tasks)
+        let tasks = merged_task_rows(&ws, None).await;
+        cancel_live_task(&ws, &tasks).await
     }
 
     async fn create_disposable(&self, chat_id: i64, message_id: Option<i64>) {
@@ -1658,17 +1702,27 @@ impl Bot {
                 )
                 .await;
             }
-            Callback::Screenshot { .. } => self.send_screenshot(chat_id, "Thunderhead screen").await,
-            Callback::ScreenshotWorkspace(_) => {
-                self.send_screenshot(chat_id, "Thunderhead screen").await
+            Callback::Screenshot { workspace, session } => {
+                let ip = self.session_ip(&workspace, &session);
+                self.send_screenshot(chat_id, "Thunderhead screen", &ip).await
+            }
+            Callback::ScreenshotWorkspace(ws_id) => {
+                let ip = self
+                    .workspaces()
+                    .into_iter()
+                    .find(|w| w.id == ws_id)
+                    .and_then(|w| w.sessions.into_iter().next())
+                    .map(|s| s.ip)
+                    .unwrap_or_default();
+                self.send_screenshot(chat_id, "Thunderhead screen", &ip).await
             }
             Callback::Cancel { workspace, session } => {
-                let msg = self.cancel_session_task(&workspace, &session);
+                let msg = self.cancel_session_task(&workspace, &session).await;
                 self.show_session(chat_id, message_id, &workspace, &session).await;
                 self.send_text(chat_id, &msg).await;
             }
             Callback::CancelWorkspace(ws_id) => {
-                let msg = self.cancel_workspace_task(&ws_id);
+                let msg = self.cancel_workspace_task(&ws_id).await;
                 self.show_workspace(chat_id, message_id, &ws_id, &msg).await;
             }
             Callback::Inventory => self.show_inventory(chat_id, message_id, "").await,
@@ -1779,8 +1833,8 @@ pub fn merge_task_rows(ws: &WorkspaceWithState, filter_session: Option<&str>) ->
 }
 
 /// Cancel the newest running or queued task of `tasks` (same as
-/// `GET /task-cancel`).
-fn cancel_live_task(tasks: &[TaskRow]) -> String {
+/// `GET /task-cancel`), on the backend that serves the task's session.
+async fn cancel_live_task(ws: &WorkspaceWithState, tasks: &[TaskRow]) -> String {
     let Some(t) = tasks
         .iter()
         .rev()
@@ -1788,11 +1842,225 @@ fn cancel_live_task(tasks: &[TaskRow]) -> String {
     else {
         return "No running or queued task.".to_string();
     };
-    if cancel_task_by_id(&t.id) {
+    let ip = ws
+        .sessions
+        .iter()
+        .find(|s| s.id == t.session_id)
+        .map(|s| s.ip.clone())
+        .unwrap_or_default();
+    let canceled = if is_local_ip(&ip) {
+        cancel_task_by_id(&t.id)
+    } else {
+        cancel_task_at(&ip, &t.id).await
+    };
+    if canceled {
         format!("⏹ Canceled task {}.", t.id)
     } else {
         format!("Task {} is no longer running.", t.id)
     }
+}
+
+/// The workspace's tasks: the persisted rows plus the live task state of the
+/// sessions' own backends (a disposable copy runs its own backend at its IP;
+/// the local sessions read this process's task manager).
+async fn merged_task_rows(ws: &WorkspaceWithState, filter_session: Option<&str>) -> Vec<TaskRow> {
+    let mut rows = merge_task_rows(ws, filter_session);
+    for s in &ws.sessions {
+        if let Some(want) = filter_session
+            && s.id != want
+        {
+            continue;
+        }
+        if is_local_ip(&s.ip) {
+            continue;
+        }
+        for t in live_tasks_at(&s.ip).await {
+            if !t.session_id.is_empty() && t.session_id != s.id {
+                continue;
+            }
+            if let Some(row) = rows.iter_mut().find(|r| r.id == t.id) {
+                row.status = t.status;
+                row.message = t.message;
+                row.detail = t.detail;
+            } else {
+                rows.push(TaskRow {
+                    id: t.id,
+                    status: t.status,
+                    message: t.message,
+                    detail: t.detail,
+                    session_id: s.id.clone(),
+                });
+            }
+        }
+    }
+    rows
+}
+
+/// Whether a session runs on this backend (loopback / empty address).
+fn is_local_ip(ip: &str) -> bool {
+    let ip = ip.trim();
+    ip.is_empty() || ip == "127.0.0.1" || ip == "localhost" || ip == "::1"
+}
+
+/// The base URL of the backend serving a session: `http://<ip>:8080` (the
+/// same address the web UI uses); a local session uses this process's port.
+/// IPv6 addresses are bracketed.
+fn session_base_url(ip: &str) -> String {
+    let ip = ip.trim();
+    let port = if is_local_ip(ip) { th_config::bind_port() } else { 8080 };
+    let host = if ip.contains(':') && !ip.starts_with('[') {
+        format!("[{ip}]")
+    } else {
+        ip.to_string()
+    };
+    format!("http://{host}:{port}")
+}
+
+fn http_client(timeout: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// Queues a task on the backend serving `ip`: `POST /llm-input` over HTTP for
+/// another host (a disposable copy), the same handler in-process for a local
+/// session. Returns the task id.
+async fn queue_task_at(ip: &str, body: &Value) -> Result<String, String> {
+    if is_local_ip(ip) {
+        let req: LlmInputRequest = serde_json::from_value(body.clone())
+            .map_err(|e| format!("bad task request: {e}"))?;
+        let value = submit_llm_input(&req, "telegram").map_err(|(_, msg)| msg)?;
+        return Ok(value
+            .get(0)
+            .and_then(|t| t.get("taskId"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string());
+    }
+    let url = format!("{}/llm-input", session_base_url(ip));
+    let resp = http_client(Duration::from_secs(15))
+        .post(&url)
+        .json(body)
+        .send()
+        .await
+        .map_err(|e| format!("session {ip}: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("session {ip} answered {status}: {}", text.trim()));
+    }
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("session {ip}: unreadable answer: {e}"))?;
+    Ok(value
+        .get(0)
+        .and_then(|t| t.get("taskId"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string())
+}
+
+/// The live tasks of the backend serving `ip` (`/execution-state`): this
+/// process's task manager for a local session, the session host's over HTTP
+/// otherwise. A dead/unreachable session simply contributes nothing.
+async fn live_tasks_at(ip: &str) -> Vec<TaskRow> {
+    if is_local_ip(ip) {
+        return th_task::get_execution_state()
+            .tasks
+            .into_iter()
+            .map(|t| TaskRow {
+                id: t.id,
+                status: t.status,
+                message: t.message,
+                detail: t.detail,
+                session_id: t.session_id,
+            })
+            .collect();
+    }
+    let url = format!("{}/execution-state", session_base_url(ip));
+    let Ok(resp) = http_client(Duration::from_millis(1500)).get(&url).send().await else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(v) = resp.json::<Value>().await else { return Vec::new() };
+    let mut out = Vec::new();
+    if let Some(tasks) = v.get("tasks").and_then(Value::as_array) {
+        for t in tasks {
+            let Some(id) = t.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            out.push(TaskRow {
+                id: id.to_string(),
+                status: t.get("status").and_then(Value::as_str).unwrap_or("").to_string(),
+                message: t.get("message").and_then(Value::as_str).unwrap_or("").to_string(),
+                detail: t.get("detail").and_then(Value::as_str).unwrap_or("").to_string(),
+                session_id: t.get("sessionId").and_then(Value::as_str).unwrap_or("").to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// One live task's `(status, message, detail)` on the backend serving `ip`.
+async fn live_task_at(ip: &str, task_id: &str) -> Option<(String, String, String)> {
+    if is_local_ip(ip) {
+        let t = th_task::get_task(task_id)?;
+        return Some((t.status, t.message, t.detail));
+    }
+    live_tasks_at(ip)
+        .await
+        .into_iter()
+        .find(|t| t.id == task_id)
+        .map(|t| (t.status, t.message, t.detail))
+}
+
+/// Cancels a task on the backend serving `ip` (`GET /task-cancel`).
+async fn cancel_task_at(ip: &str, task_id: &str) -> bool {
+    let url = format!(
+        "{}/task-cancel?taskId={}",
+        session_base_url(ip),
+        urlencode(task_id)
+    );
+    let Ok(resp) = http_client(Duration::from_secs(10)).get(&url).send().await else {
+        return false;
+    };
+    let ok = resp.status().is_success();
+    let body = resp.text().await.unwrap_or_default();
+    ok && body.to_lowercase().contains("success")
+}
+
+/// Percent-encodes a query value (task ids are `[a-z0-9-]`; conservative).
+fn urlencode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// A PNG of the screen of the session at `ip`: this process's X display for a
+/// local session, the session host's `/screenshot` otherwise.
+async fn screenshot_png(ip: &str) -> anyhow::Result<Vec<u8>> {
+    if is_local_ip(ip) {
+        return capture_screen_png().await;
+    }
+    let url = format!("{}/screenshot", session_base_url(ip));
+    let resp = http_client(Duration::from_secs(10))
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("session {ip}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(anyhow::anyhow!("session {ip} answered {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| anyhow::anyhow!("session {ip}: {e}"))?;
+    Ok(bytes.to_vec())
 }
 
 /// Add a session to a workspace (the same shape the UI creates: id = epoch

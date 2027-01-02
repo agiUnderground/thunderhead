@@ -74,6 +74,8 @@ interface Task {
   id: string;
   status: string;
   message: string;
+  /** What created the task: "web" (the UI) or an integration id ("telegram"). */
+  source?: string;
   model?: string;
   sessionId?: string;
   sequenceNumber?: number;

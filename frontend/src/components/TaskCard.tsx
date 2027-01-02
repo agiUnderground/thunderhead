@@ -5,6 +5,8 @@ interface Task {
   id: string;
   status: string;
   message: string;
+  /** What created the task: "web" (the UI) or an integration id ("telegram"). */
+  source?: string;
   detail?: string; // why a task broke or what it did; the message stays the prompt
   model?: string;
   thinkingLevel?: string;
@@ -225,9 +227,18 @@ const TaskCard: React.FC<TaskCardProps> = ({
         </div>
       </div>
       
-      {/* Session info */}
+      {/* Session info; integration-created tasks carry their source */}
       <div className="task-session-info">
         Session: {getSessionIp(task.sessionId, task.sessionIp) || 'Unknown'}
+        {task.source && task.source !== 'web' ? (
+          <span
+            className="task-source-tag"
+            title={`Created by the ${task.source} integration`}
+            data-source={task.source}
+          >
+            via {task.source}
+          </span>
+        ) : null}
       </div>
       
       {/* Task message */}

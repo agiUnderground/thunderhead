@@ -56,6 +56,10 @@ pub struct Task {
     pub execution_engine_version: String,
     #[serde(rename = "sessionId", default, skip_serializing_if = "String::is_empty")]
     pub session_id: String,
+    /// What created the task: "web" (the web UI), an integration id such as
+    /// "telegram", or empty when unknown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
     /// When the task was created.
     #[serde(rename = "createdAt")]
     pub created_at: DateTime<Utc>,

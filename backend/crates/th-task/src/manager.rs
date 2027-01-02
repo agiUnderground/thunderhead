@@ -161,6 +161,8 @@ fn engine_update_payload(snapshot: &Task) -> Value {
         "model": snapshot.model,
         "executionEngine": snapshot.execution_engine,
         "executionEngineVersion": snapshot.execution_engine_version,
+        "sessionId": snapshot.session_id,
+        "source": snapshot.source,
     })
 }
 
@@ -182,11 +184,13 @@ pub fn create_task(
         session_id,
         &info.name,
         &info.version,
+        "",
     )
 }
 
 /// Create a new task in `in-the-queue` status for a specific execution engine
 /// and notify clients in order.
+#[allow(clippy::too_many_arguments)]
 pub fn create_task_with_engine(
     message: &str,
     provider: &str,
@@ -195,6 +199,7 @@ pub fn create_task_with_engine(
     session_id: &str,
     engine_name: &str,
     engine_version: &str,
+    source: &str,
 ) -> Task {
     let ctx = create_context();
     let now = Utc::now();
@@ -247,6 +252,7 @@ pub fn create_task_with_engine(
             execution_engine: engine_name.to_string(),
             execution_engine_version: engine_version.to_string(),
             session_id: session_id.to_string(),
+            source: source.to_string(),
             created_at: now,
             ctx: Some(ctx),
         };
@@ -970,6 +976,51 @@ mod tests {
     }
 
     /// Port of `TestGetExecutionStateIsJSONSerializableWithLiveSubtasks`.
+    #[test]
+    fn tasks_carry_their_source_and_session_in_state_and_updates() {
+        let _guard = lock();
+        reset_manager_for_test();
+        let t = create_task_with_engine(
+            "open a browser",
+            "zai",
+            "glm-5.3",
+            "",
+            "sess-tg",
+            "Concept space",
+            "1",
+            "telegram",
+        );
+        assert_eq!(t.source, "telegram");
+        let state = serde_json::to_value(get_execution_state()).unwrap();
+        let row = state["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == t.id.as_str())
+            .cloned()
+            .expect("task in state");
+        assert_eq!(row["source"], "telegram");
+        assert_eq!(row["sessionId"], "sess-tg");
+        let update = crate::broadcast::task_update_json(
+            &t.id,
+            &t.status,
+            &t.message,
+            &t.detail,
+            &t.model,
+            &t.thinking_level,
+            &t.execution_engine,
+            &t.execution_engine_version,
+            &t.session_id,
+            &t.source,
+        );
+        assert_eq!(update["source"], "telegram");
+        assert_eq!(update["sessionId"], "sess-tg");
+        // A task with no source (create_task) omits it.
+        let plain = create_task("plain", "zai", "glm-5.3", "", "sess-1");
+        let update = serde_json::to_value(&plain).unwrap();
+        assert!(update.get("source").is_none());
+    }
+
     #[test]
     fn get_execution_state_is_json_serializable_with_live_subtasks() {
         let _guard = lock();
