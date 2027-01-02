@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -73,13 +74,20 @@ pub struct FileTelegramConfig {
     pub token: String,
     #[serde(rename = "allowedUserIds", default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_user_ids: Vec<i64>,
+    /// The Thunderhead account the bot acts as (the user id saved it from the
+    /// settings); empty = the first registered user (the single-user default).
+    #[serde(rename = "userId", default, skip_serializing_if = "String::is_empty")]
+    pub user_id: String,
 }
 
 impl FileTelegramConfig {
     /// Whether every field is at its default (used to skip an empty
     /// `telegram` object in the generated starter config).
     pub fn is_empty(&self) -> bool {
-        self.enabled.is_none() && self.token.is_empty() && self.allowed_user_ids.is_empty()
+        self.enabled.is_none()
+            && self.token.is_empty()
+            && self.allowed_user_ids.is_empty()
+            && self.user_id.is_empty()
     }
 }
 
@@ -97,6 +105,9 @@ pub struct TelegramConfig {
     pub token: String,
     #[serde(rename = "allowedUserIds", default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_user_ids: Vec<i64>,
+    /// The Thunderhead account the bot acts as (empty = the first user).
+    #[serde(rename = "userId", default, skip_serializing_if = "String::is_empty")]
+    pub user_id: String,
 }
 
 /// The optional JSON configuration file (`config.json`).
@@ -286,6 +297,10 @@ pub enum ConfigError {
     MissingValue { name: String },
     #[error("invalid value {value:?} for flag -{name}: {reason}")]
     InvalidValue { name: String, value: String, reason: String },
+    #[error("config.json is encrypted and locked: log in to unlock it")]
+    ConfigLocked,
+    #[error("config.json crypto: {0}")]
+    ConfigCrypto(String),
 }
 
 /// Command-line flags, mirroring the Go package-level `flag.*` variables and
@@ -462,6 +477,9 @@ pub struct Config {
     pub providers: BTreeMap<String, ProviderCredentials>,
     pub provider_order: Vec<String>,
     pub telegram: TelegramConfig,
+    /// The bot token as it stands in the config file (before the
+    /// `TELEGRAM_BOT_TOKEN` env override): what gets written back on save.
+    pub telegram_file_token: String,
 }
 
 impl Default for Config {
@@ -480,6 +498,7 @@ impl Default for Config {
             providers: BTreeMap::new(),
             provider_order: default_provider_order(),
             telegram: TelegramConfig::default(),
+            telegram_file_token: String::new(),
         }
     }
 }
@@ -567,6 +586,8 @@ impl Config {
         let mut telegram_enabled: Option<bool> = None;
         let mut telegram_token = String::new();
         let mut telegram_allowed_user_ids: Vec<i64> = Vec::new();
+        let mut telegram_user_id = String::new();
+        let mut telegram_file_token = String::new();
 
         // Load optional config file if present
         if !cfg_path.is_empty() {
@@ -583,39 +604,26 @@ impl Config {
                     });
                 }
                 Ok(data) => {
-                    let fc: FileConfig =
-                        serde_json::from_slice(&data).map_err(|e| ConfigError::ParseConfigFile {
-                            path: cfg_path.clone(),
-                            source: e,
+                    if serde_json::from_slice::<EncryptedConfigFile>(&data).is_ok() {
+                        // Encrypted at rest with the account password: the
+                        // values are read when a login unlocks it
+                        // (`unlock_config`); until then the defaults (no API
+                        // keys) and the env overrides apply.
+                        CONFIG_LOCKED.store(true, Ordering::SeqCst);
+                        eprintln!(
+                            "Config file {cfg_path} is encrypted: it unlocks at the first UI login"
+                        );
+                    } else {
+                        let fc: FileConfig = serde_json::from_slice(&data).map_err(|e| {
+                            ConfigError::ParseConfigFile { path: cfg_path.clone(), source: e }
                         })?;
-                    eprintln!("Loaded config file: {cfg_path}");
-
-                    if !fc.default_provider.is_empty() {
-                        cfg.default_provider = fc.default_provider.clone();
-                    }
-                    if !fc.default_model.is_empty() {
-                        cfg.default_model = fc.default_model.clone();
-                    }
-                    if let Some(enabled) = fc.logging.enabled {
-                        cfg.logging_enabled = enabled;
-                    }
-                    if !fc.logging.dir.is_empty() {
-                        cfg.logs_dir = expand_home(&fc.logging.dir);
-                    }
-                    if !fc.artifacts.dir.is_empty() {
-                        cfg.artifacts_dir = expand_home(&fc.artifacts.dir);
-                    }
-                    telegram_enabled = fc.telegram.enabled;
-                    telegram_token = fc.telegram.token.trim().to_string();
-                    telegram_allowed_user_ids = fc.telegram.allowed_user_ids.clone();
-
-                    for (name, pcfg) in &fc.providers {
-                        let existing = cfg.providers.get(name).cloned().unwrap_or_default();
-                        if !cfg.providers.contains_key(name) {
-                            cfg.provider_order.push(name.clone());
-                        }
-                        cfg.providers
-                            .insert(name.clone(), merge_provider_config(&existing, pcfg));
+                        eprintln!("Loaded config file: {cfg_path}");
+                        apply_file_config_values(&mut cfg, &fc);
+                        telegram_enabled = fc.telegram.enabled;
+                        telegram_token = fc.telegram.token.trim().to_string();
+                        telegram_allowed_user_ids = fc.telegram.allowed_user_ids.clone();
+                        telegram_user_id = fc.telegram.user_id.clone();
+                        telegram_file_token = fc.telegram.token.trim().to_string();
                     }
                 }
             }
@@ -630,7 +638,9 @@ impl Config {
             enabled: telegram_enabled,
             token: telegram_token,
             allowed_user_ids: telegram_allowed_user_ids,
+            user_id: telegram_user_id,
         };
+        cfg.telegram_file_token = telegram_file_token;
 
         // Merge CLI flags (CLI args take precedence for the specified provider)
         let mut cli_provider = args.provider.clone();
@@ -1130,6 +1140,510 @@ pub fn get_available_models() -> Vec<ModelInfo> {
 /// `config.json`, token optionally overridden by `TELEGRAM_BOT_TOKEN`).
 pub fn get_telegram_config() -> TelegramConfig {
     read_state(|c| c.telegram.clone())
+}
+
+// ---------------------------------------------------------------------------
+// config.json at rest: encrypted with the account password
+// ---------------------------------------------------------------------------
+//
+// The config file holds API keys and the Telegram bot token: it is written
+// encrypted with a key derived from the Thunderhead account password
+// (PBKDF2-HMAC-SHA256 over a random salt, then AES-256-GCM):
+//
+//   { "thunderheadConfig": { "version": 1, "kdf": "pbkdf2-hmac-sha256",
+//       "iterations": 210000, "salt": "<hex>", "nonce": "<hex>",
+//       "ciphertext": "<hex>" } }
+//
+// The key is derived when a user logs in (`unlock_config(password)`); the
+// running backend keeps the derived key in memory and every save re-encrypts
+// with it. Before any password exists (fresh install) the file is written
+// plain: the first registration encrypts it. A process restart leaves the
+// config locked until the first login; the env / CLI overrides always apply.
+
+const KDF_ITERATIONS: u32 = 210_000;
+const ENVELOPE_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ConfigEnvelope {
+    version: u32,
+    kdf: String,
+    iterations: u32,
+    /// Hex-encoded 16-byte salt.
+    salt: String,
+    /// Hex-encoded 12-byte nonce.
+    nonce: String,
+    /// Hex-encoded ciphertext (includes the 16-byte GCM tag).
+    ciphertext: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct EncryptedConfigFile {
+    #[serde(rename = "thunderheadConfig")]
+    thunderhead_config: ConfigEnvelope,
+}
+
+/// The derived key (and the salt it was derived with: reused on save so the
+/// key stays valid).
+#[derive(Clone)]
+struct ConfigCrypto {
+    key: [u8; 32],
+    salt: [u8; 16],
+    iterations: u32,
+}
+
+static CONFIG_CRYPTO: OnceLock<RwLock<Option<ConfigCrypto>>> = OnceLock::new();
+static CONFIG_LOCKED: AtomicBool = AtomicBool::new(false);
+
+fn crypto_slot() -> &'static RwLock<Option<ConfigCrypto>> {
+    CONFIG_CRYPTO.get_or_init(|| RwLock::new(None))
+}
+
+/// Whether the config file is encrypted and has not been unlocked yet (no
+/// login since the process started).
+pub fn config_locked() -> bool {
+    CONFIG_LOCKED.load(Ordering::SeqCst)
+}
+
+/// Whether the loaded config file was encrypted at rest.
+pub fn is_config_file_encrypted(data: &[u8]) -> bool {
+    serde_json::from_slice::<EncryptedConfigFile>(data).is_ok()
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let bytes = s.as_bytes();
+    let digit = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    for pair in bytes.chunks_exact(2) {
+        out.push((digit(pair[0])? << 4) | digit(pair[1])?);
+    }
+    Some(out)
+}
+
+fn random_bytes(n: usize) -> Result<Vec<u8>, ConfigError> {
+    use ring::rand::SecureRandom;
+    let rng = ring::rand::SystemRandom::new();
+    let mut out = vec![0u8; n];
+    rng.fill(&mut out)
+        .map_err(|_| ConfigError::ConfigCrypto("system random unavailable".to_string()))?;
+    Ok(out)
+}
+
+fn derive_key(password: &str, salt: &[u8], iterations: u32) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    let iterations = iterations.max(1_000);
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        std::num::NonZeroU32::new(iterations).expect("non-zero iterations"),
+        salt,
+        password.as_bytes(),
+        &mut key,
+    );
+    key
+}
+
+fn encrypt_file_config(fc: &FileConfig, crypto: &ConfigCrypto) -> Result<Vec<u8>, ConfigError> {
+    use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+    let mut plain = serde_json::to_vec_pretty(fc)
+        .map_err(|e| ConfigError::ConfigCrypto(format!("serialise config: {e}")))?;
+    let nonce_bytes: [u8; 12] = random_bytes(12)?
+        .try_into()
+        .map_err(|_| ConfigError::ConfigCrypto("bad nonce length".to_string()))?;
+    let key = LessSafeKey::new(
+        UnboundKey::new(&AES_256_GCM, &crypto.key)
+            .map_err(|_| ConfigError::ConfigCrypto("bad key".to_string()))?,
+    );
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce_bytes),
+        Aad::empty(),
+        &mut plain,
+    )
+    .map_err(|_| ConfigError::ConfigCrypto("seal failed".to_string()))?;
+    let env = ConfigEnvelope {
+        version: ENVELOPE_VERSION,
+        kdf: "pbkdf2-hmac-sha256".to_string(),
+        iterations: crypto.iterations,
+        salt: hex_encode(&crypto.salt),
+        nonce: hex_encode(&nonce_bytes),
+        ciphertext: hex_encode(&plain),
+    };
+    serde_json::to_vec_pretty(&EncryptedConfigFile { thunderhead_config: env })
+        .map_err(|e| ConfigError::ConfigCrypto(format!("serialise envelope: {e}")))
+}
+
+fn decrypt_file_config(data: &[u8], password: &str) -> Result<(FileConfig, ConfigCrypto), ConfigError> {
+    use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+    let enc: EncryptedConfigFile = serde_json::from_slice(data)
+        .map_err(|e| ConfigError::ConfigCrypto(format!("parse envelope: {e}")))?;
+    let env = enc.thunderhead_config;
+    if env.kdf != "pbkdf2-hmac-sha256" {
+        return Err(ConfigError::ConfigCrypto(format!("unsupported kdf {:?}", env.kdf)));
+    }
+    let salt = hex_decode(&env.salt).ok_or_else(|| ConfigError::ConfigCrypto("bad salt".to_string()))?;
+    let nonce_vec =
+        hex_decode(&env.nonce).ok_or_else(|| ConfigError::ConfigCrypto("bad nonce".to_string()))?;
+    let nonce_bytes: [u8; 12] =
+        nonce_vec.try_into().map_err(|_| ConfigError::ConfigCrypto("bad nonce length".to_string()))?;
+    let mut ct =
+        hex_decode(&env.ciphertext).ok_or_else(|| ConfigError::ConfigCrypto("bad ciphertext".to_string()))?;
+    let key_bytes = derive_key(password, &salt, env.iterations);
+    let key = LessSafeKey::new(
+        UnboundKey::new(&AES_256_GCM, &key_bytes)
+            .map_err(|_| ConfigError::ConfigCrypto("bad key".to_string()))?,
+    );
+    let plain = key
+        .open_in_place(Nonce::assume_unique_for_key(nonce_bytes), Aad::empty(), &mut ct)
+        .map_err(|_| ConfigError::ConfigCrypto("wrong password or corrupted config".to_string()))?;
+    let fc: FileConfig = serde_json::from_slice(plain)
+        .map_err(|e| ConfigError::ConfigCrypto(format!("parse config: {e}")))?;
+    let salt_arr: [u8; 16] =
+        salt.try_into().map_err(|_| ConfigError::ConfigCrypto("bad salt length".to_string()))?;
+    Ok((
+        fc,
+        ConfigCrypto { key: key_bytes, salt: salt_arr, iterations: env.iterations },
+    ))
+}
+
+/// Merges the file's provider / default / logging / artifact values into `cfg`
+/// (the shared part of [`Config::load`] and [`unlock_config`]).
+fn apply_file_config_values(cfg: &mut Config, fc: &FileConfig) {
+    if !fc.default_provider.is_empty() {
+        cfg.default_provider = fc.default_provider.clone();
+    }
+    if !fc.default_model.is_empty() {
+        cfg.default_model = fc.default_model.clone();
+    }
+    if let Some(enabled) = fc.logging.enabled {
+        cfg.logging_enabled = enabled;
+    }
+    if !fc.logging.dir.is_empty() {
+        cfg.logs_dir = expand_home(&fc.logging.dir);
+    }
+    if !fc.artifacts.dir.is_empty() {
+        cfg.artifacts_dir = expand_home(&fc.artifacts.dir);
+    }
+    for (name, pcfg) in &fc.providers {
+        let existing = cfg.providers.get(name).cloned().unwrap_or_default();
+        if !cfg.providers.contains_key(name) {
+            cfg.provider_order.push(name.clone());
+        }
+        cfg.providers.insert(name.clone(), merge_provider_config(&existing, pcfg));
+    }
+    // A default provider/model that the file leaves out but a key now covers.
+    if cfg.default_provider.is_empty() {
+        for name in &cfg.provider_order {
+            if cfg.providers.get(name).map(|p| !p.api_key.is_empty()).unwrap_or(false) {
+                cfg.default_provider = name.clone();
+                break;
+            }
+        }
+    }
+    if cfg.default_model.is_empty()
+        && let Some(p) = cfg.providers.get(&cfg.default_provider)
+        && let Some(first) = p.models.first()
+    {
+        cfg.default_model = first.clone();
+    }
+}
+
+/// Unlocks an encrypted config file with the account password (called on a
+/// successful login / registration). A plaintext file (a fresh install) is
+/// adopted AND encrypted with this password. Returns whether anything was
+/// unlocked / encrypted.
+pub fn unlock_config(password: &str) -> Result<bool, ConfigError> {
+    let path = read_state(|c| c.config_path.clone());
+    if path.is_empty() {
+        return Ok(false);
+    }
+    let data = match std::fs::read(&path) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(ConfigError::ReadConfigFile { path, source: e }),
+    };
+    if is_config_file_encrypted(&data) {
+        let (fc, crypto) = decrypt_file_config(&data, password)?;
+        write_state(|cfg| {
+            apply_file_config_values(cfg, &fc);
+            if let Some(enabled) = fc.telegram.enabled {
+                cfg.telegram.enabled = enabled;
+            }
+            cfg.telegram.user_id = fc.telegram.user_id.clone();
+            cfg.telegram_file_token = fc.telegram.token.trim().to_string();
+            cfg.telegram.allowed_user_ids = fc.telegram.allowed_user_ids.clone();
+            let token = if let Some(env) = env_trimmed("TELEGRAM_BOT_TOKEN") {
+                env
+            } else {
+                cfg.telegram_file_token.clone()
+            };
+            if fc.telegram.enabled.is_none() {
+                cfg.telegram.enabled = !token.is_empty();
+            }
+            cfg.telegram.token = token;
+        });
+        *crypto_slot().write().unwrap_or_else(|e| e.into_inner()) = Some(crypto);
+        CONFIG_LOCKED.store(false, Ordering::SeqCst);
+        return Ok(true);
+    }
+    // Plaintext (fresh install): the values are already loaded; encrypt the
+    // file with a key derived from this password now.
+    let salt_vec = random_bytes(16)?;
+    let salt: [u8; 16] = salt_vec
+        .try_into()
+        .map_err(|_| ConfigError::ConfigCrypto("bad salt length".to_string()))?;
+    let key = derive_key(password, &salt, KDF_ITERATIONS);
+    *crypto_slot().write().unwrap_or_else(|e| e.into_inner()) =
+        Some(ConfigCrypto { key, salt, iterations: KDF_ITERATIONS });
+    CONFIG_LOCKED.store(false, Ordering::SeqCst);
+    save_config()?;
+    Ok(true)
+}
+
+fn file_config_from_state() -> FileConfig {
+    read_state(|c| {
+        let mut telegram = FileTelegramConfig {
+            enabled: Some(c.telegram.enabled),
+            token: c.telegram_file_token.clone(),
+            allowed_user_ids: c.telegram.allowed_user_ids.clone(),
+            user_id: c.telegram.user_id.clone(),
+        };
+        // A token that only exists in the environment is never written.
+        if telegram.token.is_empty() && env_trimmed("TELEGRAM_BOT_TOKEN").is_some() {
+            telegram.token = c.telegram_file_token.clone();
+        }
+        FileConfig {
+            default_provider: c.default_provider.clone(),
+            default_model: c.default_model.clone(),
+            logging: LoggingConfig { enabled: Some(c.logging_enabled), dir: String::new() },
+            artifacts: ArtifactsConfig::default(),
+            telegram,
+            providers: c.providers.clone(),
+        }
+    })
+}
+
+/// Whether the Telegram token comes from the environment
+/// (`TELEGRAM_BOT_TOKEN`), which wins over the config file.
+pub fn telegram_token_from_env() -> bool {
+    env_trimmed("TELEGRAM_BOT_TOKEN").is_some()
+}
+
+/// The Telegram token masked to its last four characters ("" when unset).
+pub fn telegram_token_hint() -> String {
+    read_state(|c| key_hint(&c.telegram.token))
+}
+
+/// The current configuration as plain JSON (the seed config a disposable
+/// container gets): built from the in-memory values, never the encrypted file
+/// on disk.
+pub fn export_plain_config() -> Vec<u8> {
+    serde_json::to_vec_pretty(&file_config_from_state()).unwrap_or_default()
+}
+
+/// Writes the current configuration to `config.json`: encrypted when a key is
+/// loaded (a login happened), plaintext only on a fresh install with no
+/// password yet; refuses to write while the encrypted file is still locked.
+pub fn save_config() -> Result<(), ConfigError> {
+    let path = read_state(|c| c.config_path.clone());
+    if path.is_empty() {
+        return Ok(());
+    }
+    if CONFIG_LOCKED.load(Ordering::SeqCst) {
+        return Err(ConfigError::ConfigLocked);
+    }
+    let fc = file_config_from_state();
+    let bytes = {
+        let guard = crypto_slot().read().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Some(c) => encrypt_file_config(&fc, c)?,
+            None => serde_json::to_vec_pretty(&fc)
+                .map_err(|e| ConfigError::ConfigCrypto(format!("serialise config: {e}")))?,
+        }
+    };
+    if let Some(dir) = std::path::Path::new(&path).parent()
+        && !dir.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = format!("{path}.tmp");
+    std::fs::write(&tmp, &bytes).map_err(|e| ConfigError::ReadConfigFile {
+        path: tmp.clone(),
+        source: e,
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| ConfigError::ReadConfigFile { path, source: e })?;
+    Ok(())
+}
+
+/// Sets (or clears, with an empty string) the Telegram bot token and saves the
+/// config (encrypted). Enabling follows the token: a token turns the bot on
+/// unless `enabled` is given.
+pub fn set_telegram_token(token: &str, enabled: Option<bool>) -> Result<(), ConfigError> {
+    let token = token.trim().to_string();
+    write_state(|c| {
+        c.telegram.token = token.clone();
+        c.telegram_file_token = token.clone();
+        c.telegram.enabled = enabled.unwrap_or(!token.is_empty());
+    });
+    save_config()
+}
+
+/// Turns the Telegram bot on or off (saves the config).
+pub fn set_telegram_enabled(on: bool) -> Result<(), ConfigError> {
+    write_state(|c| c.telegram.enabled = on);
+    save_config()
+}
+
+/// Sets the Thunderhead account the Telegram bot acts as (saves the config).
+pub fn set_telegram_user_id(user_id: &str) -> Result<(), ConfigError> {
+    write_state(|c| c.telegram.user_id = user_id.to_string());
+    save_config()
+}
+
+/// Sets one provider's API key (empty clears it) and/or base URL and saves.
+pub fn set_provider_credentials(
+    provider: &str,
+    api_key: Option<&str>,
+    base_url: Option<&str>,
+) -> Result<(), ConfigError> {
+    let provider = provider.trim().to_lowercase();
+    if provider.is_empty() {
+        return Ok(());
+    }
+    write_state(|c| {
+        if !c.providers.contains_key(&provider) {
+            c.provider_order.push(provider.clone());
+        }
+        {
+            let entry = c.providers.entry(provider.clone()).or_default();
+            if let Some(key) = api_key {
+                entry.api_key = key.trim().to_string();
+            }
+            if let Some(url) = base_url {
+                entry.base_url = url.trim().to_string();
+            }
+        }
+        // A provider that just got a key becomes the default when the current
+        // default has none.
+        if api_key.map(|k| !k.trim().is_empty()).unwrap_or(false) {
+            let default_has_key = c
+                .providers
+                .get(&c.default_provider)
+                .map(|p| !p.api_key.is_empty())
+                .unwrap_or(false);
+            if c.default_provider.is_empty() || !default_has_key {
+                c.default_provider = provider.clone();
+                if c.default_model.is_empty() {
+                    c.default_model = c
+                        .providers
+                        .get(&provider)
+                        .and_then(|p| p.models.first().cloned())
+                        .unwrap_or_default();
+                }
+            }
+        }
+    });
+    save_config()
+}
+
+/// Sets the default provider and model (saves the config).
+pub fn set_default_provider_model(provider: &str, model: &str) -> Result<(), ConfigError> {
+    write_state(|c| {
+        if !provider.trim().is_empty() {
+            c.default_provider = provider.trim().to_lowercase();
+        }
+        if !model.trim().is_empty() {
+            c.default_model = model.trim().to_string();
+        }
+    });
+    save_config()
+}
+
+/// One provider for the settings UI: never the key itself, only whether one
+/// is set and its last four characters.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProviderSummary {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "baseUrl")]
+    pub base_url: String,
+    #[serde(rename = "hasKey")]
+    pub has_key: bool,
+    #[serde(rename = "keyHint")]
+    pub key_hint: String,
+    pub models: Vec<String>,
+    #[serde(rename = "defaultModel")]
+    pub default_model: String,
+}
+
+fn key_hint(key: &str) -> String {
+    let key = key.trim();
+    let n = key.chars().count();
+    if n <= 4 {
+        return if n == 0 { String::new() } else { "••••".to_string() };
+    }
+    let tail: String = key.chars().skip(n - 4).collect();
+    format!("••••{tail}")
+}
+
+/// The provider catalog with key presence (never the key) for the settings UI.
+pub fn provider_summaries() -> Vec<ProviderSummary> {
+    read_state(|c| {
+        let mut out = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for name in c.provider_order.iter().chain(c.providers.keys()) {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let Some(p) = c.providers.get(name) else { continue };
+            out.push(ProviderSummary {
+                id: name.clone(),
+                name: provider_display_name(name),
+                base_url: p.base_url.clone(),
+                has_key: !p.api_key.is_empty(),
+                key_hint: key_hint(&p.api_key),
+                models: p.models.clone(),
+                default_model: p.models.first().cloned().unwrap_or_default(),
+            });
+        }
+        out
+    })
+}
+
+fn provider_display_name(id: &str) -> String {
+    match id {
+        "deepseek" => "DeepSeek".to_string(),
+        "zai" => "Z.AI (GLM)".to_string(),
+        "gemini" => "Google Gemini".to_string(),
+        "openai" => "OpenAI".to_string(),
+        "anthropic" => "Anthropic".to_string(),
+        "qwen" => "Qwen".to_string(),
+        "minimax" => "MiniMax".to_string(),
+        "groq" => "Groq".to_string(),
+        "openrouter" => "OpenRouter".to_string(),
+        other => other.to_string(),
+    }
 }
 
 // --- CLI flag values (Go: dereferencing *config.Display, *config.DPI, ...) ---

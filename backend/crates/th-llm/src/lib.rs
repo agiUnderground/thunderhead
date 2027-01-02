@@ -19,7 +19,7 @@ pub mod stream;
 
 pub use client::{
     PROVIDERS, default_base_url_for_provider, default_model_for_provider, get_client_for,
-    get_llm_client, initialize_llm, provider_names, resolve_model,
+    get_llm_client, initialize_llm, provider_names, reload_llm, resolve_model,
 };
 pub use deepseek::{DEFAULT_DEEPSEEK_MODEL, DeepSeekClient, DeepSeekStream};
 pub use error::LlmError;

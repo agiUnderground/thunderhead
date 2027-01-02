@@ -19,6 +19,7 @@ pub mod log_stream;
 pub mod mouse;
 pub mod recordings;
 pub mod respond;
+pub mod settings;
 pub mod state;
 pub mod threads;
 pub mod telegram;
@@ -212,6 +213,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/integrations/telegram",
             any(telegram::telegram_integration_handler),
+        )
+        // Generic settings (Settings → Integrations / LLM providers).
+        .route(
+            "/api/settings/providers",
+            any(settings::providers_settings_handler),
         )
         .route("/api/recordings", any(recordings::recordings_handler))
         .route("/api/whisper/status", any(whisper::whisper_status_handler))

@@ -654,6 +654,35 @@ pub fn first_user() -> Result<Option<User>, DbError> {
     })
 }
 
+/// Returns one account by id (the Telegram bot's configured account, or the
+/// owner of a settings change).
+pub fn get_user_by_id(user_id: &str) -> Result<Option<User>, DbError> {
+    with_db(|conn| {
+        let row = conn
+            .query_row(
+                "SELECT id, username, active_workspace_id, starred_models, created_at FROM users WHERE id = ?1",
+                params![user_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.map(|(id, username, active_workspace_id, starred, created_at)| User {
+            id,
+            username,
+            active_workspace_id,
+            starred_models: decode_starred_models(&starred),
+            created_at,
+        }))
+    })
+}
+
 /// Revokes a session token.
 pub fn delete_auth_session(token: &str) -> Result<(), DbError> {
     with_db(|conn| {

@@ -83,9 +83,34 @@ export interface InventoryServer {
 /** Status of the private Telegram bot integration (Settings → Integrations). */
 export interface TelegramIntegration {
   configured: boolean;
+  enabled: boolean;
   running: boolean;
   username: string;
   ownerId: number | null;
+  /** Thunderhead account the bot acts as (empty = the first registered user). */
+  userId?: string;
+  tokenSet?: boolean;
+  /** Last four characters of the token (never the token itself). */
+  tokenHint?: string;
+  tokenFromEnv?: boolean;
+}
+
+/** One LLM provider in the Settings → LLM providers list (never the key). */
+export interface ProviderSettingsEntry {
+  id: string;
+  name: string;
+  baseUrl: string;
+  hasKey: boolean;
+  keyHint: string;
+  models: string[];
+  defaultModel: string;
+}
+
+export interface ProviderSettings {
+  defaultProvider: string;
+  defaultModel: string;
+  configLocked: boolean;
+  providers: ProviderSettingsEntry[];
 }
 
 export interface Capabilities {
@@ -285,6 +310,44 @@ export const api = {
   /** Status of the private Telegram bot integration. */
   telegramIntegration(token: string) {
     return apiFetch<TelegramIntegration>('/api/integrations/telegram', token, { method: 'GET' });
+  },
+  /**
+   * Saves the Telegram integration settings: `token` (stored encrypted in
+   * config.json), `enabled` (turn the bot on/off), `userId` (the Thunderhead
+   * account the bot acts as). The bot restarts with the new settings.
+   */
+  telegramUpdate(
+    token: string,
+    payload: { token?: string; enabled?: boolean; userId?: string },
+  ) {
+    return apiFetch<TelegramIntegration>('/api/integrations/telegram', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  /** The LLM provider catalog with key presence (never the keys). */
+  providerSettings(token: string) {
+    return apiFetch<ProviderSettings>('/api/settings/providers', token, { method: 'GET' });
+  },
+  /**
+   * Saves LLM provider settings: `{provider, apiKey?, baseUrl?}` for one
+   * provider and/or `{defaultProvider?, defaultModel?}`. Stored encrypted in
+   * config.json; the providers reload with the new keys.
+   */
+  saveProviderSettings(
+    token: string,
+    payload: {
+      provider?: string;
+      apiKey?: string;
+      baseUrl?: string;
+      defaultProvider?: string;
+      defaultModel?: string;
+    },
+  ) {
+    return apiFetch<ProviderSettings>('/api/settings/providers', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
   /**
    * Starts a disposable copy of the backend container and returns the new

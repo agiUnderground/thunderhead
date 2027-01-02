@@ -18,9 +18,10 @@ import LoginPage from './components/LoginPage';
 import WorkspaceApp from './components/WorkspaceApp';
 import InventoryView from './components/InventoryView';
 import ExecutionEnginesView from './components/ExecutionEnginesView';
+import SettingsView from './components/SettingsView';
 import { isActiveTaskStatus, runKillSwitch, KillSwitchReport } from './killSwitch';
 
-type NavTab = 'workspaces' | 'inventory' | 'engines';
+type NavTab = 'workspaces' | 'inventory' | 'engines' | 'settings';
 
 const App: React.FC = () => {
   const [auth, setAuth] = useState<AuthData | null>(() => loadStoredAuth());
@@ -726,6 +727,28 @@ const App: React.FC = () => {
             </svg>
             <span className="shell-nav-label">Execution engines</span>
           </button>
+
+          <button
+            type="button"
+            className={`shell-nav-btn ${activeNav === 'settings' ? 'active' : ''}`}
+            title="Settings"
+            aria-label="Settings"
+            onClick={() => {
+              setActiveNav('settings');
+              setIsExpanded(false);
+            }}
+          >
+            <svg className="shell-nav-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.2" stroke="currentColor" strokeWidth="1.4" />
+              <path
+                d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
+            </svg>
+            <span className="shell-nav-label">Settings</span>
+          </button>
         </nav>
 
 
@@ -1015,6 +1038,11 @@ const App: React.FC = () => {
 
       {/* Inventory View */}
       {activeNav === 'engines' && <ExecutionEnginesView />}
+
+      {/* Generic settings: Integrations (Telegram) and LLM providers */}
+      {activeNav === 'settings' && auth && (
+        <SettingsView authToken={auth.token} userId={auth.user.id} />
+      )}
 
       {activeNav === 'inventory' && (
         <InventoryView

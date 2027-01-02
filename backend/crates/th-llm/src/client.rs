@@ -190,6 +190,18 @@ pub fn initialize_llm() -> Result<(), LlmError> {
     Ok(())
 }
 
+/// Drops the cached clients and rebuilds the provider registry and default
+/// client from the current config: called after the config is unlocked (a
+/// login) or a provider key changed in the settings.
+pub fn reload_llm() -> Result<(), LlmError> {
+    {
+        let mut reg = lock_registry();
+        reg.client_cache.clear();
+        reg.llm_client = None;
+    }
+    initialize_llm()
+}
+
 /// Return the client and resolved model for a provider/model pair, falling
 /// back to the configured defaults (Go's `GetClientFor`).
 pub fn get_client_for(provider: &str, model: &str) -> Result<(Arc<dyn Client>, String), LlmError> {

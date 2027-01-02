@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::body::Bytes;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use serde::de::DeserializeOwned;
@@ -966,24 +967,71 @@ fn set_status_owner(owner_id: Option<i64>) {
     update_status(|st| st.owner_id = owner_id);
 }
 
-/// `GET /api/integrations/telegram`: the bot integration status for the UI
-/// (requires auth): `{configured, running, username, ownerId}`.
-pub async fn telegram_integration_handler(method: Method, headers: HeaderMap) -> Response {
-    if method != Method::GET {
-        return write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
-    }
-    if let Err(resp) = api::require_auth(&headers) {
-        return resp;
-    }
+/// The Telegram integration status JSON (the settings UI + Integrations tab).
+pub fn integration_status_json() -> Value {
     let cfg = th_config::get_telegram_config();
     let st = status();
     let owner_id = st.owner_id.or_else(|| cfg.allowed_user_ids.first().copied());
-    json_ok(&json!({
+    json!({
         "configured": cfg.enabled && !cfg.token.trim().is_empty(),
+        "enabled": cfg.enabled,
         "running": st.running,
         "username": st.username,
         "ownerId": owner_id,
-    }))
+        "userId": cfg.user_id,
+        "tokenSet": !cfg.token.trim().is_empty(),
+        "tokenHint": th_config::telegram_token_hint(),
+        "tokenFromEnv": th_config::telegram_token_from_env(),
+    })
+}
+
+/// `GET/POST /api/integrations/telegram`: the bot integration status, and
+/// (POST) its settings: `{token?, enabled?, userId?}`. The token is written
+/// into `config.json` (encrypted at rest) and the bot restarts with it (the
+/// supervisor in [`spawn_if_enabled`] picks the change up within a second).
+pub async fn telegram_integration_handler(method: Method, headers: HeaderMap, body: Bytes) -> Response {
+    if let Err(resp) = api::require_auth(&headers) {
+        return resp;
+    }
+    match method {
+        Method::GET => json_ok(&integration_status_json()),
+        Method::POST => {
+            let v: Value = body
+                .is_empty()
+                .then(|| json!({}))
+                .unwrap_or_else(|| serde_json::from_slice(&body).unwrap_or(json!({})));
+            let token = v.get("token").and_then(Value::as_str);
+            let enabled = v.get("enabled").and_then(Value::as_bool);
+            let user_id = v.get("userId").and_then(Value::as_str);
+            let res = (|| -> Result<(), th_config::ConfigError> {
+                if let Some(tok) = token {
+                    th_config::set_telegram_token(tok, enabled)?;
+                } else if let Some(on) = enabled {
+                    th_config::set_telegram_enabled(on)?;
+                }
+                if let Some(uid) = user_id {
+                    th_config::set_telegram_user_id(uid)?;
+                }
+                Ok(())
+            })();
+            match res {
+                Ok(()) => {
+                    if let Some(tok) = token
+                        && tok.trim().is_empty()
+                    {
+                        // A cleared token takes the status down at once.
+                        set_running(false, "");
+                    }
+                    json_ok(&integration_status_json())
+                }
+                Err(e) => write_json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("could not save the Telegram settings: {e}"),
+                ),
+            }
+        }
+        _ => write_json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1089,8 +1137,15 @@ impl Bot {
         }
     }
 
-    /// The Thunderhead account the bot acts as: the first registered user.
+    /// The Thunderhead account the bot acts as: the account saved in the
+    /// settings (`telegram.userId`), else the first registered user.
     fn owner_user(&self) -> Option<th_db::User> {
+        let id = self.config.user_id.trim();
+        if !id.is_empty()
+            && let Ok(Some(u)) = th_db::get_user_by_id(id)
+        {
+            return Some(u);
+        }
         th_db::first_user().ok().flatten()
     }
 
@@ -1801,29 +1856,50 @@ pub fn api_base() -> String {
         .unwrap_or_else(|| DEFAULT_API_BASE.to_string())
 }
 
-/// Spawn the bot's long-polling loop when the integration is enabled and a
-/// token is configured. Returns whether the bot was started.
+/// Whether the telegram settings changed since `cfg` was loaded (the token,
+/// the enabled switch or the account): the running loop then stops and the
+/// supervisor starts a fresh one with the new settings.
+fn settings_changed(cfg: &TelegramConfig) -> bool {
+    let now = th_config::get_telegram_config();
+    now.enabled != cfg.enabled || now.token != cfg.token || now.user_id != cfg.user_id
+}
+
+/// Starts the bot supervisor. It runs the long-polling loop while the
+/// integration is enabled with a token, restarts it whenever the settings
+/// change (token / enabled / account: saved from the settings UI) and stops it
+/// when disabled. A disposable container copy never runs the bot (its own
+/// empty database must not poll the owner's bot: the docker-controller sets
+/// THUNDERHEAD_DISPOSABLE=1). Returns whether the bot is configured now.
 pub fn spawn_if_enabled(app: Arc<AppState>) -> bool {
-    // A disposable container copy has its own empty database and must never
-    // poll the owner's bot: the docker-controller sets THUNDERHEAD_DISPOSABLE=1.
     if !std::env::var("THUNDERHEAD_DISPOSABLE").unwrap_or_default().trim().is_empty() {
         return false;
     }
-    let cfg = th_config::get_telegram_config();
-    if !cfg.enabled || cfg.token.trim().is_empty() {
-        return false;
-    }
     tokio::spawn(async move {
-        run(app, cfg).await;
+        loop {
+            let cfg = th_config::get_telegram_config();
+            if cfg.enabled && !cfg.token.trim().is_empty() {
+                run(app.clone(), cfg).await;
+                set_running(false, "");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            } else {
+                set_running(false, "");
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+            }
+        }
     });
-    true
+    let cfg = th_config::get_telegram_config();
+    cfg.enabled && !cfg.token.trim().is_empty()
 }
 
 /// The long-polling loop: `getMe` until Telegram answers (the box may be
-/// offline at boot), then `getUpdates` forever.
+/// offline at boot), then `getUpdates` forever. Returns when the settings
+/// change (the supervisor restarts it with the new ones).
 pub async fn run(app: Arc<AppState>, cfg: TelegramConfig) {
     let api = BotApi::new(cfg.token.clone(), api_base());
     let me = loop {
+        if settings_changed(&cfg) {
+            return;
+        }
         match api.get_me().await {
             Ok(me) => break me,
             Err(e) => {
@@ -1832,12 +1908,18 @@ pub async fn run(app: Arc<AppState>, cfg: TelegramConfig) {
             }
         }
     };
+    if settings_changed(&cfg) {
+        return;
+    }
     eprintln!("telegram: bot @{} ready", me.username);
-    let bot = Bot::new(app, cfg, api);
+    let bot = Bot::new(app, cfg.clone(), api);
     set_running(true, &me.username);
 
     let mut offset = 0i64;
     loop {
+        if settings_changed(&cfg) {
+            return;
+        }
         match bot.api.get_updates(offset, POLL_TIMEOUT_SECS).await {
             Ok(updates) => {
                 for update in updates {
@@ -1845,11 +1927,14 @@ pub async fn run(app: Arc<AppState>, cfg: TelegramConfig) {
                     if let Err(e) = bot.handle_update(&update).await {
                         eprintln!("telegram: update {} failed: {e}", update.update_id);
                     }
+                    if settings_changed(&cfg) {
+                        return;
+                    }
                 }
             }
             Err(e) => {
                 eprintln!("telegram: getUpdates failed: {e}");
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                tokio::time::sleep(Duration::from_millis(800)).await;
             }
         }
     }

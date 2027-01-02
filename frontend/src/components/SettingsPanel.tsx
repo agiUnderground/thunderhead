@@ -1121,7 +1121,10 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
 
           <div className={`settings-tab-content ${activeTab === 'integrations' ? 'active' : ''}`} id="integrations-tab">
-            <TelegramIntegration active={activeTab === 'integrations'} />
+            <TelegramIntegration
+              active={isOpen && activeTab === 'integrations'}
+              targetHost={selectedSessionIp || selectedSessionId}
+            />
           </div>
         </div>
       </div>

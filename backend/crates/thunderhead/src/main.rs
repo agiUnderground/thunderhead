@@ -88,6 +88,10 @@ async fn async_main() {
         Err(e) => eprintln!("Warning: could not remove disposable inventory rows: {e}"),
     }
 
+    if th_config::config_locked() {
+        eprintln!("Config file is encrypted: it unlocks at the next UI login");
+    }
+
     // Initialize the LLM provider registry.
     if let Err(e) = th_llm::initialize_llm() {
         eprintln!("Failed to initialize LLM: {e}");

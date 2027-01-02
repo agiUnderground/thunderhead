@@ -97,6 +97,14 @@ pub async fn auth_register_handler(method: Method, headers: HeaderMap, body: Byt
             Ok(s) => s,
             Err(_) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create session"),
         };
+        // A fresh install's plaintext config.json is encrypted with this
+        // password now (config.json is encrypted at rest with the account
+        // password); the LLM providers reload with the keys it holds.
+        if let Err(e) = th_config::unlock_config(&req.password) {
+            eprintln!("config unlock/encrypt failed: {e}");
+        } else {
+            let _ = th_llm::reload_llm();
+        }
         let payload = json!({
             "token": sess.token,
             // Go's AuthSession.ExpiresAt is an int64 Unix-ms number, not a date
@@ -128,6 +136,14 @@ pub async fn auth_login_handler(method: Method, body: Bytes) -> Response {
             Ok(s) => s,
             Err(_) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create session"),
         };
+        // The config file is encrypted with the account password: unlock it
+        // (a per-boot unlock after a restart) and reload the LLM providers
+        // with the keys it holds.
+        if let Err(e) = th_config::unlock_config(&req.password) {
+            eprintln!("config unlock failed: {e}");
+        } else {
+            let _ = th_llm::reload_llm();
+        }
         let payload = json!({
             "token": sess.token,
             "expiresAt": sess.expires_at,
@@ -517,19 +533,17 @@ fn read_seed_config() -> Result<Option<Vec<u8>>, String> {
     if path.is_empty() {
         return Ok(None);
     }
-    match std::fs::read(&path) {
-        Ok(data) => {
-            if data.len() > MAX_CONFIG_BYTES {
-                return Err(format!(
-                    "{path} is too large to copy ({} bytes)",
-                    data.len()
-                ));
-            }
-            Ok(Some(data))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("could not read {path}: {e}")),
+    // The seed is the plain configuration a disposable container gets (it has
+    // no login to unlock an encrypted file): built from the in-memory values
+    // — the file on disk is encrypted at rest.
+    let data = th_config::export_plain_config();
+    if data.is_empty() {
+        return Ok(None);
     }
+    if data.len() > MAX_CONFIG_BYTES {
+        return Err(format!("the config is too large to copy ({} bytes)", data.len()));
+    }
+    Ok(Some(data))
 }
 
 /// Creates a disposable container and its inventory row for `user_id`: the
