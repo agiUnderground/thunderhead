@@ -415,8 +415,37 @@ func (c *dockerClient) purgeManaged() (int, error) {
 // disposable network is deleted when nothing is attached to it any more.
 func (c *dockerClient) shutdown() (int, error) {
 	n, err := c.purgeManaged()
+	if v := c.removeOrphanVolumes(); v > 0 {
+		log.Printf("removed %d orphaned disposable volume(s)", v)
+	}
 	c.removeInternalNetwork()
 	return n, err
+}
+
+// removeOrphanVolumes deletes the private /data volumes of disposable
+// containers that no longer exist (a copy removed outside the controller —
+// `docker rm -f` — leaves its volume behind). Volumes are named after their
+// container (`thunderhead-disp-...`), so the prefix identifies them; a volume
+// that is still in use fails to delete and is left alone.
+func (c *dockerClient) removeOrphanVolumes() int {
+	var res struct {
+		Volumes []struct {
+			Name string `json:"Name"`
+		} `json:"Volumes"`
+	}
+	if err := c.do("GET", "/volumes", nil, &res); err != nil {
+		return 0
+	}
+	removed := 0
+	for _, v := range res.Volumes {
+		if !strings.HasPrefix(v.Name, namePrefix) {
+			continue
+		}
+		if err := c.removeVolume(v.Name); err == nil {
+			removed++
+		}
+	}
+	return removed
 }
 
 // removeInternalNetwork deletes the internal disposable network (best effort:
@@ -1051,6 +1080,9 @@ func main() {
 		}
 		log.Printf("purging disposable containers (attempt %d): %v", attempt, err)
 		time.Sleep(2 * time.Second)
+	}
+	if v := d.removeOrphanVolumes(); v > 0 {
+		log.Printf("removed %d orphaned disposable volume(s) from a previous session", v)
 	}
 	// Untagged leftovers of previous rebuilds are not needed: free the disk.
 	go d.pruneDanglingImages()

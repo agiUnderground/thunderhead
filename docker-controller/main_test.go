@@ -288,6 +288,8 @@ func (f *fakeDocker) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	case r.Method == "GET" && r.URL.Path == "/networks":
 		body = `[{"Id":"net1","Name":"thunderhead-disposable-internal"},{"Id":"net2","Name":"bridge"}]`
+	case r.Method == "GET" && r.URL.Path == "/volumes":
+		body = `{"Volumes":[{"Name":"thunderhead-disp-orphan1"},{"Name":"thunderhead-disp-orphan2"},{"Name":"thunderhead_live-build-target"}]}`
 	case r.Method == "POST" && r.URL.Path == "/images/prune":
 		body = `{"ImagesDeleted":[{"Deleted":"sha256:dead"}],"SpaceReclaimed":4096000}`
 	}
@@ -328,6 +330,8 @@ func TestShutdownPurgesDisposablesAndRemovesTheInternalNetwork(t *testing.T) {
 		"DELETE /containers/bbb",
 		"DELETE /volumes/thunderhead-disp-aaaa",
 		"DELETE /volumes/uagent-old",
+		"DELETE /volumes/thunderhead-disp-orphan1",
+		"DELETE /volumes/thunderhead-disp-orphan2",
 		"DELETE /networks/net1",
 	} {
 		if !f.saw(want) {
@@ -336,6 +340,9 @@ func TestShutdownPurgesDisposablesAndRemovesTheInternalNetwork(t *testing.T) {
 	}
 	if f.saw("DELETE /networks/net2") {
 		t.Errorf("unrelated networks must not be deleted")
+	}
+	if f.saw("DELETE /volumes/thunderhead_live-build-target") {
+		t.Errorf("a volume that is not a disposable data volume must not be deleted")
 	}
 }
 
