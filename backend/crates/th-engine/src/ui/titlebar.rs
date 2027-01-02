@@ -9,6 +9,7 @@
 //! desktop.
 
 use crate::*;
+use crate::apps::pagebar::PxScan;
 
 /// Finds a window by its title bar: a uniform strip with text at the left and
 /// small buttons at the right; the window extends below it to the last row
@@ -56,6 +57,7 @@ impl Prober for TitlebarProber {
             }
         }
         let desktop = desktop_color(px, scope);
+        let scan = PxScan::new(px);
         let mut out: Vec<Evidence> = Vec::new();
         let mut wins: Vec<Rect> = Vec::new();
         // 1. The header is the top band of a window: for every window any
@@ -90,10 +92,10 @@ impl Prober for TitlebarProber {
             }
             let mut parts: Vec<Rect> = vec![w.rect];
             if w.rect.w() > 400 {
-                parts = split_at_gaps(px, obs, w.rect, desktop, panel_bottom);
+                parts = split_at_gaps(&scan, obs, w.rect, desktop, panel_bottom);
             }
             for part in parts {
-                let top = first_window_row(px, obs, part, desktop, panel_bottom);
+                let top = first_window_row(&scan, obs, part, desktop, panel_bottom);
                 if top < 0 || top > part.y0 + part.h() / 2 {
                     continue;
                 }
@@ -171,9 +173,9 @@ impl Prober for TitlebarProber {
             }
             let mut x = 0;
             while x < obs.w - 160 {
-                let c = px.at(x, y);
+                let c = scan.at(x, y);
                 let mut x2 = x + 16;
-                while x2 < obs.w && dist(px.at(x2, y), c) <= 30 {
+                while x2 < obs.w && dist(scan.at(x2, y), c) <= 30 {
                     x2 += 16;
                 }
                 if x2 - x < 168 || dist(c, desktop) < 40 {
@@ -181,10 +183,10 @@ impl Prober for TitlebarProber {
                     continue;
                 }
                 // Exact ends, then the strip's vertical extent at its left end.
-                while x > 0 && dist(px.at(x - 1, y), c) <= 30 {
+                while x > 0 && dist(scan.at(x - 1, y), c) <= 30 {
                     x -= 1;
                 }
-                while x2 < obs.w && dist(px.at(x2, y), c) <= 30 {
+                while x2 < obs.w && dist(scan.at(x2, y), c) <= 30 {
                     x2 += 1;
                 }
                 // The strip's height: the widest extent found at a few columns
@@ -196,10 +198,10 @@ impl Prober for TitlebarProber {
                     // thirds: middle, right of the title, between
                     let xm = x + (x2 - x) * f / 10;
                     let (mut a0, mut a1) = (y, y);
-                    while a0 > 2 && dist(px.at(xm, a0 - 1), c) <= 30 {
+                    while a0 > 2 && dist(scan.at(xm, a0 - 1), c) <= 30 {
                         a0 -= 1;
                     }
-                    while a1 < obs.h - 2 && dist(px.at(xm, a1), c) <= 30 {
+                    while a1 < obs.h - 2 && dist(scan.at(xm, a1), c) <= 30 {
                         a1 += 1;
                     }
                     if a1 - a0 > y1 - y0 {
@@ -212,10 +214,10 @@ impl Prober for TitlebarProber {
                 // buttons are inside the bar, not before it).
                 if y1 - y0 >= 10 {
                     let ey = y0 + 2;
-                    while x > 0 && dist(px.at(x - 1, ey), c) <= 30 {
+                    while x > 0 && dist(scan.at(x - 1, ey), c) <= 30 {
                         x -= 1;
                     }
-                    while x2 < obs.w && dist(px.at(x2, ey), c) <= 30 {
+                    while x2 < obs.w && dist(scan.at(x2, ey), c) <= 30 {
                         x2 += 1;
                     }
                 }
@@ -257,7 +259,7 @@ impl Prober for TitlebarProber {
                 if (l < 0.004 || l > 0.4) && (rg < 0.01 || rg > 0.5) {
                     continue;
                 }
-                let win = Rect::new(bar.x0, bar.y0, bar.x1, window_bottom(px, obs, bar, desktop));
+                let win = Rect::new(bar.x0, bar.y0, bar.x1, window_bottom(&scan, obs, bar, desktop));
                 if win.h() < 60 {
                     continue;
                 }
@@ -303,7 +305,7 @@ impl Prober for TitlebarProber {
 /// colored body) is what ends it.
 ///
 /// Go: `windowBottom`.
-fn window_bottom(px: &Pixels, obs: &Observation, bar: Rect, desktop: Rgb) -> i32 {
+fn window_bottom(px: &PxScan, obs: &Observation, bar: Rect, desktop: Rgb) -> i32 {
     // The bottom is the last row that is not the desktop, but only while such
     // rows keep coming: a dock or an icon far below the window must not stretch
     // it. A body of the desktop's color is transparent to this, so a black
@@ -327,7 +329,7 @@ fn window_bottom(px: &Pixels, obs: &Observation, bar: Rect, desktop: Rgb) -> i32
 /// non-desktop pixel from outside the bar's ends. (-1 when none.)
 ///
 /// Go: `frameSides`.
-fn frame_sides(px: &Pixels, obs: &Observation, bar: Rect, desktop: Rgb) -> (i32, i32) {
+fn frame_sides(px: &PxScan, obs: &Observation, bar: Rect, desktop: Rgb) -> (i32, i32) {
     let y = (obs.h - 1).min(bar.y1 + 8);
     let mut l = -1;
     let mut r = -1;
@@ -357,7 +359,7 @@ fn frame_sides(px: &Pixels, obs: &Observation, bar: Rect, desktop: Rgb) -> (i32,
 /// Reports whether both side borders are still present on a row.
 ///
 /// Go: `sidesHold`.
-fn sides_hold(px: &Pixels, l: i32, r: i32, y: i32, desktop: Rgb) -> bool {
+fn sides_hold(px: &PxScan, l: i32, r: i32, y: i32, desktop: Rgb) -> bool {
     if l < 0 || r < 0 {
         return false;
     }
@@ -376,7 +378,7 @@ fn sides_hold(px: &Pixels, l: i32, r: i32, y: i32, desktop: Rgb) -> bool {
 /// color (a body row, or the window's border line).
 ///
 /// Go: `rowIsWindow`.
-fn row_is_window(px: &Pixels, bar: Rect, y: i32, desktop: Rgb) -> bool {
+fn row_is_window(px: &PxScan, bar: Rect, y: i32, desktop: Rgb) -> bool {
     let (mut n, mut hits) = (0, 0);
     let step = (bar.w() / 24).max(1);
     let mut x = bar.x0 + 2;
@@ -394,7 +396,7 @@ fn row_is_window(px: &Pixels, bar: Rect, y: i32, desktop: Rgb) -> bool {
 /// where the window (its header) really starts.
 ///
 /// Go: `firstWindowRow`.
-fn first_window_row(px: &Pixels, _obs: &Observation, r: Rect, desktop: Rgb, from: i32) -> i32 {
+fn first_window_row(px: &PxScan, _obs: &Observation, r: Rect, desktop: Rgb, from: i32) -> i32 {
     let step = (r.w() / 24).max(1);
     let mut y = r.y0.max(from);
     while y < r.y1 - 40 {
@@ -419,7 +421,7 @@ fn first_window_row(px: &Pixels, _obs: &Observation, r: Rect, desktop: Rgb, from
 /// bottom (two windows side by side taken as one).
 ///
 /// Go: `splitAtGaps`.
-fn split_at_gaps(px: &Pixels, obs: &Observation, r: Rect, desktop: Rgb, from: i32) -> Vec<Rect> {
+fn split_at_gaps(px: &PxScan, obs: &Observation, r: Rect, desktop: Rgb, from: i32) -> Vec<Rect> {
     // does this column hold anything that is not the desktop (panels and docks
     // excluded)?
     let col = |x: i32| -> bool {

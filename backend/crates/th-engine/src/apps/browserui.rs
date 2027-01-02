@@ -11,6 +11,7 @@
 //! kernel.org is open is about the files listed on that page).
 
 use crate::*;
+use crate::apps::pagebar::PxScan;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -957,13 +958,14 @@ pub fn browser_address_field(px: &Pixels, wr: Rect, top: i32) -> Rect {
         return Rect::default();
     }
     let min_w = (x1 - x0) * 30 / 100;
+    let scan = PxScan::new(px);
     let mut rows: Vec<(i32, i32, i32)> = Vec::new();
     for y in y0..y1 {
         let mut best0 = -1;
         let mut best1 = -1;
         let mut start = -1;
         for x in x0..=x1 {
-            let changed = x < x1 && dist(px.at(x, y), px.at(x, y - 1)) > 12;
+            let changed = x < x1 && dist(scan.at(x, y), scan.at(x, y - 1)) > 12;
             if changed {
                 if start < 0 {
                     start = x;
@@ -1248,13 +1250,14 @@ pub fn field_fill(px: &Pixels, r: Rect) -> Option<Rgb> {
     if inner.w() < 4 || inner.h() < 4 {
         return None;
     }
+    let scan = PxScan::new(px);
     let mut counts: std::collections::HashMap<u32, i32> = std::collections::HashMap::new();
     let mut total = 0;
     for j in 0..6 {
         let y = inner.y0 + (2 * j + 1) * inner.h() / 12;
         for i in 0..24 {
             let x = inner.x0 + (2 * i + 1) * inner.w() / 48;
-            let c = px.at(x, y);
+            let c = scan.at(x, y);
             let k = ((c.r as u32 >> 3) << 10) | ((c.g as u32 >> 3) << 5) | (c.b as u32 >> 3);
             *counts.entry(k).or_insert(0) += 1;
             total += 1;
@@ -1277,7 +1280,7 @@ pub fn field_fill(px: &Pixels, r: Rect) -> Option<Rgb> {
         let y = inner.y0 + (2 * j + 1) * inner.h() / 12;
         for i in 0..24 {
             let x = inner.x0 + (2 * i + 1) * inner.w() / 48;
-            let c = px.at(x, y);
+            let c = scan.at(x, y);
             let k = ((c.r as u32 >> 3) << 10) | ((c.g as u32 >> 3) << 5) | (c.b as u32 >> 3);
             if k == best_key {
                 sr += c.r as i32;
@@ -1448,6 +1451,7 @@ pub fn band_labels_on_own_ground(px: &Pixels, band: Rect, depth: i32) -> Vec<Rec
     // Each row's ground: its dominant colour across the band (the strip
     // between the tabs, the field around the address); a row without a clear
     // one keeps the row's above.
+    let scan = PxScan::new(px);
     let mut ground: Vec<Rgb> = vec![Rgb::default(); rows.len()];
     let mut prev = region_color(px, band);
     let step = 2.max(band.w() / 64);
@@ -1455,7 +1459,7 @@ pub fn band_labels_on_own_ground(px: &Pixels, band: Rect, depth: i32) -> Vec<Rec
         let mut samples: Vec<Rgb> = Vec::with_capacity(64);
         let mut x = band.x0 + 2;
         while x < band.x1 - 2 {
-            samples.push(px.at(x, *y));
+            samples.push(scan.at(x, *y));
             x += step;
         }
         let cs = dominant_of(&samples, 24);
@@ -1464,21 +1468,23 @@ pub fn band_labels_on_own_ground(px: &Pixels, band: Rect, depth: i32) -> Vec<Rec
         }
         ground[i] = prev;
     }
-    // The ink columns: pixels off their row's ground on enough rows.
+    // The ink columns: pixels off their row's ground on enough rows. Row
+    // major: the frame is row-major, and each column's count and extent come
+    // out the same whichever order the rows are visited in.
     let mut cols: Vec<(i32, i32, i32)> = vec![(0, -1, 0); band.w() as usize];
-    for j in 0..band.w() {
-        let x = band.x0 + j;
-        for (i, y) in rows.iter().enumerate() {
-            if dist(px.at(x, *y), ground[i]) <= 40 {
+    for (i, y) in rows.iter().enumerate() {
+        let g = ground[i];
+        let yv = *y;
+        for (j, c) in cols.iter_mut().enumerate() {
+            if dist(scan.at(band.x0 + j as i32, yv), g) <= 40 {
                 continue;
             }
-            let c = &mut cols[j as usize];
             c.0 += 1;
-            if c.1 < 0 || *y < c.1 {
-                c.1 = *y;
+            if c.1 < 0 || yv < c.1 {
+                c.1 = yv;
             }
-            if *y > c.2 {
-                c.2 = *y;
+            if yv > c.2 {
+                c.2 = yv;
             }
         }
     }
@@ -1676,12 +1682,12 @@ pub fn ink_run_gap(px: &Pixels, r: Rect, bg: Rgb, gap_max: i32) -> Rect {
     if r.w() <= 0 || r.h() <= 0 {
         return Rect::default();
     }
+    let scan = PxScan::new(px);
     let mut col_ink = vec![false; r.w() as usize];
-    for x in r.x0..r.x1 {
-        for y in r.y0..r.y1 {
-            if dist(px.at(x, y), bg) > 24 {
-                col_ink[(x - r.x0) as usize] = true;
-                break;
+    for y in r.y0..r.y1 {
+        for (j, c) in col_ink.iter_mut().enumerate() {
+            if !*c && dist(scan.at(r.x0 + j as i32, y), bg) > 24 {
+                *c = true;
             }
         }
     }
@@ -1719,7 +1725,7 @@ pub fn ink_run_gap(px: &Pixels, r: Rect, bg: Rgb, gap_max: i32) -> Rect {
     let mut y1 = best.y0;
     for y in r.y0..r.y1 {
         for x in best.x0..best.x1 {
-            if dist(px.at(x, y), bg) > 24 {
+            if dist(scan.at(x, y), bg) > 24 {
                 if y < y0 {
                     y0 = y;
                 }
@@ -1770,11 +1776,12 @@ pub fn scaled_observation(obs: &Observation, r: Rect, sc: i32) -> Option<Arc<Obs
 /// colour around the text line, bounded by the toolbar the field sits in.
 pub fn address_field(px: &Pixels, label: Rect, wr: Rect) -> Rect {
     let bg = line_background(px, label);
+    let scan = PxScan::new(px);
     let same = |x: i32, y: i32| -> bool {
         if x < wr.x0 || x >= wr.x1 || y < wr.y0 || y >= wr.y1 {
             return false;
         }
-        dist(px.at(x, y), bg) <= 12
+        dist(scan.at(x, y), bg) <= 12
     };
     // A row just above the text is empty field: the field's ends are read
     // there (the text's own rows have ink in the way).
@@ -2045,16 +2052,38 @@ pub fn row_has_link_ink(px: &Pixels, r: Rect, bg: Rgb) -> bool {
         return false;
     }
     let (mut rs, mut gs, mut bs, mut n) = (0i32, 0i32, 0i32, 0i32);
-    for y in r.y0..r.y1 {
-        for x in r.x0..r.x1 {
-            let c = px.at(x, y);
-            if dist(c, bg) <= 60 {
-                continue;
+    let scan = PxScan::new(px);
+    match scan.rows() {
+        Some(frame) => {
+            let sw = px.obs().w as usize;
+            for y in r.y0..r.y1 {
+                let row = y as usize * sw;
+                let cols = &frame[row + r.x0 as usize..row + r.x1 as usize];
+                for c in cols {
+                    if dist(*c, bg) <= 60 {
+                        continue;
+                    }
+                    rs += c.r as i32;
+                    gs += c.g as i32;
+                    bs += c.b as i32;
+                    n += 1;
+                }
             }
-            rs += c.r as i32;
-            gs += c.g as i32;
-            bs += c.b as i32;
-            n += 1;
+            scan.add_reads((r.w() * r.h()) as usize);
+        }
+        None => {
+            for y in r.y0..r.y1 {
+                for x in r.x0..r.x1 {
+                    let c = px.at(x, y);
+                    if dist(c, bg) <= 60 {
+                        continue;
+                    }
+                    rs += c.r as i32;
+                    gs += c.g as i32;
+                    bs += c.b as i32;
+                    n += 1;
+                }
+            }
         }
     }
     if n < 12 {
@@ -2076,6 +2105,109 @@ pub fn row_has_link_ink(px: &Pixels, r: Rect, bg: Rgb) -> bool {
 /// carries the text of its whole row ("stable: 7.3.11 … [tarball] …"): what a
 /// request names ("the stable kernel") picks its row, and the link on that
 /// row is the thing acted on.
+/// [`text_bands`] over the page a browser shows: the same bands (the same
+/// sampled columns, rule columns, row-ink counts and thresholds), from one
+/// pass over the frame instead of two.
+///
+/// The first pass already visits every sampled column of every row; its ink
+/// count per row is kept, so the row counts outside the rule columns only
+/// need the excluded columns (the vertical rules and inky borders) taken
+/// back out — on a page with none (the common case) that is nothing at all.
+pub fn page_text_bands(px: &Pixels, pr: Rect, bg: Rgb) -> Vec<Rect> {
+    let obs = px.obs();
+    let frame = match px.bulk_frame() {
+        Some(f)
+            if pr.w() > 0
+                && pr.h() > 0
+                && pr.x0 >= 0
+                && pr.y0 >= 0
+                && pr.x1 <= obs.w
+                && pr.y1 <= obs.h =>
+        {
+            f
+        }
+        _ => return text_bands(px, pr, bg),
+    };
+    let cols = 1.max((pr.w() + 1) / 2);
+    let nrows = pr.h();
+    let ncols = cols as usize;
+    let sw = obs.w as usize;
+    let x0 = pr.x0 as usize;
+    let mut col_ink = vec![0i32; ncols];
+    let mut col_run = vec![0i32; ncols];
+    let mut col_best = vec![0i32; ncols];
+    let mut col_best_y = vec![0i32; ncols];
+    let mut row_ink = vec![0i32; nrows as usize];
+    for y in pr.y0..pr.y1 {
+        let row = y as usize * sw + x0;
+        let mut n = 0i32;
+        for i in 0..ncols {
+            if dist(frame[row + i * 2], bg) > 48 {
+                col_ink[i] += 1;
+                col_run[i] += 1;
+                if col_run[i] > col_best[i] {
+                    col_best[i] = col_run[i];
+                    col_best_y[i] = y - col_run[i] / 2;
+                }
+                n += 1;
+            } else {
+                col_run[i] = 0;
+            }
+        }
+        row_ink[(y - pr.y0) as usize] = n;
+    }
+    let mut col_rule = vec![false; ncols];
+    let mut dropped: Vec<usize> = Vec::new();
+    for i in 0..ncols {
+        let x = pr.x0 + i as i32 * 2;
+        // A vertical rule is a long unbroken run of ink that is narrow across
+        // (a table's border, a frame) — never a filled bar or a box, whose
+        // ink run is as wide as the page.
+        col_rule[i] = col_best[i] >= 40 && narrow_ink(px, x, col_best_y[i], bg, 48);
+        if col_ink[i] * 100 >= nrows * 60 || col_rule[i] {
+            dropped.push(i);
+        }
+    }
+    if !dropped.is_empty() {
+        for &i in &dropped {
+            let off = i * 2;
+            for y in pr.y0..pr.y1 {
+                if dist(frame[y as usize * sw + x0 + off], bg) > 48 {
+                    row_ink[(y - pr.y0) as usize] -= 1;
+                }
+            }
+        }
+    }
+    let limit = cols * 92 / 100;
+    let mut out: Vec<Rect> = Vec::new();
+    let (mut run, mut blank) = (-1i32, 0i32);
+    for y in pr.y0..pr.y1 {
+        let n = row_ink[(y - pr.y0) as usize];
+        // A row with a solid bar across most of the window is a rule or a
+        // filled control, not text.
+        let texty = n >= 1 && n <= limit;
+        if texty {
+            if run < 0 {
+                run = y;
+            }
+            blank = 0;
+        } else if run >= 0 {
+            blank += 1;
+            if blank > 1 {
+                if y - blank + 1 - run >= 5 {
+                    out.push(Rect::new(pr.x0, run, pr.x1, y - blank + 1));
+                }
+                run = -1;
+            }
+        }
+    }
+    if run >= 0 && pr.y1 - run >= 5 {
+        out.push(Rect::new(pr.x0, run, pr.x1, pr.y1));
+    }
+    px.add_reads((cols * nrows * 2) as usize);
+    out
+}
+
 pub struct PageTextProber;
 
 impl Prober for PageTextProber {
@@ -2115,15 +2247,18 @@ impl Prober for PageTextProber {
         // The page's coloured bars (a navigation bar, a header, a footer) are
         // backgrounds of their own: their text is read against the bar's fill
         // below, never as part of the page's bands (to the paper the whole bar
-        // is ink, and its gaps read as letters).
-        let bars = color_bars(px, page, bg);
+        // is ink, and its gaps read as letters). The runs of rows off the
+        // paper are scanned once: the bars and the hero bands are both read
+        // from them.
+        let runs = off_paper_runs(px, page, bg);
+        let bars = color_bars_of(px, page, bg, &runs);
         let in_bar = |b: Rect| -> bool {
             bars.iter().any(|bar| {
                 let is = b.intersection(bar);
                 is.area() * 2 >= b.area()
             })
         };
-        let mut bands = text_bands(px, page, bg);
+        let mut bands = page_text_bands(px, page, bg);
         if bands.is_empty() {
             bands = Vec::new();
         }
@@ -2168,7 +2303,7 @@ impl Prober for PageTextProber {
         // prominent button inside it, often beside a picture) are read the way
         // the page's own rows are, against the block's fill: the button drawn
         // inside it is a page button named by the words written on it.
-        for hb in hero_blocks(px, page, bg) {
+        for hb in hero_blocks_of(px, bg, &runs) {
             if ctx.is_done() {
                 return Ok(out);
             }
@@ -2488,7 +2623,7 @@ pub(crate) fn probe_hero(
         deadline: std::time::Instant::now() + HERO_TEXT_BUDGET,
         ..Default::default()
     };
-    for band in text_bands(px, hb.rect, hb.fill) {
+    for band in page_text_bands(px, hb.rect, hb.fill) {
         if ctx.is_done() || std::time::Instant::now() > bud.deadline {
             return;
         }
@@ -2620,17 +2755,41 @@ pub fn band_rule_cols(px: &Pixels, band: Rect, bg: Rgb) -> Vec<bool> {
     if w <= 0 || band.h() < 40 {
         return out;
     }
-    for j in 0..w {
-        let x = band.x0 + j;
-        let mut n = 0;
-        for y in band.y0..band.y1 {
-            if dist(px.at(x, y), bg) > 60 {
-                n += 1;
+    // Row-major: the ink count of every column of the band over its rows.
+    let mut counts = vec![0i32; w as usize];
+    let scan = PxScan::new(px);
+    let in_frame =
+        band.x0 >= 0 && band.y0 >= 0 && band.x1 <= px.obs().w && band.y1 <= px.obs().h;
+    match scan.rows().filter(|_| in_frame) {
+        Some(frame) => {
+            let sw = px.obs().w as usize;
+            for y in band.y0..band.y1 {
+                let row = y as usize * sw + band.x0 as usize;
+                for (j, cnt) in counts.iter_mut().enumerate() {
+                    if dist(frame[row + j], bg) > 60 {
+                        *cnt += 1;
+                    }
+                }
+            }
+            scan.add_reads((band.w() * band.h()) as usize);
+        }
+        None => {
+            for y in band.y0..band.y1 {
+                for (j, cnt) in counts.iter_mut().enumerate() {
+                    if dist(px.at(band.x0 + j as i32, y), bg) > 60 {
+                        *cnt += 1;
+                    }
+                }
             }
         }
+    }
+    for j in 0..w {
+        let x = band.x0 + j;
         // The middle row of the band is inside any rule that spans it (the
         // band's edges may be a horizontal rule across the page).
-        if n * 10 >= band.h() * 9 && narrow_ink(px, x, band.y0 + band.h() / 2, bg, 60) {
+        if counts[j as usize] * 10 >= band.h() * 9
+            && narrow_ink(px, x, band.y0 + band.h() / 2, bg, 60)
+        {
             out[j as usize] = true;
         }
     }
@@ -2653,12 +2812,13 @@ pub fn band_background(px: &Pixels, band: Rect, page_bg: Rgb) -> Rgb {
     // on the paper do not make the paper the buttons' colour.
     let mut n = 0;
     let mut hit = 0;
+    let scan = PxScan::new(px);
     for j in 0..6 {
         let y = band.y0 + (2 * j + 1) * band.h() / 12;
         for i in 0..24 {
             let x = band.x0 + (2 * i + 1) * band.w() / 48;
             n += 1;
-            if dist(px.at(x, y), dom) <= 26 {
+            if dist(scan.at(x, y), dom) <= 26 {
                 hit += 1;
             }
         }
@@ -2709,14 +2869,19 @@ pub fn segment_row_runs(px: &Pixels, x0: i32, x1: i32, y0: i32, y1: i32, bg: Rgb
     }
     let mut out: Vec<i32> = Vec::new();
     let mut start = -1;
+    let scan = PxScan::new(px);
+    let frame = scan.rows();
+    let sw = px.obs().w as usize;
     for y in y0..y1 {
-        let mut ink = false;
-        for x in x0..x1 {
-            if dist(px.at(x, y), bg) > 60 {
-                ink = true;
-                break;
+        let ink = match frame {
+            Some(frame) => {
+                let row = y as usize * sw;
+                frame[row + x0 as usize..row + x1 as usize]
+                    .iter()
+                    .any(|c| dist(*c, bg) > 60)
             }
-        }
+            None => (x0..x1).any(|x| dist(px.at(x, y), bg) > 60),
+        };
         if ink {
             if start < 0 {
                 start = y;
@@ -2727,6 +2892,9 @@ pub fn segment_row_runs(px: &Pixels, x0: i32, x1: i32, y0: i32, y1: i32, bg: Rgb
             out.push(y - start);
             start = -1;
         }
+    }
+    if frame.is_some() {
+        scan.add_reads(((x1 - x0) * (y1 - y0)) as usize);
     }
     if start >= 0 {
         out.push(y1 - start);
@@ -2757,6 +2925,7 @@ pub fn page_run_lines(
     if x1 < x0 || y1 <= y0 {
         return Vec::new();
     }
+    let scan = PxScan::new(px);
     let is_rule = |x: i32| -> bool {
         if rule.is_empty() {
             return false;
@@ -2769,7 +2938,7 @@ pub fn page_run_lines(
             if is_rule(x) {
                 continue;
             }
-            if dist(px.at(x, y), bg) > 60 {
+            if dist(scan.at(x, y), bg) > 60 {
                 return true;
             }
         }
@@ -2788,7 +2957,7 @@ pub fn page_run_lines(
                 if is_rule(x) {
                     continue;
                 }
-                if dist(px.at(x, y), bg) > 60 {
+                if dist(scan.at(x, y), bg) > 60 {
                     lx0 = lx0.min(x);
                     lx1 = lx1.max(x);
                 }
@@ -2852,15 +3021,16 @@ pub fn page_line_chunks(
         let i = x - rule_x0;
         i >= 0 && (i as usize) < rule.len() && rule[i as usize]
     };
+    // Row-major: a column is inked when any of the line's rows is ink in it.
     let mut inked = vec![false; w as usize];
-    for x in 0..w {
-        if is_rule(line.x0 + x) {
-            continue;
-        }
-        for y in line.y0..line.y1 {
-            if dist(px.at(line.x0 + x, y), bg) > 60 {
+    let scan = PxScan::new(px);
+    for y in line.y0..line.y1 {
+        for x in 0..w {
+            if inked[x as usize] || is_rule(line.x0 + x) {
+                continue;
+            }
+            if dist(scan.at(line.x0 + x, y), bg) > 60 {
                 inked[x as usize] = true;
-                break;
             }
         }
     }
@@ -2946,12 +3116,13 @@ pub fn line_filled_box(px: &Pixels, r: Rect, bg: Rgb) -> Option<Rgb> {
     if r.w() < 16 || r.h() < 12 || r.h() > 96 || r.w() > 520 {
         return None;
     }
+    let scan = PxScan::new(px);
     let mut samples: Vec<Rgb> = Vec::new();
     for j in 0..4 {
         let y = r.y0 + (2 * j + 1) * r.h() / 8;
         for i in 0..6 {
             let x = r.x0 + (2 * i + 1) * r.w() / 12;
-            let c = px.at(x, y);
+            let c = scan.at(x, y);
             if dist(c, bg) > 30 {
                 samples.push(c);
             }
@@ -2975,7 +3146,7 @@ pub fn line_filled_box(px: &Pixels, r: Rect, bg: Rgb) -> Option<Rgb> {
         (r.x0 + inset, r.y1 - 1 - inset),
         (r.x1 - 1 - inset, r.y1 - 1 - inset),
     ] {
-        if dist(px.at(q.0, q.1), fill) <= 60 {
+        if dist(scan.at(q.0, q.1), fill) <= 60 {
             ok += 1;
         }
     }
@@ -2994,12 +3165,13 @@ pub fn button_segment(px: &Pixels, sg: &Segment, bg: Rgb, area: Rect) -> Option<
     if area.x0 > r.x0 || area.x1 < r.x1 || area.y0 > r.y0 || area.y1 < r.y1 {
         return None;
     }
+    let scan = PxScan::new(px);
     let mut samples: Vec<Rgb> = Vec::new();
     for j in 0..4 {
         let y = r.y0 + (2 * j + 1) * r.h() / 8;
         for i in 0..6 {
             let x = r.x0 + (2 * i + 1) * r.w() / 12;
-            let c = px.at(x, y);
+            let c = scan.at(x, y);
             if dist(c, bg) > 30 {
                 samples.push(c);
             }
@@ -3032,7 +3204,7 @@ pub fn button_segment(px: &Pixels, sg: &Segment, bg: Rgb, area: Rect) -> Option<
         (r.x0 + inset, r.y1 - 1 - inset),
         (r.x1 - 1 - inset, r.y1 - 1 - inset),
     ] {
-        if dist(px.at(q.0, q.1), fill) <= 60 {
+        if dist(scan.at(q.0, q.1), fill) <= 60 {
             ok += 1;
         }
     }
@@ -3062,12 +3234,13 @@ pub fn button_around(px: &Pixels, word: Rect, bg: Rgb, page: Rect) -> Option<(Re
         (word.x0 - 5, mid_y),
         (word.x1 + 4, mid_y),
     ];
+    let scan = PxScan::new(px);
     let mut found: Option<(Rgb, i32, i32)> = None;
     for q in probes {
         if !page.contains_point(q.0, q.1) {
             continue;
         }
-        let c = px.at(q.0, q.1);
+        let c = scan.at(q.0, q.1);
         if dist(c, bg) > 30 {
             found = Some((c, q.0, q.1));
             break;
@@ -3097,7 +3270,7 @@ pub fn button_around(px: &Pixels, word: Rect, bg: Rgb, page: Rect) -> Option<(Re
         (box_.x0 + 1, box_.y1 - 2),
         (box_.x1 - 2, box_.y1 - 2),
     ] {
-        if !same(px.at(q.0, q.1)) {
+        if !same(scan.at(q.0, q.1)) {
             return None;
         }
     }
@@ -3140,9 +3313,10 @@ pub fn button_ink_box(px: &Pixels, box_: Rect, fill: Rgb) -> Rect {
     }
     let (mut x0, mut y0, mut x1, mut y1) = (inner.x1, inner.y1, inner.x0, inner.y0);
     let mut n = 0;
+    let scan = PxScan::new(px);
     for y in inner.y0..inner.y1 {
         for x in inner.x0..inner.x1 {
-            if dist(px.at(x, y), fill) > 45 {
+            if dist(scan.at(x, y), fill) > 45 {
                 n += 1;
                 if x < x0 {
                     x0 = x;
@@ -3178,39 +3352,40 @@ pub fn grow_filled_box(
 ) -> Rect {
     const MAX_W: i32 = 520;
     const MAX_H: i32 = 140;
+    let scan = PxScan::new(px);
     let mut lx = x;
     let mut rx = x;
-    while lx - 1 >= area.x0 && x - lx < MAX_W && same(px.at(lx - 1, y)) {
+    while lx - 1 >= area.x0 && x - lx < MAX_W && same(scan.at(lx - 1, y)) {
         lx -= 1;
     }
-    while rx + 1 < area.x1 && rx - x < MAX_W && same(px.at(rx + 1, y)) {
+    while rx + 1 < area.x1 && rx - x < MAX_W && same(scan.at(rx + 1, y)) {
         rx += 1;
     }
     let cx = (lx + 2).min(rx);
     let mut ty = y;
     let mut by = y;
-    while ty - 1 >= area.y0 && y - ty < MAX_H && same(px.at(cx, ty - 1)) {
+    while ty - 1 >= area.y0 && y - ty < MAX_H && same(scan.at(cx, ty - 1)) {
         ty -= 1;
     }
-    while by + 1 < area.y1 && by - y < MAX_H && same(px.at(cx, by + 1)) {
+    while by + 1 < area.y1 && by - y < MAX_H && same(scan.at(cx, by + 1)) {
         by += 1;
     }
     let ry = (ty + 1).min(by);
     let mut lx2 = cx;
     let mut rx2 = cx;
-    while lx2 - 1 >= area.x0 && cx - lx2 < MAX_W && same(px.at(lx2 - 1, ry)) {
+    while lx2 - 1 >= area.x0 && cx - lx2 < MAX_W && same(scan.at(lx2 - 1, ry)) {
         lx2 -= 1;
     }
-    while rx2 + 1 < area.x1 && rx2 - cx < MAX_W && same(px.at(rx2 + 1, ry)) {
+    while rx2 + 1 < area.x1 && rx2 - cx < MAX_W && same(scan.at(rx2 + 1, ry)) {
         rx2 += 1;
     }
     let cx2 = (lx2 + 2).min(rx2);
     let mut ty2 = ry;
     let mut by2 = ry;
-    while ty2 - 1 >= area.y0 && ry - ty2 < MAX_H && same(px.at(cx2, ty2 - 1)) {
+    while ty2 - 1 >= area.y0 && ry - ty2 < MAX_H && same(scan.at(cx2, ty2 - 1)) {
         ty2 -= 1;
     }
-    while by2 + 1 < area.y1 && by2 - ry < MAX_H && same(px.at(cx2, by2 + 1)) {
+    while by2 + 1 < area.y1 && by2 - ry < MAX_H && same(scan.at(cx2, by2 + 1)) {
         by2 += 1;
     }
     Rect::new(lx2, ty2, rx2 + 1, by2 + 1)
@@ -3223,12 +3398,13 @@ pub fn fill_share(px: &Pixels, r: Rect, same: impl Fn(Rgb) -> bool) -> f64 {
     }
     let mut n = 0;
     let mut hit = 0;
+    let scan = PxScan::new(px);
     for j in 0..4 {
         let y = r.y0 + (2 * j + 1) * r.h() / 8;
         for i in 0..8 {
             let x = r.x0 + (2 * i + 1) * r.w() / 16;
             n += 1;
-            if same(px.at(x, y)) {
+            if same(scan.at(x, y)) {
                 hit += 1;
             }
         }
@@ -3275,9 +3451,10 @@ pub fn link_coloured(px: &Pixels, r: Rect, bg: Rgb) -> bool {
         return false;
     }
     let (mut rs, mut gs, mut bs, mut n) = (0i64, 0i64, 0i64, 0i64);
+    let scan = PxScan::new(px);
     for y in r.y0..r.y1 {
         for x in r.x0..r.x1 {
-            let c = px.at(x, y);
+            let c = scan.at(x, y);
             if dist(c, bg) <= 60 {
                 continue;
             }
@@ -4336,6 +4513,7 @@ pub fn text_rows(px: &Pixels, r: Rect) -> Rect {
     if r.w() < 8 || r.h() < 4 {
         return r;
     }
+    let scan = PxScan::new(px);
     let mut samples: Vec<Rgb> = Vec::with_capacity(64);
     let step_y = (r.h() / 8).max(1);
     let step_x = (r.w() / 16).max(1);
@@ -4343,7 +4521,7 @@ pub fn text_rows(px: &Pixels, r: Rect) -> Rect {
     while y < r.y1 {
         let mut x = r.x0;
         while x < r.x1 {
-            samples.push(px.at(x, y));
+            samples.push(scan.at(x, y));
             x += step_x;
         }
         y += step_y;
@@ -4358,7 +4536,7 @@ pub fn text_rows(px: &Pixels, r: Rect) -> Rect {
     for y in r.y0..r.y1 {
         let mut n = 0;
         for x in r.x0..r.x1 {
-            if dist(px.at(x, y), bg) > 40 {
+            if dist(scan.at(x, y), bg) > 40 {
                 n += 1;
             }
         }
@@ -5194,6 +5372,88 @@ mod site_match_fix_tests {
             button_around(&px, Rect::new(100, 100, 160, 120), bg, page).is_none(),
             "a word on the page's paper was taken for a button"
         );
+    }
+
+    /// The page band scan reads the frame once and subtracts the rule columns
+    /// from the row counts: it must find the very same bands as `text_bands`,
+    /// which visits the sampled columns twice.
+    #[test]
+    fn page_text_bands_matches_text_bands() {
+        fn lcg(state: &mut u64) -> u64 {
+            *state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            *state >> 33
+        }
+        let sizes = [(320u32, 200u32), (97, 61), (640, 180), (199, 130), (41, 47)];
+        let mut state = 0x1234_5678_9abc_def0u64;
+        for case in 0..16u64 {
+            let (w, h) = sizes[case as usize % sizes.len()];
+            let mut img = Frame::filled(w, h, [255, 255, 255, 255]);
+            // Scattered ink blobs, text-like rows, and a full-width bar.
+            for _ in 0..60 {
+                let x0 = (lcg(&mut state) % w as u64) as i32;
+                let y0 = (lcg(&mut state) % h as u64) as i32;
+                let rw = 1 + (lcg(&mut state) % 40) as i32;
+                let rh = 1 + (lcg(&mut state) % 14) as i32;
+                let c = [(0u8, 0u8, 0u8), (30, 60, 200), (200, 40, 40)]
+                    [(lcg(&mut state) % 3) as usize];
+                for y in y0..(y0 + rh).min(h as i32) {
+                    for x in x0..(x0 + rw).min(w as i32) {
+                        img.set(x, y, [c.0, c.1, c.2, 255]);
+                    }
+                }
+            }
+            if case % 3 == 0 {
+                // A vertical rule (a table's border) across the page.
+                let x = 10 + (case as i32 * 7) % (w as i32 - 30);
+                for y in 0..h as i32 {
+                    for d in 0..3 {
+                        img.set(x + d, y, [60, 60, 60, 255]);
+                    }
+                }
+            }
+            if case % 4 == 1 {
+                // A solid bar across the page.
+                for y in 10..(10 + 16).min(h as i32) {
+                    for x in 0..w as i32 {
+                        img.set(x, y, [200, 200, 40, 255]);
+                    }
+                }
+            }
+            if case % 5 == 2 {
+                // A wide full-height column (ink on every row, not narrow: an
+                // inky border column excluded from the row counts).
+                let x = 12 + (case as i32 * 5) % (w as i32 - 50);
+                for y in 0..h as i32 {
+                    for d in 0..24 {
+                        img.set(x + d, y, [90, 90, 90, 255]);
+                    }
+                }
+            }
+            if case % 5 == 3 {
+                // A row inked over ~90 % of the width and a row over 95 %.
+                let y = 6 + (case as i32 * 3) % (h as i32 - 20);
+                for x in 0..(w as i32 * 9 / 10) {
+                    img.set(x, y, [20, 20, 20, 255]);
+                }
+                if y + 4 < h as i32 {
+                    for x in 0..(w as i32 * 19 / 20) {
+                        img.set(x, y + 4, [20, 20, 20, 255]);
+                    }
+                }
+            }
+            let obs = Observation::new_shared(0, Some(Arc::new(img)), None);
+            let px = Pixels::new(obs, "test");
+            let page = Rect::new(0, 0, w as i32, h as i32);
+            let bg = Rgb::new(255, 255, 255);
+            let want = text_bands(&px, page, bg);
+            let got = page_text_bands(&px, page, bg);
+            assert_eq!(
+                got, want,
+                "page_text_bands differs from text_bands on case {case} ({w}x{h})"
+            );
+        }
     }
 }
 

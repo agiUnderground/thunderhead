@@ -34,6 +34,74 @@ pub const HERO_MAX_H: i32 = 760;
 /// carries; a picture that passed for one is not read whole.
 pub const BAR_TEXT_BUDGET: Duration = Duration::from_secs(8);
 
+
+/// A pixel reader for bulk scans on the same contract as [`Pixels::at`]: it
+/// reads the frame slice directly through [`Pixels::bulk_frame`] when no
+/// overlay hides pixels and reads are not being recorded, and falls back to
+/// `Pixels::at` (which records the overlay and the read) otherwise. Reads in
+/// the bulk path are counted with [`Pixels::add_reads`] when the scan is
+/// dropped.
+pub(crate) struct PxScan<'a> {
+    px: &'a Pixels,
+    frame: Option<&'a [Rgb]>,
+    w: i32,
+    h: i32,
+    reads: std::cell::Cell<usize>,
+}
+
+impl<'a> PxScan<'a> {
+    #[inline]
+    pub(crate) fn new(px: &'a Pixels) -> PxScan<'a> {
+        PxScan {
+            px,
+            frame: px.bulk_frame(),
+            w: px.obs().w,
+            h: px.obs().h,
+            reads: std::cell::Cell::new(0),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn at(&self, x: i32, y: i32) -> Rgb {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return Rgb::default();
+        }
+        match self.frame {
+            Some(frame) => {
+                self.reads.set(self.reads.get() + 1);
+                frame.get((y * self.w + x) as usize).copied().unwrap_or_default()
+            }
+            None => self.px.at(x, y),
+        }
+    }
+
+    /// The frame's rows for a scan that has clamped its columns to the frame:
+    /// `row(y)` is the whole row when the fast path applies (and the scan
+    /// counts its own reads), else `None`.
+    #[inline]
+    pub(crate) fn rows(&self) -> Option<&'a [Rgb]> {
+        self.frame
+    }
+
+    #[inline]
+    pub(crate) fn add_reads(&self, n: usize) {
+        if self.frame.is_some() {
+            self.px.add_reads(n);
+        }
+    }
+}
+
+impl Drop for PxScan<'_> {
+    fn drop(&mut self) {
+        if self.frame.is_some() {
+            let n = self.reads.get();
+            if n > 0 {
+                self.px.add_reads(n);
+            }
+        }
+    }
+}
+
 /// The runs of rows of the page that are mostly off the paper (every other
 /// row is sampled; at least 60% of the sampled columns differ from the page's
 /// paper, at least 12 rows tall). A coloured bar, a hero band and a photo
@@ -45,11 +113,31 @@ pub fn off_paper_runs(px: &Pixels, page: Rect, bg: Rgb) -> Vec<Rect> {
     }
     const STRIDE: i32 = 4;
     let cols = (page.w() / STRIDE).max(1);
-    let off_paper = |y: i32| -> i32 {
+    let scan = PxScan::new(px);
+    let frame = scan.rows();
+    let sw = scan.w as usize;
+    let x0 = page.x0 as usize;
+    let ncols = cols as usize;
+    let mut evals = 0usize;
+    let mut off_paper = |y: i32| -> i32 {
+        evals += 1;
         let mut n = 0;
-        for i in 0..cols {
-            if dist(px.at(page.x0 + i * STRIDE, y), bg) > 48 {
-                n += 1;
+        match frame {
+            // Row-major: one pass along the sampled columns of the row.
+            Some(frame) => {
+                let row = y as usize * sw + x0;
+                for i in 0..ncols {
+                    if dist(frame[row + i * STRIDE as usize], bg) > 48 {
+                        n += 1;
+                    }
+                }
+            }
+            None => {
+                for i in 0..cols {
+                    if dist(px.at(page.x0 + i * STRIDE, y), bg) > 48 {
+                        n += 1;
+                    }
+                }
             }
         }
         n
@@ -81,6 +169,9 @@ pub fn off_paper_runs(px: &Pixels, page: Rect, bg: Rgb) -> Vec<Rect> {
         run = -1;
         y += 2;
     }
+    if frame.is_some() {
+        scan.add_reads(evals * cols as usize);
+    }
     out
 }
 
@@ -89,12 +180,18 @@ pub fn off_paper_runs(px: &Pixels, page: Rect, bg: Rgb) -> Vec<Rect> {
 /// fill changes. A hero band (a big coloured block with a picture in it) is
 /// taller than a bar and is read by [`hero_blocks`] instead.
 pub fn color_bars(px: &Pixels, page: Rect, bg: Rgb) -> Vec<Rect> {
+    color_bars_of(px, page, bg, &off_paper_runs(px, page, bg))
+}
+
+/// [`color_bars`] on the runs [`off_paper_runs`] has already found: a page
+/// probe reads the bars and the hero bands off one scan of the page.
+pub(crate) fn color_bars_of(px: &Pixels, page: Rect, bg: Rgb, runs: &[Rect]) -> Vec<Rect> {
     let mut out: Vec<Rect> = Vec::new();
-    for run in off_paper_runs(px, page, bg) {
+    for run in runs {
         if run.h() > BAR_MAX_H {
             continue; // a hero band, not a bar
         }
-        out.extend(split_bar_by_fill(px, page, bg, run));
+        out.extend(split_bar_by_fill(px, page, bg, *run));
     }
     out
 }
@@ -112,8 +209,14 @@ pub struct HeroBlock {
 /// block — a big coloured section, gradient and picture included. A photo or
 /// a collage with no dominant colour is not a hero band.
 pub fn hero_blocks(px: &Pixels, page: Rect, bg: Rgb) -> Vec<HeroBlock> {
+    hero_blocks_of(px, bg, &off_paper_runs(px, page, bg))
+}
+
+/// [`hero_blocks`] on the runs [`off_paper_runs`] has already found.
+pub(crate) fn hero_blocks_of(px: &Pixels, bg: Rgb, runs: &[Rect]) -> Vec<HeroBlock> {
     let mut out: Vec<HeroBlock> = Vec::new();
-    for run in off_paper_runs(px, page, bg) {
+    for run in runs {
+        let run = *run;
         if run.h() <= BAR_MAX_H || run.h() > HERO_MAX_H {
             continue;
         }
@@ -131,17 +234,18 @@ pub fn hero_blocks(px: &Pixels, page: Rect, bg: Rgb) -> Vec<HeroBlock> {
 /// changes. Each bar's horizontal extent is the run of off-paper pixels on
 /// its middle row (a bar is usually the page's full width).
 pub fn split_bar_by_fill(px: &Pixels, page: Rect, bg: Rgb, run: Rect) -> Vec<Rect> {
+    let scan = PxScan::new(px);
     let extent = |y: i32| -> (i32, i32) {
         let mut x0 = -1;
         let mut x1 = -1;
         for x in page.x0..page.x1 {
-            if dist(px.at(x, y), bg) > 48 {
+            if dist(scan.at(x, y), bg) > 48 {
                 x0 = x;
                 break;
             }
         }
         for x in (page.x0..page.x1).rev() {
-            if dist(px.at(x, y), bg) > 48 {
+            if dist(scan.at(x, y), bg) > 48 {
                 x1 = x + 1;
                 break;
             }
@@ -162,7 +266,7 @@ pub fn split_bar_by_fill(px: &Pixels, page: Rect, bg: Rgb, run: Rect) -> Vec<Rec
     let mut start = run.y0;
     let mut y = run.y0 + 4;
     while y < run.y1 {
-        let c = px.at(cx, y);
+        let c = scan.at(cx, y);
         if dist(c, fill) > 40 && y - start >= 12 {
             out.push(Rect::new(x0, start, x1, y));
             start = y;
@@ -345,6 +449,7 @@ pub fn bar_labels(px: &Pixels, band: Rect, fill: Rgb) -> Vec<BarLabel> {
 /// are full), kept to the rows that carry most of that ink (the text's own
 /// rows, not a fringe of shadow or hover above and below it).
 pub fn sparse_rows(px: &Pixels, sg: &Segment, fill: Rgb) -> Option<(i32, i32)> {
+    let scan = PxScan::new(px);
     let w = sg.x1 - sg.x0 + 1;
     let mut counts: std::collections::HashMap<i32, i32> = std::collections::HashMap::new();
     let mut rows: Vec<i32> = Vec::new();
@@ -352,7 +457,7 @@ pub fn sparse_rows(px: &Pixels, sg: &Segment, fill: Rgb) -> Option<(i32, i32)> {
     for y in sg.y_min..=sg.y_max {
         let mut n = 0;
         for x in sg.x0..=sg.x1 {
-            if dist(px.at(x, y), fill) > 60 {
+            if dist(scan.at(x, y), fill) > 60 {
                 n += 1;
             }
         }
@@ -404,7 +509,7 @@ pub fn sparse_rows(px: &Pixels, sg: &Segment, fill: Rgb) -> Option<(i32, i32)> {
     let mut core = vec![false; w as usize];
     for y in y0..=y1 {
         for x in sg.x0..=sg.x1 {
-            if dist(px.at(x, y), fill) > 60 {
+            if dist(scan.at(x, y), fill) > 60 {
                 core[(x - sg.x0) as usize] = true;
             }
         }
@@ -412,7 +517,7 @@ pub fn sparse_rows(px: &Pixels, sg: &Segment, fill: Rgb) -> Option<(i32, i32)> {
     let under_text = |y: i32| -> bool {
         let mut any = false;
         for x in sg.x0..=sg.x1 {
-            if dist(px.at(x, y), fill) > 60 {
+            if dist(scan.at(x, y), fill) > 60 {
                 if !core[(x - sg.x0) as usize] {
                     return false;
                 }
@@ -455,13 +560,14 @@ pub fn filled_box_on_bar(px: &Pixels, box_: Rect, fill: Rgb) -> Option<Rgb> {
     // The corners are looked at a little inside the box: a button's corners
     // are rounded, and the round is the bar's colour.
     let inset = 2.max(inner.w().min(inner.h()) / 8);
+    let scan = PxScan::new(px);
     for q in [
         (inner.x0 + inset, inner.y0 + inset),
         (inner.x1 - 1 - inset, inner.y0 + inset),
         (inner.x0 + inset, inner.y1 - 1 - inset),
         (inner.x1 - 1 - inset, inner.y1 - 1 - inset),
     ] {
-        if !same(px.at(q.0, q.1)) {
+        if !same(scan.at(q.0, q.1)) {
             return None;
         }
     }
@@ -488,7 +594,7 @@ pub(crate) fn probe_bar(
     if share < 0.5 || dist(fill, bg) < 48 {
         return; // not one colour: an image or a photo, not a bar with text on it
     }
-    let bands = text_bands(px, bar, fill);
+    let bands = crate::apps::browserui::page_text_bands(px, bar, fill);
     let deadline = Instant::now() + BAR_TEXT_BUDGET;
     let mut read = 0;
     for band in bands {
