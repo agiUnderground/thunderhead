@@ -120,6 +120,20 @@ after install encrypts it). After a backend restart it unlocks at the next UI
 login with that password; until then the environment / CLI overrides apply and the
 LLM providers have no keys.
 
+**Corruption resilience.** The encrypted envelope is stored in a fixed-size
+24064-byte container (`THCFG1` magic): 40 data + 6 parity 512-byte blocks with a
+Reed–Solomon Cauchy code over GF(256), per-block CRC32 (the CRC table and the
+header are each stored twice) — any 6 blocks anywhere in the file (more than a
+4 KiB sector) can be lost or corrupted and are rebuilt on read, and the repaired
+file is written back. The AES-GCM tag still authenticates the payload. On top of
+that the previous good encrypted generation is kept as `config.json.prev`
+(never a plaintext file) and a mirror copy is written on every save to
+`<data dir>/config.mirror` (a different directory/inode; for an account:
+`~/.local/share/thunderhead/users/<hash>/config.mirror`, for a `DATA_DIR` root:
+`<data-dir>/config.mirror`). When `config.json` is missing, truncated or too
+damaged to decode, the backend falls back to the mirror copy, then to `.prev`,
+and rewrites `config.json` from the copy that worked.
+
 ### Persistent Storage & Config File
 
 Docker Compose mounts the host's XDG base directories into the backend container (the container runs as root, so inside it they are `/root/.config/thunderhead`, `/root/.local/share/thunderhead`, `/root/.local/state/thunderhead`, `/root/.cache/thunderhead`):

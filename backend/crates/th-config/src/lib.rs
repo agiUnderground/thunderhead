@@ -19,6 +19,8 @@ use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
+pub mod container;
+
 /// Path of the embedded font inside Go's `config.Fonts` embed.FS.
 pub const FONT_ASSET_PATH: &str = "assets/fonts/JetBrainsMono-Regular.ttf";
 
@@ -639,6 +641,10 @@ impl Config {
             }
         };
 
+        // Whether the config file exists before bootstrap writes a fresh
+        // starter: a missing file with backups on disk is a deletion (fall
+        // back to the backups), not a fresh installation.
+        let main_existed = !cfg_path.is_empty() && std::path::Path::new(&cfg_path).exists();
         bootstrap_data_dir(
             &data_dir,
             &cfg.logs_dir,
@@ -660,42 +666,36 @@ impl Config {
         let mut telegram_user_id = String::new();
         let mut telegram_file_token = String::new();
 
-        // Load optional config file if present
+        // Load optional config file if present. A damaged main file falls
+        // back to the mirror copy in the data directory and the previous
+        // generation (`config.json.prev`); the main file is healed from
+        // whichever copy was readable.
         if !cfg_path.is_empty() {
-            match std::fs::read(&cfg_path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match load_config_bytes(&cfg_path, &cfg.data_dir, main_existed) {
+                Err(e) => return Err(e),
+                Ok(None) => {
                     eprintln!(
                         "Config file {cfg_path} not found; continuing with defaults/CLI flags"
                     );
                 }
-                Err(e) => {
-                    return Err(ConfigError::ReadConfigFile {
-                        path: cfg_path,
-                        source: e,
-                    });
+                Ok(Some((LoadedConfigFile::Encrypted(_), _))) => {
+                    // Encrypted at rest with the account password: the
+                    // values are read when a login unlocks it
+                    // (`unlock_config`); until then the defaults (no API
+                    // keys) and the env overrides apply.
+                    CONFIG_LOCKED.store(true, Ordering::SeqCst);
+                    eprintln!(
+                        "Config file {cfg_path} is encrypted: it unlocks at the first UI login"
+                    );
                 }
-                Ok(data) => {
-                    if serde_json::from_slice::<EncryptedConfigFile>(&data).is_ok() {
-                        // Encrypted at rest with the account password: the
-                        // values are read when a login unlocks it
-                        // (`unlock_config`); until then the defaults (no API
-                        // keys) and the env overrides apply.
-                        CONFIG_LOCKED.store(true, Ordering::SeqCst);
-                        eprintln!(
-                            "Config file {cfg_path} is encrypted: it unlocks at the first UI login"
-                        );
-                    } else {
-                        let fc: FileConfig = serde_json::from_slice(&data).map_err(|e| {
-                            ConfigError::ParseConfigFile { path: cfg_path.clone(), source: e }
-                        })?;
-                        eprintln!("Loaded config file: {cfg_path}");
-                        apply_file_config_values(&mut cfg, &fc);
-                        telegram_enabled = fc.telegram.enabled;
-                        telegram_token = fc.telegram.token.trim().to_string();
-                        telegram_allowed_user_ids = fc.telegram.allowed_user_ids.clone();
-                        telegram_user_id = fc.telegram.user_id.clone();
-                        telegram_file_token = fc.telegram.token.trim().to_string();
-                    }
+                Ok(Some((LoadedConfigFile::Plain(fc), _))) => {
+                    eprintln!("Loaded config file: {cfg_path}");
+                    apply_file_config_values(&mut cfg, &fc);
+                    telegram_enabled = fc.telegram.enabled;
+                    telegram_token = fc.telegram.token.trim().to_string();
+                    telegram_allowed_user_ids = fc.telegram.allowed_user_ids.clone();
+                    telegram_user_id = fc.telegram.user_id.clone();
+                    telegram_file_token = fc.telegram.token.trim().to_string();
                 }
             }
         }
@@ -1282,9 +1282,158 @@ pub fn config_locked() -> bool {
     CONFIG_LOCKED.load(Ordering::SeqCst)
 }
 
-/// Whether the loaded config file was encrypted at rest.
+/// Whether the loaded config file was encrypted at rest (an encrypted
+/// envelope, possibly inside the erasure-coded container).
 pub fn is_config_file_encrypted(data: &[u8]) -> bool {
-    serde_json::from_slice::<EncryptedConfigFile>(data).is_ok()
+    matches!(parse_config_file(data), Some(LoadedConfigFile::Encrypted(_)))
+}
+
+/// What a config file holds, parsed without the password.
+enum LoadedConfigFile {
+    /// An encrypted envelope (possibly read out of a repaired container).
+    Encrypted(EncryptedConfigFile),
+    /// A plaintext FileConfig (a fresh installation, before the first login).
+    Plain(FileConfig),
+}
+
+/// The JSON envelope bytes of a config file: the Reed–Solomon container
+/// payload when the file is a container, the bytes themselves otherwise.
+fn config_envelope_bytes(data: &[u8]) -> Result<Vec<u8>, String> {
+    if container::looks_like_container(data) {
+        container::decode(data)
+    } else {
+        Ok(data.to_vec())
+    }
+}
+
+/// Parses a config file without the password: a container (rebuilt from its
+/// parity blocks when up to 6 blocks are lost), a legacy JSON envelope or a
+/// plaintext `FileConfig`.
+fn parse_config_file(data: &[u8]) -> Option<LoadedConfigFile> {
+    let payload = config_envelope_bytes(data).ok()?;
+    if let Ok(enc) = serde_json::from_slice::<EncryptedConfigFile>(&payload) {
+        return Some(LoadedConfigFile::Encrypted(enc));
+    }
+    serde_json::from_slice::<FileConfig>(&payload).ok().map(LoadedConfigFile::Plain)
+}
+
+/// The mirror copy of the config in the data directory: a second location
+/// (different directory, different inode) written on every encrypted save.
+fn mirror_config_path(data_dir: &str) -> Option<String> {
+    if data_dir.is_empty() { None } else { Some(join_paths(&[data_dir, "config.mirror"])) }
+}
+
+/// The config copies in fallback order: the main file, the mirror copy in the
+/// data directory (written with every save, so the freshest copy) and the
+/// previous generation (`config.json.prev`).
+fn config_candidates(path: &str, data_dir: &str) -> Vec<String> {
+    let mut out = vec![path.to_string()];
+    if let Some(mirror) = mirror_config_path(data_dir) {
+        out.push(mirror);
+    }
+    out.push(format!("{path}.prev"));
+    out
+}
+
+/// Writes `bytes` to `path` atomically (temp file + rename, mode 0600).
+fn write_config_bytes(path: &str, bytes: &[u8]) -> Result<(), ConfigError> {
+    if let Some(dir) = std::path::Path::new(path).parent()
+        && !dir.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = format!("{path}.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| ConfigError::ReadConfigFile {
+        path: tmp.clone(),
+        source: e,
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| ConfigError::ReadConfigFile { path: path.to_string(), source: e })?;
+    Ok(())
+}
+
+/// Rewrites `path` with the canonical container encoding when `data` was a
+/// container whose bytes differ (blocks rebuilt from parity, a repaired
+/// header or CRC-table copy), so the repair lands on disk as well.
+fn heal_container_bytes(path: &str, data: &[u8]) {
+    if !container::looks_like_container(data) {
+        return;
+    }
+    let Ok(payload) = container::decode(data) else { return };
+    let Ok(canonical) = container::encode(&payload) else { return };
+    if canonical != data {
+        let _ = write_config_bytes(path, &canonical);
+    }
+}
+
+/// Reads the config through the fallback chain (`path`, mirror, `path.prev`):
+/// the first copy that parses wins; when a backup was needed the main file is
+/// rewritten from it (healing). `None` when no config exists at all; a main
+/// file that exists but has no readable copy returns `ParseConfigFile`.
+fn load_config_bytes(
+    path: &str,
+    data_dir: &str,
+    main_existed: bool,
+) -> Result<Option<(LoadedConfigFile, String)>, ConfigError> {
+    let candidates = config_candidates(path, data_dir);
+    let mut main_parse_err: Option<serde_json::Error> = None;
+    // A starter config bootstrap wrote over a missing file: used only when no
+    // backup on disk exists (the file was deleted, not a fresh install).
+    let mut fresh_plain: Option<(String, Vec<u8>, LoadedConfigFile)> = None;
+    for (i, cand) in candidates.iter().enumerate() {
+        let data = match std::fs::read(cand) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                if i == 0 {
+                    return Err(ConfigError::ReadConfigFile { path: path.to_string(), source: e });
+                }
+                eprintln!("Warning: failed to read config backup {cand}: {e}");
+                continue;
+            }
+        };
+        match parse_config_file(&data) {
+            Some(LoadedConfigFile::Encrypted(enc)) => {
+                if i > 0 {
+                    eprintln!("Config file {path} was unreadable; restored from {cand}");
+                    let _ = write_config_bytes(path, &data);
+                }
+                heal_container_bytes(path, &data);
+                return Ok(Some((LoadedConfigFile::Encrypted(enc), cand.clone())));
+            }
+            Some(LoadedConfigFile::Plain(fc)) => {
+                if i == 0 && main_existed {
+                    // A plaintext main file that was there before boot: a
+                    // fresh installation waiting for its first login.
+                    return Ok(Some((LoadedConfigFile::Plain(fc), cand.clone())));
+                }
+                if fresh_plain.is_none() {
+                    fresh_plain = Some((cand.clone(), data, LoadedConfigFile::Plain(fc)));
+                }
+            }
+            None => {
+                if i == 0 {
+                    let payload = config_envelope_bytes(&data).unwrap_or(data);
+                    main_parse_err = serde_json::from_slice::<FileConfig>(&payload).err();
+                }
+            }
+        }
+    }
+    if let Some((source, data, parsed)) = fresh_plain {
+        if source != candidates[0] {
+            eprintln!("Config file {path} was missing; restored from {source}");
+            let _ = write_config_bytes(path, &data);
+        }
+        return Ok(Some((parsed, source)));
+    }
+    if let Some(source) = main_parse_err {
+        return Err(ConfigError::ParseConfigFile { path: path.to_string(), source });
+    }
+    Ok(None)
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -1369,7 +1518,9 @@ fn encrypt_file_config(fc: &FileConfig, crypto: &ConfigCrypto) -> Result<Vec<u8>
 
 fn decrypt_file_config(data: &[u8], password: &str) -> Result<(FileConfig, ConfigCrypto), ConfigError> {
     use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
-    let enc: EncryptedConfigFile = serde_json::from_slice(data)
+    let payload =
+        config_envelope_bytes(data).map_err(ConfigError::ConfigCrypto)?;
+    let enc: EncryptedConfigFile = serde_json::from_slice(&payload)
         .map_err(|e| ConfigError::ConfigCrypto(format!("parse envelope: {e}")))?;
     let env = enc.thunderhead_config;
     if env.kdf != "pbkdf2-hmac-sha256" {
@@ -1463,12 +1614,14 @@ fn adopt_legacy_into(sub: &str, password: &str) {
         Ok(d) => d,
         Err(_) => return,
     };
-    if serde_json::from_slice::<EncryptedConfigFile>(&data).is_ok() {
-        if decrypt_file_config(&data, password).is_err() {
-            return; // not this account's config
+    match parse_config_file(&data) {
+        Some(LoadedConfigFile::Encrypted(_)) => {
+            if decrypt_file_config(&data, password).is_err() {
+                return; // not this account's config
+            }
         }
-    } else if serde_json::from_slice::<FileConfig>(&data).is_err() {
-        return;
+        Some(LoadedConfigFile::Plain(_)) => {}
+        None => return,
     }
     if let Some(dir) = std::path::Path::new(&target).parent() {
         let _ = mkdir_all_755(&dir.to_string_lossy());
@@ -1575,38 +1728,70 @@ pub fn activate_user_with_password(
 /// adopted AND encrypted with this password. Returns whether anything was
 /// unlocked / encrypted.
 pub fn unlock_config(password: &str) -> Result<bool, ConfigError> {
-    let path = read_state(|c| c.config_path.clone());
+    let (path, data_dir) = read_state(|c| (c.config_path.clone(), c.data_dir.clone()));
     if path.is_empty() {
         return Ok(false);
     }
-    let data = match std::fs::read(&path) {
-        Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(ConfigError::ReadConfigFile { path, source: e }),
-    };
-    if is_config_file_encrypted(&data) {
-        let (fc, crypto) = decrypt_file_config(&data, password)?;
-        write_state(|cfg| {
-            apply_file_config_values(cfg, &fc);
-            if let Some(enabled) = fc.telegram.enabled {
-                cfg.telegram.enabled = enabled;
+    let candidates = config_candidates(&path, &data_dir);
+    let mut main_err: Option<ConfigError> = None;
+    let mut saw_plain = false;
+    for (i, cand) in candidates.iter().enumerate() {
+        let data = match std::fs::read(cand) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                if i == 0 {
+                    return Err(ConfigError::ReadConfigFile { path, source: e });
+                }
+                eprintln!("Warning: failed to read config backup {cand}: {e}");
+                continue;
             }
-            cfg.telegram.user_id = fc.telegram.user_id.clone();
-            cfg.telegram_file_token = fc.telegram.token.trim().to_string();
-            cfg.telegram.allowed_user_ids = fc.telegram.allowed_user_ids.clone();
-            let token = if !cfg.telegram_file_token.is_empty() {
-                cfg.telegram_file_token.clone()
-            } else {
-                env_trimmed("TELEGRAM_BOT_TOKEN").unwrap_or_default()
-            };
-            if fc.telegram.enabled.is_none() {
-                cfg.telegram.enabled = !token.is_empty();
+        };
+        match parse_config_file(&data) {
+            Some(LoadedConfigFile::Encrypted(_)) => match decrypt_file_config(&data, password) {
+                Ok((fc, crypto)) => {
+                    if i > 0 {
+                        // A backup opened the config: heal the main file with
+                        // the copy that worked.
+                        eprintln!("Config file {path} was unreadable; restored from {cand}");
+                        let _ = write_config_bytes(&path, &data);
+                    }
+                    heal_container_bytes(&path, &data);
+                    apply_unlocked_config(fc, crypto);
+                    return Ok(true);
+                }
+                Err(e) => {
+                    if i == 0 {
+                        main_err = Some(e);
+                    }
+                }
+            },
+            Some(LoadedConfigFile::Plain(_)) => {
+                if i == 0 {
+                    // A plaintext main file (fresh install): encrypt it with
+                    // this password below; never prefer an older backup.
+                    saw_plain = true;
+                    break;
+                }
             }
-            cfg.telegram.token = token;
-        });
-        *crypto_slot().write().unwrap_or_else(|e| e.into_inner()) = Some(crypto);
-        CONFIG_LOCKED.store(false, Ordering::SeqCst);
-        return Ok(true);
+            None => {
+                if i == 0 {
+                    let payload = config_envelope_bytes(&data).unwrap_or(data);
+                    if let Err(e) = serde_json::from_slice::<FileConfig>(&payload) {
+                        main_err = Some(ConfigError::ParseConfigFile {
+                            path: path.clone(),
+                            source: e,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if let Some(e) = main_err {
+        return Err(e);
+    }
+    if !saw_plain {
+        return Ok(false);
     }
     // Plaintext (fresh install): the values are already loaded; encrypt the
     // file with a key derived from this password now.
@@ -1620,6 +1805,30 @@ pub fn unlock_config(password: &str) -> Result<bool, ConfigError> {
     CONFIG_LOCKED.store(false, Ordering::SeqCst);
     save_config()?;
     Ok(true)
+}
+
+/// Applies a decrypted config to the in-memory state and remembers the key.
+fn apply_unlocked_config(fc: FileConfig, crypto: ConfigCrypto) {
+    write_state(|cfg| {
+        apply_file_config_values(cfg, &fc);
+        if let Some(enabled) = fc.telegram.enabled {
+            cfg.telegram.enabled = enabled;
+        }
+        cfg.telegram.user_id = fc.telegram.user_id.clone();
+        cfg.telegram_file_token = fc.telegram.token.trim().to_string();
+        cfg.telegram.allowed_user_ids = fc.telegram.allowed_user_ids.clone();
+        let token = if !cfg.telegram_file_token.is_empty() {
+            cfg.telegram_file_token.clone()
+        } else {
+            env_trimmed("TELEGRAM_BOT_TOKEN").unwrap_or_default()
+        };
+        if fc.telegram.enabled.is_none() {
+            cfg.telegram.enabled = !token.is_empty();
+        }
+        cfg.telegram.token = token;
+    });
+    *crypto_slot().write().unwrap_or_else(|e| e.into_inner()) = Some(crypto);
+    CONFIG_LOCKED.store(false, Ordering::SeqCst);
 }
 
 fn file_config_from_state() -> FileConfig {
@@ -1668,7 +1877,7 @@ pub fn export_plain_config() -> Vec<u8> {
 /// loaded (a login happened), plaintext only on a fresh install with no
 /// password yet; refuses to write while the encrypted file is still locked.
 pub fn save_config() -> Result<(), ConfigError> {
-    let path = read_state(|c| c.config_path.clone());
+    let (path, data_dir) = read_state(|c| (c.config_path.clone(), c.data_dir.clone()));
     if path.is_empty() {
         return Ok(());
     }
@@ -1676,30 +1885,41 @@ pub fn save_config() -> Result<(), ConfigError> {
         return Err(ConfigError::ConfigLocked);
     }
     let fc = file_config_from_state();
-    let bytes = {
+    let (bytes, encrypted) = {
         let guard = crypto_slot().read().unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
-            Some(c) => encrypt_file_config(&fc, c)?,
-            None => serde_json::to_vec_pretty(&fc)
-                .map_err(|e| ConfigError::ConfigCrypto(format!("serialise config: {e}")))?,
+            Some(c) => {
+                // The envelope JSON goes into the Reed–Solomon container: the
+                // file survives the loss of any 6 of its 512-byte blocks.
+                let envelope = encrypt_file_config(&fc, c)?;
+                let packed = container::encode(&envelope).map_err(ConfigError::ConfigCrypto)?;
+                (packed, true)
+            }
+            None => (
+                serde_json::to_vec_pretty(&fc)
+                    .map_err(|e| ConfigError::ConfigCrypto(format!("serialise config: {e}")))?,
+                false,
+            ),
         }
     };
-    if let Some(dir) = std::path::Path::new(&path).parent()
-        && !dir.as_os_str().is_empty()
-    {
-        let _ = std::fs::create_dir_all(dir);
+    if encrypted {
+        // Generation chain: the last good encrypted file becomes `.prev`
+        // before it is overwritten. A plaintext file is never copied there
+        // (it would leak the keys in the clear).
+        if let Ok(prev) = std::fs::read(&path)
+            && matches!(parse_config_file(&prev), Some(LoadedConfigFile::Encrypted(_)))
+        {
+            let _ = write_config_bytes(&format!("{path}.prev"), &prev);
+        }
     }
-    let tmp = format!("{path}.tmp");
-    std::fs::write(&tmp, &bytes).map_err(|e| ConfigError::ReadConfigFile {
-        path: tmp.clone(),
-        source: e,
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    write_config_bytes(&path, &bytes)?;
+    if encrypted && let Some(mirror) = mirror_config_path(&data_dir) {
+        // The mirror copy lives in the data directory (a different
+        // directory/inode than config.json).
+        if let Err(e) = write_config_bytes(&mirror, &bytes) {
+            eprintln!("Warning: failed to write the mirror config {mirror}: {e}");
+        }
     }
-    std::fs::rename(&tmp, &path).map_err(|e| ConfigError::ReadConfigFile { path, source: e })?;
     Ok(())
 }
 
@@ -2025,6 +2245,213 @@ mod tests {
         CONFIG_LOCKED.store(true, Ordering::SeqCst);
         assert!(save_config().is_err(), "a locked config must not be overwritten");
         CONFIG_LOCKED.store(false, Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Encrypts a config with a key in `dir`: `config.json` (container), the
+    /// mirror copy in `dir/data` and no plaintext `.prev`.
+    fn encrypted_fixture(dir: &std::path::Path) -> (String, String) {
+        let path = dir.join("config.json");
+        let data_dir = dir.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let (p, d) =
+            (path.to_string_lossy().to_string(), data_dir.to_string_lossy().to_string());
+        *crypto_slot().write().unwrap_or_else(|e| e.into_inner()) = None;
+        CONFIG_LOCKED.store(false, Ordering::SeqCst);
+        let mut cfg = Config::default();
+        cfg.config_path = p.clone();
+        cfg.data_dir = d.clone();
+        cfg.providers = default_provider_catalog();
+        cfg.provider_order = default_provider_order();
+        cfg.providers.get_mut("deepseek").unwrap().api_key = "sk-resilient".into();
+        cfg.telegram.token = "999:tok".into();
+        cfg.telegram_file_token = "999:tok".into();
+        cfg.telegram.enabled = true;
+        cfg.telegram.user_id = "usr-first".into();
+        install_state(cfg);
+        save_config().unwrap(); // plaintext, before the first login
+        unlock_config("s3cret-pw").unwrap(); // encrypts into the container
+        (p, d)
+    }
+
+    /// Simulates a process restart: no key in memory, fresh default state.
+    fn reload_state(config_path: &str, data_dir: &str) {
+        *crypto_slot().write().unwrap_or_else(|e| e.into_inner()) = None;
+        CONFIG_LOCKED.store(false, Ordering::SeqCst);
+        let mut cfg = Config::default();
+        cfg.config_path = config_path.to_string();
+        cfg.data_dir = data_dir.to_string();
+        cfg.providers = default_provider_catalog();
+        cfg.provider_order = default_provider_order();
+        install_state(cfg);
+    }
+
+    fn zero_blocks(data: &mut [u8], blocks: &[usize]) {
+        for &b in blocks {
+            let off = container::BLOCKS_OFFSET + b * container::BLOCK_SIZE;
+            for x in &mut data[off..off + container::BLOCK_SIZE] {
+                *x = 0;
+            }
+        }
+    }
+
+    #[test]
+    fn encrypted_config_is_an_erasure_coded_container_with_a_mirror_and_no_plain_prev() {
+        let _g = lock();
+        let mut env = EnvGuard::new();
+        env.set("TELEGRAM_BOT_TOKEN", "");
+        let dir = temp_dir("container");
+        let (path, data_dir) = encrypted_fixture(&dir);
+        let main = std::fs::read(&path).unwrap();
+        assert_eq!(main.len(), container::CONTAINER_SIZE, "container size");
+        assert_eq!(&main[..8], b"THCFG1\0\0", "container magic");
+        assert!(is_config_file_encrypted(&main));
+        assert!(!String::from_utf8_lossy(&main).contains("sk-resilient"));
+        assert!(!String::from_utf8_lossy(&main).contains("999:tok"));
+        // The encrypting save must not leave the plaintext starter in `.prev`.
+        let prev = format!("{path}.prev");
+        assert!(!std::path::Path::new(&prev).exists(), "no plaintext .prev may be written");
+        // The mirror copy in the data directory holds the same container.
+        let mirror = std::path::Path::new(&data_dir).join("config.mirror");
+        assert_eq!(std::fs::read(&mirror).unwrap(), main, "mirror copy is written on every save");
+        // A boot with no password sees a locked config (values stay empty).
+        *account_slot().write().unwrap_or_else(|e| e.into_inner()) = String::new();
+        let mut args = CliArgs::default();
+        args.config_path = path.clone();
+        args.data_dir = data_dir.clone();
+        let cfg = Config::load(&args).unwrap();
+        assert!(CONFIG_LOCKED.load(Ordering::SeqCst), "boot must lock an encrypted container");
+        assert!(cfg.providers["deepseek"].api_key.is_empty());
+        reload_state(&path, &data_dir);
+        assert!(unlock_config("s3cret-pw").unwrap());
+        assert_eq!(get_provider_config("deepseek").unwrap().api_key, "sk-resilient");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn six_corrupted_blocks_in_the_main_container_are_rebuilt_from_parity() {
+        let _g = lock();
+        let mut env = EnvGuard::new();
+        env.set("TELEGRAM_BOT_TOKEN", "");
+        let dir = temp_dir("rsblocks");
+        let (path, data_dir) = encrypted_fixture(&dir);
+        set_telegram_user_id("usr-second").unwrap();
+        // Only the main file is left: no mirror, no prev.
+        let mirror = std::path::Path::new(&data_dir).join("config.mirror");
+        std::fs::remove_file(&mirror).unwrap();
+        let _ = std::fs::remove_file(format!("{path}.prev"));
+        // Blow away 6 whole 512-byte blocks of the main container.
+        let mut data = std::fs::read(&path).unwrap();
+        zero_blocks(&mut data, &[0, 1, 5, 17, 39, 44]);
+        std::fs::write(&path, &data).unwrap();
+        reload_state(&path, &data_dir);
+        assert!(unlock_config("s3cret-pw").unwrap(), "6 lost blocks must be rebuilt");
+        assert_eq!(get_telegram_config().user_id, "usr-second");
+        assert_eq!(get_provider_config("deepseek").unwrap().api_key, "sk-resilient");
+        // The rebuilt blocks were written back: the file is canonical again.
+        let healed = std::fs::read(&path).unwrap();
+        assert_eq!(healed, container::encode(&container::decode(&healed).unwrap()).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_main_config_falls_back_to_the_prev_generation_and_heals() {
+        let _g = lock();
+        let mut env = EnvGuard::new();
+        env.set("TELEGRAM_BOT_TOKEN", "");
+        let dir = temp_dir("prevgen");
+        let (path, data_dir) = encrypted_fixture(&dir); // generation 1: usr-first
+        set_telegram_user_id("usr-second").unwrap(); // generation 2; gen 1 -> .prev
+        let prev = format!("{path}.prev");
+        assert!(std::path::Path::new(&prev).exists(), "the last good file is rotated to .prev");
+        let prev_bytes = std::fs::read(&prev).unwrap();
+        assert!(is_config_file_encrypted(&prev_bytes));
+        // No mirror and a fatally damaged main (all zeros): only .prev is left.
+        let _ = std::fs::remove_file(std::path::Path::new(&data_dir).join("config.mirror"));
+        std::fs::write(&path, vec![0u8; container::CONTAINER_SIZE]).unwrap();
+        reload_state(&path, &data_dir);
+        assert!(unlock_config("s3cret-pw").unwrap(), "the previous generation still opens");
+        assert_eq!(get_telegram_config().user_id, "usr-first", "the previous generation is used");
+        // The main file was healed with the copy that opened.
+        let healed = std::fs::read(&path).unwrap();
+        assert!(is_config_file_encrypted(&healed));
+        assert_eq!(healed, prev_bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_main_config_falls_back_to_the_mirror_copy_and_heals() {
+        let _g = lock();
+        let mut env = EnvGuard::new();
+        env.set("TELEGRAM_BOT_TOKEN", "");
+        let dir = temp_dir("mirror");
+        let (path, data_dir) = encrypted_fixture(&dir);
+        set_telegram_user_id("usr-second").unwrap();
+        let mirror = std::path::Path::new(&data_dir).join("config.mirror");
+        let mirror_bytes = std::fs::read(&mirror).unwrap();
+        // The main file is truncated (a half-written file) and the prev copy
+        // is gone: the mirror in the data dir is the last copy left.
+        std::fs::write(&path, &mirror_bytes[..100]).unwrap();
+        let _ = std::fs::remove_file(format!("{path}.prev"));
+        reload_state(&path, &data_dir);
+        assert!(unlock_config("s3cret-pw").unwrap(), "the mirror copy still opens");
+        assert_eq!(get_telegram_config().user_id, "usr-second", "the freshest copy is used");
+        assert_eq!(std::fs::read(&path).unwrap(), mirror_bytes, "main healed from the mirror");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleted_config_is_restored_from_backups_instead_of_becoming_a_starter() {
+        let _g = lock();
+        let mut env = EnvGuard::new();
+        env.set("TELEGRAM_BOT_TOKEN", "");
+        let dir = temp_dir("deleted");
+        // data_dir == dir, so config.json is the default path bootstrap seeds.
+        let path = dir.join("config.json");
+        let (p, d) = (path.to_string_lossy().to_string(), dir.to_string_lossy().to_string());
+        *crypto_slot().write().unwrap_or_else(|e| e.into_inner()) = None;
+        CONFIG_LOCKED.store(false, Ordering::SeqCst);
+        let mut cfg = Config::default();
+        cfg.config_path = p.clone();
+        cfg.data_dir = d.clone();
+        cfg.providers = default_provider_catalog();
+        cfg.provider_order = default_provider_order();
+        cfg.providers.get_mut("deepseek").unwrap().api_key = "sk-resilient".into();
+        cfg.telegram.token = "999:tok".into();
+        cfg.telegram_file_token = "999:tok".into();
+        cfg.telegram.enabled = true;
+        cfg.telegram.user_id = "usr-first".into();
+        install_state(cfg);
+        save_config().unwrap();
+        unlock_config("s3cret-pw").unwrap();
+        set_telegram_user_id("usr-second").unwrap(); // mirror = usr-second
+        // The user deletes config.json.
+        std::fs::remove_file(&path).unwrap();
+        *account_slot().write().unwrap_or_else(|e| e.into_inner()) = String::new();
+        let mut args = CliArgs::default();
+        args.data_dir = d.clone();
+        let loaded = Config::load(&args).unwrap();
+        assert!(CONFIG_LOCKED.load(Ordering::SeqCst), "the backup must win over the starter");
+        assert!(is_config_file_encrypted(&std::fs::read(&path).unwrap()), "main healed from the backup");
+        assert_eq!(loaded.config_path, p);
+        reload_state(&p, &d);
+        assert!(unlock_config("s3cret-pw").unwrap());
+        assert_eq!(get_telegram_config().user_id, "usr-second", "the freshest backup is used");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_wrong_password_still_fails_with_damaged_main_and_backups_present() {
+        let _g = lock();
+        let mut env = EnvGuard::new();
+        env.set("TELEGRAM_BOT_TOKEN", "");
+        let dir = temp_dir("wrongpw");
+        let (path, data_dir) = encrypted_fixture(&dir);
+        set_telegram_user_id("usr-second").unwrap();
+        std::fs::write(&path, vec![7u8; 64]).unwrap();
+        reload_state(&path, &data_dir);
+        assert!(unlock_config("wrong-pw").is_err(), "a wrong password must never fall back");
+        assert_eq!(get_telegram_config().user_id, "", "nothing applied");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
