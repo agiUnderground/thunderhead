@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CONFIG } from '../config';
 import './ExecutionEnginesView.css';
 import { loadUiState, saveUiState } from '../uiState';
@@ -13,7 +13,8 @@ interface EngineOption {
 interface ConceptRow {
   id: string;
   name: string;
-  description: string;
+  /** Omitted when empty (see all_view on the server). */
+  description?: string;
   kind: string;
   aliases?: string[];
   probers?: string[];
@@ -33,7 +34,8 @@ interface EdgeRow {
   to: string;
   relation: string;
   p: number;
-  pPrior: number;
+  /** Omitted when equal to p (see all_view on the server). */
+  pPrior?: number;
   meta?: Record<string, unknown>;
   optional?: boolean;
 }
@@ -61,12 +63,9 @@ const json = (v: unknown) => {
 
 // TreeChildren renders the structure below a concept: its subkinds (is-a) and
 // its parts (has-part), folded past the first level, cycle-safe.
-const TreeChildren: React.FC<{ id: string; edges: EdgeRow[]; name: (id: string) => string; select: (id: string) => void; depth: number; path?: string[] }> = ({ id, edges, name, select, depth, path = [] }) => {
+const TreeChildren: React.FC<{ id: string; kidsOf: (id: string) => EdgeRow[]; name: (id: string) => string; select: (id: string) => void; depth: number; path?: string[] }> = ({ id, kidsOf, name, select, depth, path = [] }) => {
   const [open, setOpen] = React.useState(depth < 1);
-  const kids = edges
-    .filter((e) => (e.relation === 'has-part' && e.from === id) || (e.relation === 'is-a' && e.to === id && e.from !== id))
-    .filter((e) => !(path ?? []).includes(e.to))
-    .sort((a, b) => Number(Boolean(b.meta?.visualRoot)) - Number(Boolean(a.meta?.visualRoot)));
+  const kids = kidsOf(id).filter((e) => !(path ?? []).includes(e.to));
   if (kids.length === 0) return null;
   return (
     <>
@@ -94,7 +93,7 @@ const TreeChildren: React.FC<{ id: string; edges: EdgeRow[]; name: (id: string) 
               {k.meta?.visualRoot ? <em className="ev-opt">visual root</em> : null}
               <span className="ev-treerel">{k.relation === 'has-part' ? 'part' : 'subkind'}</span>
               {k.meta?.note ? <span className="ev-treerel">— {String(k.meta.note)}</span> : null}
-              <TreeChildren id={k.to} edges={edges} name={name} select={select} depth={depth + 1} path={[...path, k.to]} />
+              <TreeChildren id={k.to} kidsOf={kidsOf} name={name} select={select} depth={depth + 1} path={[...path, k.to]} />
             </li>
           ))}
         </ul>
@@ -104,13 +103,27 @@ const TreeChildren: React.FC<{ id: string; edges: EdgeRow[]; name: (id: string) 
 };
 
 
+// The whole graph (10k concepts, 18k edges) is the same every time the
+// catalogue is opened: keep the last decoded copy in memory so coming back to
+// this page is instant, and revalidate it in the background.
+let catalogueCache: { concepts: ConceptRow[]; edges: EdgeRow[] } | null = null;
+
+/** Fixed row height of the virtualised concept list (see .ev-row in the CSS). */
+const ROW_HEIGHT = 30;
+const ROW_OVERSCAN = 6;
+const NO_EDGES: EdgeRow[] = [];
+
 const ConceptCatalogue: React.FC = () => {
-  const [concepts, setConcepts] = useState<ConceptRow[]>([]);
-  const [edges, setEdges] = useState<EdgeRow[]>([]);
+  const [concepts, setConcepts] = useState<ConceptRow[]>(() => catalogueCache?.concepts ?? []);
+  const [edges, setEdges] = useState<EdgeRow[]>(() => catalogueCache?.edges ?? []);
+  const [loading, setLoading] = useState(() => catalogueCache === null);
   const [error, setError] = useState('');
   const [query, setQuery] = useState(() => loadUiState().conceptQuery);
   const [kind, setKind] = useState(() => loadUiState().conceptKind);
   const [selected, setSelected] = useState(() => loadUiState().conceptSelected);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewHeight, setViewHeight] = useState(600);
+  const listRef = useRef<HTMLUListElement>(null);
 
   // The concept browser's filter and selection survive a refresh.
   useEffect(() => {
@@ -125,17 +138,42 @@ const ConceptCatalogue: React.FC = () => {
         return r.json();
       })
       .then((d) => {
-        setConcepts(d.concepts ?? []);
-        setEdges(d.edges ?? []);
+        const nextConcepts: ConceptRow[] = d.concepts ?? [];
+        const nextEdges: EdgeRow[] = d.edges ?? [];
+        catalogueCache = { concepts: nextConcepts, edges: nextEdges };
+        setConcepts(nextConcepts);
+        setEdges(nextEdges);
+        setLoading(false);
+        setError('');
       })
       .catch((e) => {
-        if (e.name !== 'AbortError') setError(`The concept space could not be read: ${e.message}`);
+        if (e.name === 'AbortError') return;
+        setLoading(false);
+        // A cached copy (kept while revalidating) stays usable.
+        if (!catalogueCache) setError(`The concept space could not be read: ${e.message}`);
       });
     return () => controller.abort();
   }, []);
 
+  // The list is virtualised (10k rows): measure the viewport so only the rows
+  // in view (plus a small overscan) are in the DOM.
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const measure = () => setViewHeight(el.clientHeight || 600);
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, []);
+
   const byID = useMemo(() => new Map(concepts.map((c) => [c.id, c])), [concepts]);
   const kinds = useMemo(() => Array.from(new Set(concepts.map((c) => c.kind))).sort(), [concepts]);
+  const kindCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const c of concepts) m.set(c.kind, (m.get(c.kind) ?? 0) + 1);
+    return m;
+  }, [concepts]);
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return concepts
@@ -152,21 +190,71 @@ const ConceptCatalogue: React.FC = () => {
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [concepts, query, kind]);
 
-  const current = byID.get(selected);
+  // A new filter starts at the top; a selection made from a link in the sheet
+  // scrolls the list so the selected row is visible.
+  useEffect(() => {
+    setScrollTop(0);
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [query, kind]);
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const idx = shown.findIndex((c) => c.id === selected);
+    if (idx < 0) return;
+    const top = idx * ROW_HEIGHT;
+    if (top < el.scrollTop || top + ROW_HEIGHT > el.scrollTop + el.clientHeight) {
+      const target = Math.max(0, top - Math.floor(el.clientHeight / 2));
+      el.scrollTop = target;
+      setScrollTop(target);
+    }
+  }, [selected, shown]);
+
+  // Edge indexes built once: the detail sheet asks for one concept's
+  // relations on every render and must not scan all 18k edges each time.
   // Children are what the concept consists of: its parts (has-part out) and
   // its subkinds (is-a arriving into it). An is-a edge leaving the concept
-  // points at its KIND — that goes up, never down.
-  // Consists-of: everything the concept is made of — parts, subkinds, and
-  // things like the program or the executable file that runs it. The visual
-  // root (what the observer sees first) leads.
-  const childrenOf = (id: string) =>
-    edges
-      .filter((e) => (e.relation === 'has-part' && e.from === id) || (e.relation === 'is-a' && e.to === id && e.from !== id))
-      .sort((a, b) => Number(Boolean(b.meta?.visualRoot)) - Number(Boolean(a.meta?.visualRoot)));
-  const parentsOf = (id: string) => edges.filter((e) => e.relation === 'is-a' && e.to === id && e.from !== id);
-  const out = edges.filter((e) => e.from === selected);
-  const inc = edges.filter((e) => e.to === selected && e.from !== selected);
+  // points at its KIND — that goes up, never down. The visual root (what the
+  // observer sees first) leads.
+  const { edgesByFrom, edgesByTo, childrenMap, parentsMap } = useMemo(() => {
+    const byFrom = new Map<string, EdgeRow[]>();
+    const byTo = new Map<string, EdgeRow[]>();
+    const children = new Map<string, EdgeRow[]>();
+    const parents = new Map<string, EdgeRow[]>();
+    const push = (m: Map<string, EdgeRow[]>, k: string, e: EdgeRow) => {
+      const list = m.get(k);
+      if (list) list.push(e);
+      else m.set(k, [e]);
+    };
+    for (const e of edges) {
+      push(byFrom, e.from, e);
+      push(byTo, e.to, e);
+      if (e.relation === 'has-part') push(children, e.from, e);
+      else if (e.relation === 'is-a' && e.from !== e.to) {
+        push(children, e.to, e);
+        push(parents, e.to, e);
+      }
+    }
+    const visualRoot = (a: EdgeRow, b: EdgeRow) =>
+      Number(Boolean(b.meta?.visualRoot)) - Number(Boolean(a.meta?.visualRoot));
+    for (const list of children.values()) list.sort(visualRoot);
+    return { edgesByFrom: byFrom, edgesByTo: byTo, childrenMap: children, parentsMap: parents };
+  }, [edges]);
+
+  const childrenOf = useCallback((id: string) => childrenMap.get(id) ?? NO_EDGES, [childrenMap]);
+  const parentsOf = useCallback((id: string) => parentsMap.get(id) ?? NO_EDGES, [parentsMap]);
+  const out = edgesByFrom.get(selected) ?? NO_EDGES;
+  const inc = useMemo(
+    () => (edgesByTo.get(selected) ?? NO_EDGES).filter((e) => e.from !== selected),
+    [edgesByTo, selected]
+  );
   const name = (id: string) => byID.get(id)?.name ?? id;
+  const current = byID.get(selected);
+
+  // The visible slice of the list (fixed row height → simple windowing).
+  const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - ROW_OVERSCAN);
+  const end = Math.min(shown.length, Math.ceil((scrollTop + viewHeight) / ROW_HEIGHT) + ROW_OVERSCAN);
+  const visible = shown.slice(start, end);
+  const pending = loading && concepts.length === 0;
 
   const RelationTable: React.FC<{ title: string; rows: EdgeRow[]; other: (e: EdgeRow) => string }> = ({ title, rows, other }) =>
     rows.length === 0 ? null : (
@@ -197,7 +285,7 @@ const ConceptCatalogue: React.FC = () => {
                 <td>
                   <Prob p={e.p} />
                 </td>
-                <td className="ev-num">{fmtP(e.pPrior)}</td>
+                <td className="ev-num">{fmtP(e.pPrior ?? e.p)}</td>
                 <td className="ev-meta">{json(e.meta)}</td>
               </tr>
             ))}
@@ -231,13 +319,18 @@ const ConceptCatalogue: React.FC = () => {
               className={kind === k ? 'on' : ''}
               onClick={() => setKind(k)}
             >
-              {k} <b>{concepts.filter((c) => c.kind === k).length}</b>
+              {k} <b>{kindCounts.get(k) ?? 0}</b>
             </button>
           ))}
         </div>
-        <ul className="ev-rows">
-          {shown.map((c) => (
-            <li key={c.id}>
+        <ul
+          className="ev-rows"
+          ref={listRef}
+          onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        >
+          {start > 0 && <li aria-hidden="true" style={{ height: start * ROW_HEIGHT }} />}
+          {visible.map((c) => (
+            <li key={c.id} style={{ height: ROW_HEIGHT }}>
               <button
                 type="button"
                 data-kind={c.kind}
@@ -251,7 +344,14 @@ const ConceptCatalogue: React.FC = () => {
               </button>
             </li>
           ))}
-          {shown.length === 0 && <li className="ev-empty">Nothing in the concept space matches “{query}”.</li>}
+          {end < shown.length && (
+            <li aria-hidden="true" style={{ height: (shown.length - end) * ROW_HEIGHT }} />
+          )}
+          {shown.length === 0 && (
+            <li className="ev-empty">
+              {pending ? 'Loading the concept space…' : `Nothing in the concept space matches “${query}”.`}
+            </li>
+          )}
         </ul>
       </aside>
 
@@ -315,7 +415,7 @@ const ConceptCatalogue: React.FC = () => {
                       {e.meta?.visualRoot ? <em className="ev-opt">visual root</em> : null}
                       <span className="ev-treerel">{e.relation === 'has-part' ? 'part' : 'subkind'}</span>
                       {e.meta?.note ? <span className="ev-treerel">— {String(e.meta.note)}</span> : null}
-                      <TreeChildren id={e.to} edges={edges} name={name} select={setSelected} depth={1} path={[selected, e.to]} />
+                      <TreeChildren id={e.to} kidsOf={childrenOf} name={name} select={setSelected} depth={1} path={[selected, e.to]} />
                     </li>
                   ))}
                   {childrenOf(selected).length === 0 && <li className="ev-treerel">nothing — it is a leaf concept</li>}

@@ -39,6 +39,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
+use tower_http::compression::CompressionLayer;
 
 pub use state::AppState;
 
@@ -229,7 +230,35 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/transcribe", any(whisper::transcribe_handler))
         .layer(DefaultBodyLimit::disable())
         .layer(middleware::from_fn(cors_middleware))
+        // Gzip / brotli / deflate for the JSON (and text) responses: the
+        // concept-space graph alone is 6.5 MB raw and ~400 KB compressed.
+        // Binary payloads (screen JPEGs, video) are left uncompressed.
+        .layer(CompressionLayer::new().compress_when(CompressJsonOrText))
         .with_state(state)
+}
+
+/// Compresses JSON / text responses only (never images, video or anything
+/// already encoded).
+#[derive(Clone, Copy)]
+struct CompressJsonOrText;
+
+impl tower_http::compression::predicate::Predicate for CompressJsonOrText {
+    fn should_compress<B>(&self, response: &axum::http::Response<B>) -> bool {
+        let compressible = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| {
+                ct.starts_with("application/json")
+                    || ct.starts_with("text/")
+                    || ct.starts_with("application/javascript")
+                    || ct.starts_with("image/svg")
+                    || ct.starts_with("application/xml")
+                    || ct.starts_with("application/x-ndjson")
+            })
+            .unwrap_or(false);
+        compressible && response.headers().get(header::CONTENT_ENCODING).is_none()
+    }
 }
 
 /// Run the HTTP server on `addr` (attaching the peer address so the WebSocket

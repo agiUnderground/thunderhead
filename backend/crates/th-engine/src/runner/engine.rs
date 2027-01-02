@@ -11245,43 +11245,53 @@ impl Space {
     /// The whole concept space as the catalogue the Execution engines view
     /// lists: every concept and every relation, with all their metainfo (Go's
     /// `AllView`).
+    /// The whole concept space for the catalogue view
+    /// (`/concept-space/graph?all=1`): every concept and edge, with empty /
+    /// default fields left out (the serde skips on `Concept` and `Edge` plus
+    /// an explicit skip for an empty description, a prior of 1 and a pPrior
+    /// equal to p) so the ~10k-concept payload stays as small as it can. The
+    /// frontend fills in the defaults.
     pub fn all_view(&self) -> serde_json::Value {
+        use serde_json::{json, Map, Value};
         let st = self.lock_state();
         let mut concepts = Vec::with_capacity(self.graph().concept_count());
         for c in self.graph().concepts() {
-            concepts.push(serde_json::json!({
-                "id": c.id,
-                "name": c.name,
-                "description": c.description,
-                "kind": c.kind,
-                "aliases": c.aliases,
-                "probers": c.probers,
-                "prior": round_to(c.prior, 3),
-                "falsePositive": round_to(c.false_positive, 3),
-                "assumed": round_to(c.assumed, 3),
-                "salient": c.salient,
-                "taskable": c.taskable,
-                "passive": c.passive,
-                "hidden": c.hidden,
-                "attributes": c.attributes,
-                "p": round_to(self.edge_prob_prior(c.prior), 3),
-            }));
+            let mut o = match serde_json::to_value(c.as_ref()) {
+                Ok(Value::Object(m)) => m,
+                _ => Map::new(),
+            };
+            if c.description.is_empty() {
+                o.remove("description");
+            }
+            let p = round_to(self.edge_prob_prior(c.prior), 3);
+            if p != 1.0 {
+                o.insert("p".to_string(), json!(p));
+            }
+            concepts.push(Value::Object(o));
         }
         let edges: Vec<Arc<Edge>> = self.graph().edges();
         let mut evs = Vec::with_capacity(edges.len());
         for e in &edges {
-            evs.push(serde_json::json!({
-                "id": e.id,
-                "from": e.from,
-                "to": e.to,
-                "relation": e.relation,
-                "p": round_to(self.edge_prob_locked(&st, e), 3),
-                "pPrior": round_to(e.p, 3),
-                "optional": e.optional,
-                "meta": e.meta,
-            }));
+            let p = round_to(self.edge_prob_locked(&st, e), 3);
+            let p_prior = round_to(e.p, 3);
+            let mut o = Map::new();
+            o.insert("id".to_string(), json!(e.id));
+            o.insert("from".to_string(), json!(e.from));
+            o.insert("to".to_string(), json!(e.to));
+            o.insert("relation".to_string(), json!(e.relation));
+            o.insert("p".to_string(), json!(p));
+            if p_prior != p {
+                o.insert("pPrior".to_string(), json!(p_prior));
+            }
+            if e.optional {
+                o.insert("optional".to_string(), json!(true));
+            }
+            if !e.meta.is_empty() {
+                o.insert("meta".to_string(), json!(e.meta));
+            }
+            evs.push(Value::Object(o));
         }
-        serde_json::json!({ "concepts": concepts, "edges": evs })
+        json!({ "concepts": concepts, "edges": evs })
     }
 
     /// The neighborhood of a concept (default: the target of the current

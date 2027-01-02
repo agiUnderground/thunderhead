@@ -2,6 +2,9 @@
 
 ### Unreleased
 
+#### Execution engines page loads fast
+* **Concept catalogue first load.** The page renders the whole concept space (10,448 concepts, 18,508 edges). Frontend: the list is virtualised (fixed 30 px rows, only the rows in view plus a small overscan are in the DOM — was ~10k `<li>`), the edge indexes (children / parents / outgoing / incoming) are built once per fetch instead of scanning 18.5k edges on every render and keystroke, kind counts are memoised, the decoded graph is cached in memory so coming back to the page is instant, and the list follows the selection / resets on a new filter. Backend: JSON/text responses are gzip/brotli/deflate-compressed (tower-http; the graph is 6.5 MB raw → ~400 KB on the wire, images/video are left uncompressed) and `all_view` leaves out empty/default fields (6.5 → 5.1 MB raw; the frontend fills the defaults).
+
 #### UI state survives a page refresh
 * The frontend keeps its UI state in `localStorage` (one key, `thunderhead.ui.v1`, like the stream-transport and full/delta toggles — no backend route or DB change): the open sidebar tab (workspaces / inventory / engines / settings), the Settings section (integrations / providers), the per-workspace settings panel (open + tab), the zoomed workspace view (expanded), the inventory filter and disposable desktop/network choice, and the engines view selection + concept-browser filter/selection. Invalid or missing stored values fall back to the defaults. The selected workspace and each workspace's model/engine picker were already persisted by the backend and stay as they were.
 

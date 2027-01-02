@@ -202,10 +202,13 @@
 
 .ev-row {
   width: 100%;
+  /* Fixed height: the list is virtualised with this row height (ROW_HEIGHT). */
+  height: 30px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px 6px 6px;
+  padding: 0 8px 0 6px;
   background: transparent;
   border: 0;
   border-radius: 3px;
