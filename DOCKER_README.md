@@ -92,23 +92,32 @@ stream: tunnel it if it leaves the machine).
 Connect a private Telegram bot to drive Thunderhead from Telegram (workspaces,
 inventory, concepts, tasks in a session, screenshots):
 
-1. Create a bot with @BotFather and copy its token.
-2. Put the token in the environment as `TELEGRAM_BOT_TOKEN` (a `.env` file next to
-   `docker-compose.yml` is read by compose and passed into the backend container), or
-   in the `telegram` block of `config.json`:
-   ```json
-   "telegram": { "enabled": true, "token": "123456:ABC...", "allowedUserIds": [] }
-   ```
-3. Restart the stack (`docker compose up -d`) and send `/start` to the bot from your
-   Telegram account. The first user to message the bot becomes its owner (the id is
-   stored in `~/.local/state/thunderhead/telegram-owner`); leave `allowedUserIds` empty
-   to keep the single-owner binding, or list ids to allow more accounts.
+1. In the UI open the sidebar **Settings → Integrations → Telegram** (a submenu under
+   Integrations, with a Telegram tab), follow the @BotFather steps shown there
+   (`/newbot`, copy the access token), paste the token and press **Save token**. It is
+   written into `~/.config/thunderhead/config.json` — encrypted at rest with your
+   Thunderhead account password (PBKDF2-HMAC-SHA256 + AES-256-GCM).
+2. Press **Turn on globally** to run the bot on this backend and include the token in
+   the config of every new session (disposable containers get the plain seed config
+   built from the unlocked values). Turned off, you can enable it per session in that
+   session's **Settings → Integrations → Telegram** tab.
+3. Send `/start` to the bot from your Telegram account: the first user to message it
+   becomes its owner (id in `~/.local/state/thunderhead/telegram-owner`). The bot acts
+   as the Thunderhead account that saved the token; `allowedUserIds` in `config.json`
+   can allow more Telegram accounts.
 4. The bot menu: Home, Workspaces (open/create), Inventory (sessions/containers),
    Concepts, plus `/status`, `/screenshot` and plain messages sent as tasks to the
    selected session.
 
-Settings → **Integrations** shows whether the bot is configured/running and its
-username.
+The token can still be set without the UI: `TELEGRAM_BOT_TOKEN` in the environment
+(a `.env` next to `docker-compose.yml`) is used when `config.json` has no token saved;
+a token in the config file wins over the environment. The token is never returned by
+the API (only whether it is set and its last four characters).
+
+`config.json` at rest holds API keys and the bot token: it is encrypted with the
+owner account's password. After a backend restart it unlocks at the first UI login
+of that account; until then the environment / CLI overrides apply and the LLM
+providers have no keys.
 
 ### Persistent Storage & Config File
 

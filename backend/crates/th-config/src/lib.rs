@@ -579,10 +579,11 @@ impl Config {
         );
         cfg.config_path = cfg_path.clone();
 
-        // The Telegram bot config: file values first, then the environment
-        // override (`TELEGRAM_BOT_TOKEN` wins over telegram.token). The bot
-        // is enabled when `telegram.enabled` says so; when the key is absent
-        // it runs once a token is configured.
+        // The Telegram bot config: a token saved in config.json (the
+        // settings UI) is used; `TELEGRAM_BOT_TOKEN` from the environment is
+        // the fallback when the file has none. The bot is enabled when
+        // `telegram.enabled` says so; when the key is absent it runs once a
+        // token is configured.
         let mut telegram_enabled: Option<bool> = None;
         let mut telegram_token = String::new();
         let mut telegram_allowed_user_ids: Vec<i64> = Vec::new();
@@ -629,8 +630,12 @@ impl Config {
             }
         }
 
-        // Environment override for the bot token, then resolve `enabled`.
-        if let Some(env_token) = env_trimmed("TELEGRAM_BOT_TOKEN") {
+        // A token saved from the settings (config.json) wins; the
+        // `TELEGRAM_BOT_TOKEN` environment variable is used when the file has
+        // none (a deployment that passes its token in the environment only).
+        if telegram_token.is_empty()
+            && let Some(env_token) = env_trimmed("TELEGRAM_BOT_TOKEN")
+        {
             telegram_token = env_token;
         }
         let telegram_enabled = telegram_enabled.unwrap_or(!telegram_token.is_empty());
@@ -1388,10 +1393,10 @@ pub fn unlock_config(password: &str) -> Result<bool, ConfigError> {
             cfg.telegram.user_id = fc.telegram.user_id.clone();
             cfg.telegram_file_token = fc.telegram.token.trim().to_string();
             cfg.telegram.allowed_user_ids = fc.telegram.allowed_user_ids.clone();
-            let token = if let Some(env) = env_trimmed("TELEGRAM_BOT_TOKEN") {
-                env
-            } else {
+            let token = if !cfg.telegram_file_token.is_empty() {
                 cfg.telegram_file_token.clone()
+            } else {
+                env_trimmed("TELEGRAM_BOT_TOKEN").unwrap_or_default()
             };
             if fc.telegram.enabled.is_none() {
                 cfg.telegram.enabled = !token.is_empty();
@@ -1440,9 +1445,10 @@ fn file_config_from_state() -> FileConfig {
 }
 
 /// Whether the Telegram token comes from the environment
-/// (`TELEGRAM_BOT_TOKEN`), which wins over the config file.
+/// (`TELEGRAM_BOT_TOKEN`): only when the config file has no token (a token
+/// saved from the settings wins).
 pub fn telegram_token_from_env() -> bool {
-    env_trimmed("TELEGRAM_BOT_TOKEN").is_some()
+    env_trimmed("TELEGRAM_BOT_TOKEN").is_some() && read_state(|c| c.telegram_file_token.is_empty())
 }
 
 /// The Telegram token masked to its last four characters ("" when unset).
@@ -1761,6 +1767,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn config_file_is_encrypted_at_rest_with_the_password_and_unlocks_with_it() {
+        let _g = lock();
+        let mut env = EnvGuard::new();
+        env.set("TELEGRAM_BOT_TOKEN", "");
+        let dir = temp_dir("crypto");
+        let path = dir.join("config.json");
+        *crypto_slot().write().unwrap_or_else(|e| e.into_inner()) = None;
+        CONFIG_LOCKED.store(false, Ordering::SeqCst);
+        let mut cfg = Config::default();
+        cfg.config_path = path.to_string_lossy().to_string();
+        cfg.providers = default_provider_catalog();
+        cfg.provider_order = default_provider_order();
+        cfg.providers.get_mut("deepseek").unwrap().api_key = "sk-test-secret".into();
+        cfg.telegram.token = "123:tok".into();
+        cfg.telegram_file_token = "123:tok".into();
+        cfg.telegram.enabled = true;
+        cfg.telegram.user_id = "usr_1".into();
+        install_state(cfg);
+        // No password yet (fresh install): the file is plain.
+        save_config().unwrap();
+        let plain = std::fs::read(&path).unwrap();
+        assert!(!is_config_file_encrypted(&plain), "fresh install must write a plain file");
+        // The owner's first login adopts the plaintext file and encrypts it.
+        assert!(unlock_config("s3cret-pw").unwrap(), "unlock/encrypt a fresh install");
+        let enc = std::fs::read(&path).unwrap();
+        assert!(is_config_file_encrypted(&enc), "config.json must be encrypted at rest");
+        let text = String::from_utf8_lossy(&enc);
+        assert!(!text.contains("sk-test-secret"), "an API key is readable in the encrypted file");
+        assert!(!text.contains("123:tok"), "the bot token is readable in the encrypted file");
+        // A restart: no key in memory, the file is not parsed, then the owner
+        // logs in again and it unlocks with the same password.
+        *crypto_slot().write().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut cfg2 = Config::default();
+        cfg2.config_path = path.to_string_lossy().to_string();
+        cfg2.providers = default_provider_catalog();
+        cfg2.provider_order = default_provider_order();
+        install_state(cfg2);
+        assert!(decrypt_file_config(&enc, "wrong-password").is_err(), "a wrong password must not decrypt");
+        assert!(unlock_config("s3cret-pw").unwrap());
+        assert_eq!(get_provider_config("deepseek").unwrap().api_key, "sk-test-secret");
+        assert_eq!(get_provider_config("deepseek").unwrap().api_key, "sk-test-secret");
+        let tg = get_telegram_config();
+        assert_eq!((tg.token.as_str(), tg.user_id.as_str(), tg.enabled), ("123:tok", "usr_1", true));
+        // Saving after the unlock stays encrypted.
+        set_telegram_enabled(false).unwrap();
+        let again = std::fs::read(&path).unwrap();
+        assert!(is_config_file_encrypted(&again));
+        assert!(!String::from_utf8_lossy(&again).contains("123:tok"));
+        assert!(!get_telegram_config().enabled);
+        // A locked config refuses to be overwritten with plaintext.
+        *crypto_slot().write().unwrap_or_else(|e| e.into_inner()) = None;
+        CONFIG_LOCKED.store(true, Ordering::SeqCst);
+        assert!(save_config().is_err(), "a locked config must not be overwritten");
+        CONFIG_LOCKED.store(false, Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2252,8 +2316,15 @@ mod tests {
         assert_eq!(cfg.telegram.token, "file-token");
         assert_eq!(cfg.telegram.allowed_user_ids, vec![42, 43]);
 
-        // TELEGRAM_BOT_TOKEN overrides the file token.
+        // A token saved in the config file (the settings UI) wins over the
+        // environment.
         env.set("TELEGRAM_BOT_TOKEN", "  env-token  ");
+        let cfg = Config::load(&args).expect("load");
+        assert_eq!(cfg.telegram.token, "file-token");
+        assert!(cfg.telegram.enabled);
+
+        // With no token in the file, TELEGRAM_BOT_TOKEN is used.
+        std::fs::write(&cfg_path, r#"{"telegram":{"allowedUserIds":[42]}}"#).unwrap();
         let cfg = Config::load(&args).expect("load");
         assert_eq!(cfg.telegram.token, "env-token");
         assert!(cfg.telegram.enabled);
@@ -2262,7 +2333,7 @@ mod tests {
         std::fs::write(&cfg_path, r#"{"telegram":{"enabled":false,"token":"t"}}"#).unwrap();
         let cfg = Config::load(&args).expect("load");
         assert!(!cfg.telegram.enabled);
-        assert_eq!(cfg.telegram.token, "env-token");
+        assert_eq!(cfg.telegram.token, "t");
 
         // With no config and no token the integration is off/empty.
         std::fs::write(&cfg_path, r#"{}"#).unwrap();

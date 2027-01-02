@@ -78,6 +78,16 @@ struct Credentials {
 }
 
 /// `POST /api/auth/register`.
+/// Whether `user_id` is the owner account (the first registered user): the
+/// one whose password encrypts/unlocks `config.json`.
+fn is_owner(user_id: &str) -> bool {
+    th_db::first_user()
+        .ok()
+        .flatten()
+        .map(|u| u.id == user_id)
+        .unwrap_or(false)
+}
+
 pub async fn auth_register_handler(method: Method, headers: HeaderMap, body: Bytes) -> Response {
     crate::respond::blocking(move || {
         if method != Method::POST {
@@ -98,12 +108,15 @@ pub async fn auth_register_handler(method: Method, headers: HeaderMap, body: Byt
             Err(_) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create session"),
         };
         // A fresh install's plaintext config.json is encrypted with this
-        // password now (config.json is encrypted at rest with the account
-        // password); the LLM providers reload with the keys it holds.
-        if let Err(e) = th_config::unlock_config(&req.password) {
-            eprintln!("config unlock/encrypt failed: {e}");
-        } else {
-            let _ = th_llm::reload_llm();
+        // password now (config.json is encrypted at rest with the owner's
+        // account password); the LLM providers reload with the keys it holds.
+        // Only the owner account (the first registered user) holds the key.
+        if is_owner(&user.id) {
+            if let Err(e) = th_config::unlock_config(&req.password) {
+                eprintln!("config unlock/encrypt failed: {e}");
+            } else {
+                let _ = th_llm::reload_llm();
+            }
         }
         let payload = json!({
             "token": sess.token,
@@ -136,13 +149,15 @@ pub async fn auth_login_handler(method: Method, body: Bytes) -> Response {
             Ok(s) => s,
             Err(_) => return write_json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create session"),
         };
-        // The config file is encrypted with the account password: unlock it
-        // (a per-boot unlock after a restart) and reload the LLM providers
-        // with the keys it holds.
-        if let Err(e) = th_config::unlock_config(&req.password) {
-            eprintln!("config unlock failed: {e}");
-        } else {
-            let _ = th_llm::reload_llm();
+        // The config file is encrypted with the owner's account password:
+        // the owner's login unlocks it (a per-boot unlock after a restart) and
+        // reloads the LLM providers with the keys it holds.
+        if is_owner(&user.id) {
+            if let Err(e) = th_config::unlock_config(&req.password) {
+                eprintln!("config unlock failed: {e}");
+            } else {
+                let _ = th_llm::reload_llm();
+            }
         }
         let payload = json!({
             "token": sess.token,
